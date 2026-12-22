@@ -13,6 +13,11 @@ struct NewTabLink {
 
 constexpr int KITE_MAX_NEWTAB_LINKS = 12;
 
+using SettingsMigrationFn = bool (*)(GKeyFile *key_file, std::string &error);
+void settings_register_migration(int target_version, const char *name, SettingsMigrationFn fn);
+int settings_schema_version();
+void settings_reset_migrations_for_test();
+
 void load_settings();
 void save_settings();
 // Modification time of settings.ini, used to reject stale synced settings.

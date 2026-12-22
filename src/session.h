@@ -33,3 +33,8 @@ bool save_tab_group(const SavedTabGroup &group, std::string &error);
 
 bool session_save_windows(const std::vector<SavedTabGroup> &windows);
 std::vector<SavedTabGroup> session_load_windows();
+
+using SessionMigrationFn = bool (*)(GKeyFile *key_file, std::string &error);
+void session_register_migration(int target_version, const char *name, SessionMigrationFn fn);
+int session_schema_version();
+void session_reset_migrations_for_test();
