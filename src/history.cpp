@@ -939,3 +939,17 @@ bool reading_remove(const std::string &url) {
     sqlite3_finalize(stmt);
     return ok;
 }
+
+bool history_snapshot(const char *path) {
+    sqlite3 *copy = nullptr;
+    bool ok = false;
+    if (db && sqlite3_open(path, &copy) == SQLITE_OK) {
+        auto *backup = sqlite3_backup_init(copy, "main", db, "main");
+        if (backup) {
+            int status = sqlite3_backup_step(backup, -1);
+            ok = sqlite3_backup_finish(backup) == SQLITE_OK && status == SQLITE_DONE;
+        }
+    }
+    sqlite3_close(copy);
+    return ok;
+}

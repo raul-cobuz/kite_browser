@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "avatar_colors_gen.h"
 #include "profile.h"
 
@@ -833,4 +834,32 @@ const gchar *profile_webkit_cache_dir() {
         rebuild_cached_paths();
     ensure_directory(cached_webkit_cache_dir);
     return cached_webkit_cache_dir;
+}
+
+bool profile_import_files(const char *directory, std::string &name, std::string &error) {
+    g_autofree char *uuid = g_uuid_string_random();
+    std::string id = std::string("restore-") + uuid;
+    name = "Restored " + id.substr(8, 8);
+    auto data = profile_subdir(base_data_path(), id);
+    auto config = profile_subdir(base_config_path(), id);
+    if (g_mkdir_with_parents(data.c_str(), 0700) || g_mkdir_with_parents(config.c_str(), 0700)) {
+        error = "Could not create the restored profile.";
+        return false;
+    }
+    std::error_code ec;
+    namespace fs = std::filesystem;
+    fs::copy(fs::path(directory) / "data", data, fs::copy_options::recursive, ec);
+    if (!ec)
+        fs::copy(fs::path(directory) / "config", config, fs::copy_options::recursive, ec);
+    if (!ec) {
+        auto registry = load_registry();
+        registry.profiles.push_back({id, name, false, false});
+        if (save_registry(registry, &error))
+            return true;
+    } else {
+        error = ec.message();
+    }
+    remove_tree(data.c_str(), nullptr);
+    remove_tree(config.c_str(), nullptr);
+    return false;
 }

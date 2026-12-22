@@ -62,6 +62,7 @@ std::vector<CommandItem> action_items() {
     add_action(items, "move-window", "Move tab to new window", "Keep this page open");
     add_action(items, "bookmark-bar", "Toggle bookmark bar", "Ctrl+Alt+B");
     add_action(items, "new-tab", "New tab", "Ctrl+T");
+    add_action(items, "container", "New container tab", "Separate temporary cookies");
     add_action(items, "new-incognito", "New incognito tab", "Ctrl+Shift+P");
     add_action(items, "close-tab", "Close current tab", "Ctrl+W");
     add_action(items, "reopen-tab", "Reopen closed tab", "Ctrl+Shift+T");
@@ -181,6 +182,9 @@ void execute_item(const CommandItem &item) {
         toggle_bookmark_bar();
     } else if (id == "new-tab") {
         create_new_tab(KITE_NEWTAB_URL);
+        focus_url_bar();
+    } else if (id == "container") {
+        create_container_tab(KITE_NEWTAB_URL);
         focus_url_bar();
     } else if (id == "new-incognito") {
         create_incognito_tab(KITE_NEWTAB_URL);

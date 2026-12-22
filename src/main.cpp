@@ -20,7 +20,7 @@
 #include "session.h"
 #include "tabs.h"
 #include "url_utils.h"
-#include "sync.h"
+#include "privacy_tools.h"
 #include "tracking_protection.h"
 
 static gboolean on_quit_signal(gpointer user_data) {
@@ -89,7 +89,7 @@ int main(int argc, char *argv[]) {
     if (settings_sync_on_startup() && *settings_sync_folder()) {
         SyncResult sync_result;
         std::string sync_error;
-        if (sync_run(settings_sync_folder(), settings_sync_settings(), &sync_result, &sync_error)) {
+        if (interactive_sync(&sync_result, sync_error)) {
             g_print("[Kite] Synced with %s: %d bookmark(s), %d pin(s), %d history entr%s.\n",
                     settings_sync_folder(), sync_result.bookmarks_added, sync_result.pins_added,
                     sync_result.history_added, sync_result.history_added == 1 ? "y" : "ies");

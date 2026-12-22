@@ -133,3 +133,12 @@ std::string input_binding(const char *section, const char *action, const char *f
 bool site_content_enabled(const char *feature, const std::string &host);
 void set_site_content(const char *feature, const std::string &host, bool enabled);
 void set_input_binding(const char *section, const char *action, const char *value);
+
+bool https_only();
+bool http_allowed(const std::string &host);
+void set_https_only(bool enabled);
+void set_http_allowed(const std::string &host, bool enabled);
+std::vector<std::string> http_exceptions();
+bool sync_encryption_enabled();
+void set_sync_encryption(bool enabled);
+void replace_http_exceptions(const std::vector<std::string> &hosts);

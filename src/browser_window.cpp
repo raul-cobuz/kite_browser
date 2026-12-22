@@ -23,6 +23,7 @@
 #include "omnibox.h"
 #include "page_tools.h"
 #include "privacy.h"
+#include "privacy_tools.h"
 #include "profile.h"
 #include "session.h"
 #include "settings.h"
@@ -1628,6 +1629,11 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
         gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), item);
     };
     add_tool("New window", [] { create_browser_window(); });
+    add_tool("New container tab", [] { create_container_tab(KITE_NEWTAB_URL); focus_url_bar(); });
+    if (!profile_is_guest()) {
+        add_tool("Back up profile…", [] { profile_archive_dialog(false); });
+        add_tool("Restore profile…", [] { profile_archive_dialog(true); });
+    }
     add_tool("Install as web app", install_web_app);
     add_tool("Shortcuts and gestures…", edit_shortcuts);
     add_tool("Toggle bookmark bar", toggle_bookmark_bar);

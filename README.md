@@ -5,7 +5,7 @@ A lightweight Linux browser built with GTK3 and WebKitGTK.
 ## Dependencies (Ubuntu / Debian)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libgtk-3-dev libsecret-1-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
+sudo apt install build-essential cmake pkg-config libgtk-3-dev libsecret-1-dev libsodium-dev libarchive-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
 ```
 
 ## Build
@@ -246,6 +246,18 @@ and merges bookmarks, pinned links, and history, optionally including homepage,
 search engine, Google fallback, dark mode, session restore, ad blocking,
 tracking-parameter stripping, and clear-on-exit. Cookies, passwords, and extensions
 stay local.
+
+Choose **Encrypt and sync** to convert the folder file to an authenticated binary format with a passphrase. The filename stays the same. Kite asks for the passphrase at each sync and export, including startup sync. Store the passphrase separately. Use **Turn off encryption and sync** to return to plaintext. Older clients should use a different folder.
+
+The review dialog shows conflicting bookmark and pin titles, incoming deletions and applicable settings changes. Check incoming values to use them. Cancel stops the merge. Export only replaces the folder copy with local data.
+
+**Tools → Back up profile** saves an unencrypted ZIP with a SQLite snapshot, settings, session, saved groups, profile filters, extensions and extension storage. The archive can contain API keys. WebKit cookies, caches and desktop keyring logins stay outside the archive. **Tools → Restore profile** imports a trusted archive as a new profile accessible from Profiles. Limits are 512 MiB per file, 2 GiB total and 100,000 files.
+
+## HTTPS and containers
+
+Enable **HTTPS-only mode** from the privacy popover. Use **Allow HTTP on this site** or **Manage HTTP exceptions** for exact hostnames. Kite upgrades HTTP GET navigations and blocks insecure form submissions and downgrade redirects. This setting applies to page navigation.
+
+**Tools → New container tab** or the command palette creates a private tab with a separate temporary cookie jar. Pop-ups share their opener’s jar. Close the container and its pop-ups to discard the jar. Container tabs stay out of history and session restore.
 
 ## Custom extensions
 

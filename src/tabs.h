@@ -56,3 +56,5 @@ void tabs_install_notebook_context_menu(GtkNotebook *notebook);
 void release_incognito_context_if_unused();
 
 void refresh_tab_stars(GtkWidget *notebook);
+
+WebKitWebView *create_container_tab(const gchar *url);

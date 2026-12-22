@@ -20,6 +20,11 @@ pkg_check_modules(JSC REQUIRED IMPORTED_TARGET javascriptcoregtk-4.1)
 pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3>=3.34)
 
+find_path(SODIUM_INCLUDE_DIR sodium.h REQUIRED)
+find_library(SODIUM_LIBRARY NAMES sodium libsodium.so.23 REQUIRED)
+find_path(ARCHIVE_INCLUDE_DIR archive.h REQUIRED)
+find_library(ARCHIVE_LIBRARY NAMES archive libarchive.so.13 REQUIRED)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 configure_file(data/avatar_colors.json.in data/avatar_colors.json COPYONLY)
@@ -45,6 +50,8 @@ add_library(kite_core STATIC
     src/suggestions.cpp
     src/omnibox.cpp
     src/profile.cpp
+    src/backup.cpp
+    src/sync_crypto.cpp
     src/session.cpp
     src/settings.cpp
     src/sync.cpp
@@ -52,9 +59,9 @@ add_library(kite_core STATIC
     src/theme_logic.cpp
     src/url_utils.cpp
 )
-target_include_directories(kite_core PUBLIC src "${generated_dir}")
+target_include_directories(kite_core PUBLIC src "${generated_dir}" PRIVATE "${SODIUM_INCLUDE_DIR}" "${ARCHIVE_INCLUDE_DIR}")
 target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
-                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2)
+                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
 
 configure_file(src/flash_assets.S.in flash_assets.S @ONLY)
@@ -80,6 +87,7 @@ set(KITE_UI_SOURCES
     src/passwords.cpp
     src/permissions.cpp
     src/privacy.cpp
+    src/privacy_tools.cpp
     src/tabs.cpp
     src/tracking_protection.cpp
     src/youtube_adblock.cpp

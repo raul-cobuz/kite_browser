@@ -271,6 +271,10 @@ void update_privacy_button(WebKitWebView *web_view) {
     gboolean site_dark = !host.empty() && settings_site_dark_mode_enabled(host.c_str());
 
     browser().updating_controls = true;
+    gtk_switch_set_active(GTK_SWITCH(browser().https_switch), https_only());
+    gtk_widget_set_sensitive(browser().http_switch, !incognito && !host.empty());
+    gtk_switch_set_active(GTK_SWITCH(browser().http_switch), !incognito && http_allowed(host));
+    gtk_widget_set_sensitive(browser().https_switch, !incognito);
     for (auto *control : {browser().javascript_switch, browser().images_switch}) {
         auto feature = control == browser().javascript_switch ? "disable_javascript" : "disable_images";
         gtk_widget_set_sensitive(control, !incognito && !host.empty());
@@ -407,6 +411,73 @@ static GtkWidget *make_switch_row(const gchar *text, GtkWidget **out_switch, Gtk
     return row;
 }
 
+static void https_changed(GtkSwitch *control, GParamSpec *, gpointer) {
+    auto *view = get_active_webview();
+    if (browser().updating_controls || !view || webview_is_incognito(view))
+        return;
+    bool enabled = gtk_switch_get_active(control);
+    if (GTK_WIDGET(control) == browser().https_switch)
+        set_https_only(enabled);
+    else
+        set_http_allowed(view_host(view), enabled);
+    for (auto *window : browser_windows()) {
+        WindowScope scope(window->main_window);
+        update_privacy_button(get_active_webview());
+    }
+    const char *uri = webkit_web_view_get_uri(view);
+    if (uri && g_str_has_prefix(uri, "http://") && https_only() && !http_allowed(view_host(view)))
+        webkit_web_view_reload(view);
+}
+
+static void manage_exceptions(GtkButton *, gpointer) {
+    auto *dialog = gtk_dialog_new_with_buttons("HTTP exceptions", GTK_WINDOW(browser().main_window),
+        GTK_DIALOG_MODAL, "Cancel", GTK_RESPONSE_CANCEL, "Save", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 14);
+    auto *hint = gtk_label_new("Allow HTTP for these hosts, one per line");
+    gtk_container_add(GTK_CONTAINER(box), hint);
+    auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_widget_set_size_request(scroll, 360, 240);
+    auto *editor = gtk_text_view_new();
+    auto *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(editor));
+    for (auto &host : http_exceptions())
+        gtk_text_buffer_insert_at_cursor(buffer, (host + "\n").c_str(), -1);
+    gtk_container_add(GTK_CONTAINER(scroll), editor);
+    gtk_container_add(GTK_CONTAINER(box), scroll);
+    gtk_widget_show_all(dialog);
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        GtkTextIter begin, end;
+        gtk_text_buffer_get_bounds(buffer, &begin, &end);
+        g_autofree char *text = gtk_text_buffer_get_text(buffer, &begin, &end, FALSE);
+        g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+        std::vector<std::string> hosts;
+        bool valid = true;
+        for (int i = 0; lines[i]; ++i) {
+            std::string input = g_strstrip(lines[i]);
+            if (input.empty())
+                continue;
+            bool ipv6 = g_hostname_is_ip_address(input.c_str()) && input.find(':') != std::string::npos;
+            auto host = ipv6 ? lower_ascii(input) : url_host("http://" + input);
+            if (host.empty() || input.find_first_of(" /?#@*\\%=") != std::string::npos ||
+                (!ipv6 && input.find(':') != std::string::npos)) {
+                gtk_label_set_text(GTK_LABEL(hint), "Use hostnames only, for example intranet.local");
+                valid = false;
+                break;
+            }
+            hosts.push_back(host);
+        }
+        if (!valid)
+            continue;
+        replace_http_exceptions(hosts);
+        for (auto *window : browser_windows()) {
+            WindowScope scope(window->main_window);
+            update_privacy_button(get_active_webview());
+        }
+        break;
+    }
+    gtk_widget_destroy(dialog);
+}
+
 GtkWidget *create_privacy_button() {
     if (browser().privacy_button)
         return browser().privacy_button;
@@ -426,7 +497,12 @@ GtkWidget *create_privacy_button() {
     gtk_widget_set_margin_end(content, 12);
     gtk_widget_set_margin_top(content, 12);
     gtk_widget_set_margin_bottom(content, 12);
-    gtk_container_add(GTK_CONTAINER(popover), content);
+    auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 540);
+    gtk_container_add(GTK_CONTAINER(scroll), content);
+    gtk_container_add(GTK_CONTAINER(popover), scroll);
 
     GtkWidget *title = gtk_label_new(nullptr);
     gtk_label_set_markup(GTK_LABEL(title), "<b>Privacy</b>");
@@ -436,6 +512,14 @@ GtkWidget *create_privacy_button() {
     gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads and trackers", &browser().global_switch, nullptr), FALSE,
                        FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
+
+    gtk_container_add(GTK_CONTAINER(content), make_switch_row("HTTPS-only mode", &browser().https_switch, nullptr));
+    auto *exceptions = gtk_button_new_with_label("Manage HTTP exceptions…");
+    gtk_container_add(GTK_CONTAINER(content), exceptions);
+    g_signal_connect(exceptions, "clicked", G_CALLBACK(manage_exceptions), nullptr);
+    gtk_container_add(GTK_CONTAINER(content), make_switch_row("Allow HTTP on this site", &browser().http_switch, nullptr));
+    for (auto *control : {browser().https_switch, browser().http_switch})
+        g_signal_connect(control, "notify::active", G_CALLBACK(https_changed), nullptr);
 
     browser().site_label = gtk_label_new("This page");
     gtk_label_set_xalign(GTK_LABEL(browser().site_label), 0.0f);
@@ -484,7 +568,7 @@ GtkWidget *create_privacy_button() {
     g_signal_connect(browser().strip_check, "toggled", G_CALLBACK(on_strip_check_toggled), nullptr);
     g_signal_connect(browser().clear_on_exit_check, "toggled", G_CALLBACK(on_clear_on_exit_toggled), nullptr);
 
-    gtk_widget_show_all(content);
+    gtk_widget_show_all(scroll);
     update_privacy_button(nullptr);
     return browser().privacy_button;
 }

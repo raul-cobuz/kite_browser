@@ -1,4 +1,6 @@
 #include "sync.h"
+#include "sync_crypto.h"
+#include "backup.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -227,6 +229,63 @@ int main() {
           "all ten committed batches reported");
     check(history_last_visit("https://bulk.test/5000") == visit, "last batch imported");
 
+    SyncOptions encrypted{true, "test-only passphrase", nullptr};
+    check(sync_folder(folder, true, &result, &sync_error, encrypted), "convert plaintext sync");
+    g_autofree char *raw = nullptr;
+    gsize length = 0;
+    check(g_file_get_contents(sync_path, &raw, &length, nullptr), "encrypted file saved");
+    std::string sealed(raw, length);
+    check(encrypted_payload(sealed) && sealed.find("bulk.test") == std::string::npos, "stored ciphertext");
+    check(!sync_write_file(sync_path, true, &sync_error), "plaintext export cannot overwrite encrypted file");
+    auto wrong = encrypted;
+    wrong.password = "incorrect";
+    check(!sync_folder(folder, true, &result, &sync_error, wrong), "wrong passphrase rejected");
+    check(sync_folder(folder, false, &result, &sync_error, encrypted), "encrypted sync round trip");
+    if (!sealed.empty()) {
+        sealed.back() ^= 1;
+        check(!decrypt_sync(sealed, encrypted.password, sync_error), "tampered payload rejected");
+    }
+    check(bookmark_add("https://conflict.test/", "Local"), "local conflict");
+    const char *change = R"({"bookmarks":[{"url":"https://conflict.test/","title":"Incoming"}]})";
+    check(g_file_set_contents(sync_path, change, -1, nullptr), "incoming conflict");
+    SyncOptions review;
+    review.review = [](std::vector<SyncConflict> &items) {
+        check(items.size() == 1 && items.front().local == "Local", "review title before merging");
+        return false;
+    };
+    check(!sync_folder(folder, false, &result, &sync_error, review), "cancel before merge");
+    review.review = [](std::vector<SyncConflict> &items) {
+        for (auto &item : items)
+            item.use_incoming = true;
+        return true;
+    };
+    check(sync_folder(folder, false, &result, &sync_error, review), "apply incoming title");
+    bool accepted = false;
+    for (auto &entry : bookmarks_list())
+        if (entry.url == "https://conflict.test/")
+            accepted = entry.title == "Incoming";
+    check(accepted, "incoming title saved");
+
+    save_settings();
+    std::string zip = std::string(tmp) + "/backup.zip";
+    std::string extension = std::string(profile_data_dir()) + "/extensions/sample";
+    g_mkdir_with_parents(extension.c_str(), 0700);
+    g_file_set_contents((extension + "/manifest.json").c_str(), "{}", -1, nullptr);
+    std::string restored;
+    check(backup_profile(zip.c_str(), sync_error), "back up live SQLite profile");
+    check(!backup_profile((std::string(profile_data_dir()) + "/kite.db").c_str(), sync_error),
+          "prevent replacing the active database");
+    check(restore_profile(zip.c_str(), restored, sync_error), "restore archive into new profile");
+    bool restored_ok = false;
+    for (auto &profile : profile_list()) {
+        if (profile.name != restored || profile.current)
+            continue;
+        auto base = std::string(profile_data_dir()) + "/profiles/" + profile.id;
+        restored_ok = g_file_test((base + "/kite.db").c_str(), G_FILE_TEST_IS_REGULAR) &&
+                      g_file_test((base + "/extensions/sample/manifest.json").c_str(), G_FILE_TEST_IS_REGULAR);
+    }
+    check(restored_ok, "restored DB and extensions");
+    check(!restore_profile(sync_path, restored, sync_error), "reject non-archive");
     history_close();
     g_remove(sync_path);
     g_remove(export_path);

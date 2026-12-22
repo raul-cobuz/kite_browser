@@ -3,6 +3,7 @@
 #include <glib.h>
 
 #include <string>
+#include <vector>
 
 struct SyncResult {
     int bookmarks_added = 0;
@@ -32,3 +33,19 @@ bool sync_run(const gchar *folder, bool include_settings, SyncResult *result, st
                      SyncProgressCallback progress = nullptr, gpointer progress_data = nullptr);
 
 const gchar *sync_file_name();
+
+struct SyncConflict {
+    std::string item;
+    std::string local;
+    std::string incoming;
+    bool use_incoming = false;
+};
+using SyncReview = bool (*)(std::vector<SyncConflict> &);
+struct SyncOptions {
+    bool encrypt = false;
+    const char *password = nullptr;
+    SyncReview review = nullptr;
+};
+
+bool sync_folder(const char *folder, bool include_settings, SyncResult *result, std::string *error,
+                 const SyncOptions &options, SyncProgressCallback progress = nullptr, gpointer data = nullptr);

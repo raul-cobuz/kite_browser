@@ -20,7 +20,7 @@
 #include "history.h"
 #include "profile.h"
 #include "settings.h"
-#include "sync.h"
+#include "privacy_tools.h"
 #include "theme_logic.h"
 #include "url_utils.h"
 
@@ -2008,7 +2008,7 @@ static std::string newtab_panel(const std::string &title, const std::vector<Hist
     return html;
 }
 
-static std::string newtab_page(bool incognito, const std::string &path, const gchar *query) {
+static std::string newtab_page(bool incognito, bool container, const std::string &path, const gchar *query) {
     bool dark = incognito || settings_dark_mode();
     std::vector<HistoryEntry> recent;
     std::vector<HistoryEntry> bookmarks;
@@ -2112,10 +2112,14 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
     body += std::string("<main class=\"hero") + (has_shelf || compact ? " compact" : "") + "\">";
 
     if (incognito) {
-        body += std::string(INCOGNITO_SVG) + "<div class=\"badge\">Incognito</div>"
-                "<h1 class=\"wordmark\">You're incognito</h1>"
-                "<p class=\"tagline\">Pages you view here stay out of your history and new cookies disappear when "
-                "you close the tab.</p>";
+        body += INCOGNITO_SVG;
+        if (container)
+            body += "<div class=\"badge\">Container</div><h1 class=\"wordmark\">Separate sign-in</h1>"
+                    "<p class=\"tagline\">This tab and its pop-ups share their own temporary cookies. "
+                    "Close them all to clear this container.</p>";
+        else
+            body += "<div class=\"badge\">Incognito</div><h1 class=\"wordmark\">You're incognito</h1>"
+                    "<p class=\"tagline\">Incognito tabs share cookies until you close the last incognito tab.</p>";
         body += search_form();
         body += "<div class=\"panel privacy-card\"><p><strong>Private by default.</strong></p>"
                 "<ul class=\"plain\">"
@@ -2125,7 +2129,7 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
                 "</ul></div>";
         body += "</main>";
         body += SEARCH_JS;
-        return page_shell("New incognito tab", body, "newtab-page incognito-page", true);
+        return page_shell(container ? "New container tab" : "New incognito tab", body, "newtab-page incognito-page", true);
     }
 
     if (settings_newtab_clock())
@@ -3354,14 +3358,15 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
         }
         gtk_widget_destroy(dialog);
         return sync_redirect_page();
-    } else if (path == "/now") {
+    } else if (path == "/now" || path == "/encrypt" || path == "/decrypt") {
         const gchar *folder = settings_sync_folder();
         if (!folder || !*folder) {
             notice = "<div class=\"notice\">Choose a sync folder first.</div>";
         } else {
             SyncResult result;
             std::string error;
-            if (sync_run(folder, settings_sync_settings(), &result, &error)) {
+            int change = path == "/encrypt" ? 1 : path == "/decrypt" ? -1 : 0;
+            if (interactive_sync(&result, error, change)) {
                 refresh_bookmark_bars();
                 notice = "<div class=\"notice\">Synced with <code>" + html_escape(folder) + "</code>: " +
                          std::to_string(result.bookmarks_added) + " bookmark(s), " +
@@ -3382,7 +3387,7 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
             g_mkdir_with_parents(folder, 0700);
             gchar *path_out = g_build_filename(folder, sync_file_name(), nullptr);
             std::string error;
-            if (sync_write_file(path_out, settings_sync_settings(), &error)) {
+            if (interactive_sync(nullptr, error)) {
                 notice = "<div class=\"notice\">Exported current profile data to <code>" +
                          html_escape(path_out) + "</code>.</div>";
             } else {
@@ -3406,7 +3411,7 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
     body += "<section class=\"settings-card\"><h2>Shared folder</h2>"
             "<p>Kite writes <code>" +
             html_escape(sync_file_name()) +
-            "</code> into a folder you control. Merge keeps local titles, newest history visits, "
+            "</code> into a folder you control. Review conflicting titles and deletions before merging. Kite keeps newest history visits "
             "and the five-pin limit.</p>"
             "<form action=\"kite://sync/save\" method=\"get\">"
             "<div class=\"settings-form\">"
@@ -3423,6 +3428,13 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
             "ad blocking, tracking-parameter stripping, clear on exit)</label>"
             "</form></section>";
 
+    body += "<section class=\"settings-card\"><h2>Passphrase encryption</h2>"
+            "<p>Kite asks for the passphrase each time, including on startup. Changes take effect during sync.</p>";
+    if (sync_encryption_enabled())
+        body += "<a class=\"btn\" href=\"kite://sync/decrypt\">Turn off encryption and sync</a>";
+    else
+        body += "<a class=\"btn\" href=\"kite://sync/encrypt\">Encrypt and sync</a>";
+    body += "</section>";
     body += "<section class=\"settings-card\"><h2>What syncs</h2>"
             "<p>Bookmarks, pinned links, history, homepage, search engine, Google fallback, dark mode, "
             "restore-session, ad blocking, tracking-parameter stripping and clear-on-exit. Cookies, passwords "
@@ -4251,7 +4263,7 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
 
     std::string html;
     if (host_name.empty() || host_name == "newtab")
-        html = newtab_page(incognito, path_name, query);
+        html = newtab_page(incognito, web_view && g_object_get_data(G_OBJECT(web_view), "container"), path_name, query);
     else if (host_name == "flash")
         html = page_shell("Flash games", topbar(incognito) + flash_player_content(), "content-page", incognito);
     else if (host_name == "reading") {

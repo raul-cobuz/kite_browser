@@ -1,4 +1,7 @@
 #include "sync.h"
+#include "sync_crypto.h"
+#include <gio/gio.h>
+#include <map>
 
 #include <algorithm>
 
@@ -104,15 +107,12 @@ void append_bool_field(GString *out, const char *name, bool value) {
 
 // Returns the settings object from an existing sync file, or "" when the file
 // is missing, unreadable or has no usable settings block.
-std::string existing_settings_json(const gchar *path) {
-    if (!path || !*path)
+std::string existing_settings_json(const std::string &previous) {
+    if (previous.empty())
         return "";
-    gchar *contents = nullptr;
-    if (!g_file_get_contents(path, &contents, nullptr, nullptr))
-        return "";
+    const char *contents = previous.c_str();
     JSCContext *context = jsc_context_new();
     JSCValue *root = jsc_value_new_from_json(context, contents);
-    g_free(contents);
     std::string result;
     if (root && jsc_value_is_object(root)) {
         JSCValue *settings = jsc_value_object_get_property(root, "settings");
@@ -138,13 +138,7 @@ const gchar *sync_file_name() {
     return kSyncFile;
 }
 
-bool sync_write_file(const gchar *path, bool include_settings, std::string *error) {
-    if (!path || !*path) {
-        if (error)
-            *error = "No sync file path was provided.";
-        return false;
-    }
-
+static std::string serialize_sync(bool include_settings, const std::string &previous) {
     GString *out = g_string_new("{");
     g_string_append_printf(out, "\"format\":1,\"exported_at\":%" G_GINT64_FORMAT ",", g_get_real_time());
 
@@ -226,61 +220,118 @@ bool sync_write_file(const gchar *path, bool include_settings, std::string *erro
         g_string_append_printf(out, ",\"updated_at\":%" G_GINT64_FORMAT, settings_saved_at());
         g_string_append(out, "}");
     } else {
-        std::string preserved = existing_settings_json(path);
+        std::string preserved = existing_settings_json(previous);
         g_string_append(out, "\"settings\":");
         g_string_append(out, preserved.empty() ? "{}" : preserved.c_str());
     }
     g_string_append(out, "}");
 
-    gchar *dir = g_path_get_dirname(path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
-
-    GError *write_error = nullptr;
-    bool ok = g_file_set_contents(path, out->str, (gssize)out->len, &write_error);
-    if (!ok && error)
-        *error = write_error ? write_error->message : "Could not write the sync file.";
-    g_clear_error(&write_error);
-    if (ok)
-        g_chmod(path, 0600);
+    std::string bytes(out->str, out->len);
     g_string_free(out, TRUE);
-    return ok;
+    return bytes;
 }
 
-bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *result, std::string *error,
-                     SyncProgressCallback progress, gpointer progress_data) {
-    SyncResult local_result;
-    SyncResult &stats = result ? *result : local_result;
-    stats = SyncResult();
+struct Choices {
+    std::map<std::pair<std::string, std::string>, bool> incoming;
+    bool settings = true;
+};
 
-    if (!path || !*path) {
-        if (error)
-            *error = "No sync file path was provided.";
-        return false;
-    }
-
-    gchar *contents = nullptr;
-    gsize length = 0;
-    GError *read_error = nullptr;
-    if (!g_file_get_contents(path, &contents, &length, &read_error)) {
-        if (error)
-            *error = read_error ? read_error->message : "Could not read the sync file.";
-        g_clear_error(&read_error);
-        return false;
-    }
-
-    JSCContext *context = jsc_context_new();
-    JSCValue *root = jsc_value_new_from_json(context, contents);
-    g_free(contents);
-
-    if (!root || !jsc_value_is_object(root)) {
-        if (error) {
-            JSCException *exception = jsc_context_get_exception(context);
-            *error = exception ? jsc_exception_get_message(exception) : "Invalid sync JSON.";
-            jsc_context_clear_exception(context);
+static bool review_changes(JSCValue *root, bool include_settings, SyncReview review, Choices &choices) {
+    std::map<std::pair<std::string, std::string>, std::string> titles;
+    for (auto &row : bookmarks_list())
+        titles[{"bookmarks", row.url}] = row.title;
+    for (auto &row : pinned_links_list())
+        titles[{"pins", row.url}] = row.title;
+    std::vector<SyncConflict> conflicts;
+    std::vector<std::pair<std::string, std::string>> keys;
+    for (const char *section : {"bookmarks", "pins", "deleted"}) {
+        g_autoptr(JSCValue) rows = jsc_value_object_get_property(root, section);
+        if (!rows || !jsc_value_is_array(rows))
+            continue;
+        g_autoptr(JSCValue) length = jsc_value_object_get_property(rows, "length");
+        int count = jsc_value_to_int32(length);
+        for (int i = 0; i < count; ++i) {
+            g_autoptr(JSCValue) entry = jsc_value_object_get_property_at_index(rows, i);
+            if (!entry || !jsc_value_is_object(entry))
+                continue;
+            auto url = json_string(entry, "url");
+            if (g_str_equal(section, "deleted")) {
+                auto kind = json_string(entry, "kind");
+                double when = 0;
+                if (!json_number(entry, "deleted_at", &when))
+                    continue;
+                gint64 local = 0;
+                if (kind == "history")
+                    local = url == "*" ? 1 : history_last_visit(url.c_str());
+                else if (kind == "bookmark")
+                    local = bookmark_created_at(url.c_str());
+                else if (kind == "pin" && pinned_link_exists(url.c_str()))
+                    local = 1;
+                gint64 known = 0;
+                if (!local || local > when || (sync_get_deletion(kind.c_str(), url.c_str(), &known) && known >= when))
+                    continue;
+                conflicts.push_back({kind + " · " + url, "Keep", "Delete"});
+                keys.emplace_back("delete-" + kind, url);
+                continue;
+            }
+            auto it = titles.find({section, url});
+            auto title = json_string(entry, "title");
+            if (it != titles.end() && !title.empty() && title != it->second) {
+                conflicts.push_back({std::string(section) + " · " + url, it->second, title});
+                keys.emplace_back(section, url);
+            }
         }
-        if (root)
-            g_object_unref(root);
+    }
+    g_autoptr(JSCValue) prefs = jsc_value_object_get_property(root, "settings");
+    if (include_settings && prefs && jsc_value_is_object(prefs)) {
+        double date = 0;
+        json_number(prefs, "updated_at", &date);
+        std::string local, remote;
+        auto compare = [&](const char *name, const std::string &here, const std::string &there) {
+            if (!there.empty() && here != there) {
+                local += std::string(name) + " = " + here + "\n";
+                remote += std::string(name) + " = " + there + "\n";
+            }
+        };
+        compare("Homepage", settings_homepage(), json_string(prefs, "homepage"));
+        compare("Search", settings_search_engine(), json_string(prefs, "search_engine"));
+        auto flag = [&](const char *name, bool here) {
+            bool there = false;
+            if (json_bool(prefs, name, &there))
+                compare(name, here ? "on" : "off", there ? "on" : "off");
+        };
+        flag("google_fallback", settings_google_fallback());
+        flag("restore_session", settings_restore_session());
+        flag("dark_mode", settings_dark_mode());
+        flag("block_ads", settings_block_ads());
+        flag("strip_tracking_params", settings_strip_tracking_params());
+        flag("clear_on_exit", settings_clear_on_exit());
+        if (!remote.empty() && (date <= 0 || date > settings_saved_at())) {
+            conflicts.push_back({"Settings", local, remote});
+            keys.emplace_back("settings", "");
+        }
+    }
+    if (!conflicts.empty() && !review(conflicts))
+        return false;
+    for (size_t i = 0; i < conflicts.size(); ++i) {
+        if (keys[i].first == "settings")
+            choices.settings = conflicts[i].use_incoming;
+        else
+            choices.incoming[keys[i]] = conflicts[i].use_incoming;
+    }
+    return true;
+}
+
+static bool merge_json(const std::string &contents, bool include_settings, SyncResult &stats,
+                       std::string *error, SyncProgressCallback progress, gpointer progress_data, SyncReview review) {
+    JSCContext *context = jsc_context_new();
+    JSCValue *root = jsc_value_new_from_json(context, contents.c_str());
+    Choices choices;
+    if (!root || !jsc_value_is_object(root) || jsc_value_is_array(root) ||
+        (review && !review_changes(root, include_settings, review, choices))) {
+        if (error)
+            *error = root && !jsc_value_is_array(root) && jsc_value_is_object(root) ? "Sync canceled." : "Invalid sync JSON.";
+        g_clear_object(&root);
         g_object_unref(context);
         return false;
     }
@@ -313,9 +364,12 @@ bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *resul
             double deleted_at = 0;
             json_number(entry, "deleted_at", &deleted_at);
             g_object_unref(entry);
-            if (item.kind.empty() || item.url.empty())
+            if (item.kind.empty() || item.url.empty() || deleted_at <= 0 || deleted_at >= G_MAXINT64)
                 continue;
             item.deleted_at = (gint64)deleted_at;
+            auto decision = choices.incoming.find({"delete-" + item.kind, item.url});
+            if (decision != choices.incoming.end() && !decision->second)
+                continue;
             file_deletions.push_back(item);
             sync_apply_deletion(item.kind.c_str(), item.url.c_str(), item.deleted_at);
         }
@@ -359,6 +413,8 @@ bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *resul
                 sync_clear_deletion("bookmark", url.c_str());
             }
             bool existed = bookmark_exists(url.c_str());
+            if (review && existed && !choices.incoming[{"bookmarks", url}])
+                continue;
             if (!bookmark_add(url.c_str(), title.c_str())) {
                 merge_ok = false;
             } else if (!existed) {
@@ -385,8 +441,13 @@ bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *resul
             std::string url = json_string(entry, "url");
             std::string title = json_string(entry, "title");
             g_object_unref(entry);
-            if (url.empty() || pinned_link_exists(url.c_str()))
+            if (url.empty())
                 continue;
+            if (pinned_link_exists(url.c_str())) {
+                if (choices.incoming[{"pins", url}] && !pinned_link_add(url.c_str(), title.c_str()))
+                    merge_ok = false;
+                continue;
+            }
             gint64 deleted_at = 0;
             if (sync_get_deletion("pin", url.c_str(), &deleted_at)) {
                 if (file_declares_deletion("pin", url.c_str()))
@@ -472,7 +533,7 @@ bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *resul
         return false;
     }
 
-    if (include_settings) {
+    if (include_settings && choices.settings) {
         JSCValue *settings = jsc_value_object_get_property(root, "settings");
         if (settings && jsc_value_is_object(settings)) {
             double updated_at = 0;
@@ -530,33 +591,84 @@ bool sync_merge_file(const gchar *path, bool include_settings, SyncResult *resul
     return true;
 }
 
-bool sync_run(const gchar *folder, bool include_settings, SyncResult *result, std::string *error,
-                     SyncProgressCallback progress, gpointer progress_data) {
+static bool process_file(const char *path, bool include_settings, SyncResult *result, std::string *error,
+                         const SyncOptions &options, bool write, SyncProgressCallback progress, gpointer data) {
+    std::string ignored;
+    auto &message = error ? *error : ignored;
+    if (!path || !*path) {
+        message = "Choose a sync file first.";
+        return false;
+    }
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    g_autoptr(GError) failure = nullptr;
+    g_autofree char *etag = nullptr;
+    g_autofree char *raw = nullptr;
+    gsize length = 0;
+    bool exists = g_file_load_contents(file, nullptr, &raw, &length, &etag, &failure);
+    if (!exists && (!write || !g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))) {
+        message = failure->message;
+        return false;
+    }
+    g_clear_error(&failure);
+    std::string previous(raw ? raw : "", length);
+    if (encrypted_payload(previous)) {
+        if (!decrypt_sync(previous, options.password, message))
+            return false;
+    } else if (previous.find('\0') != std::string::npos || previous.rfind("KITE-", 0) == 0) {
+        message = "Invalid sync file.";
+        return false;
+    }
+    if (options.encrypt && (!options.password || !*options.password)) {
+        message = "Enter the sync passphrase.";
+        return false;
+    }
+    if (result) {
+        *result = {};
+        if (exists && !merge_json(previous, include_settings, *result, error, progress, data, options.review))
+            return false;
+    }
+    if (!write)
+        return true;
+    auto bytes = serialize_sync(include_settings, previous);
+    if (options.encrypt && !encrypt_sync(bytes, options.password, message))
+        return false;
+    g_autofree char *dir = g_path_get_dirname(path);
+    if (g_mkdir_with_parents(dir, 0700) != 0) {
+        message = g_strerror(errno);
+        return false;
+    }
+    if (!g_file_replace_contents(file, bytes.data(), bytes.size(), etag, FALSE,
+            static_cast<GFileCreateFlags>(G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION),
+            nullptr, nullptr, &failure)) {
+        message = failure->message;
+        return false;
+    }
+    return true;
+}
+
+bool sync_write_file(const char *path, bool include_settings, std::string *error) {
+    return process_file(path, include_settings, nullptr, error, {}, true, nullptr, nullptr);
+}
+
+bool sync_merge_file(const char *path, bool include_settings, SyncResult *result, std::string *error,
+                     SyncProgressCallback progress, gpointer data) {
+    SyncResult fallback;
+    return process_file(path, include_settings, result ? result : &fallback, error, {}, false, progress, data);
+}
+
+bool sync_folder(const char *folder, bool include_settings, SyncResult *result, std::string *error,
+                 const SyncOptions &options, SyncProgressCallback progress, gpointer data) {
     if (!folder || !*folder) {
         if (error)
             *error = "Choose a sync folder first.";
         return false;
     }
+    g_autofree char *path = g_build_filename(folder, kSyncFile, nullptr);
+    return process_file(path, include_settings, result, error, options, true, progress, data);
+}
 
-    if (g_mkdir_with_parents(folder, 0700) != 0) {
-        if (error)
-            *error = g_strerror(errno);
-        return false;
-    }
-
-    gchar *path = g_build_filename(folder, kSyncFile, nullptr);
-    SyncResult local_result;
-    SyncResult &stats = result ? *result : local_result;
-    stats = SyncResult();
-
-    if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
-        if (!sync_merge_file(path, include_settings, &stats, error, progress, progress_data)) {
-            g_free(path);
-            return false;
-        }
-    }
-
-    bool ok = sync_write_file(path, include_settings, error);
-    g_free(path);
-    return ok;
+bool sync_run(const gchar *folder, bool include_settings, SyncResult *result, std::string *error,
+              SyncProgressCallback progress, gpointer data) {
+    SyncResult fallback;
+    return sync_folder(folder, include_settings, result ? result : &fallback, error, {}, progress, data);
 }

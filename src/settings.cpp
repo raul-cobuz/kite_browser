@@ -1224,3 +1224,51 @@ void settings_set_bookmark_bar(bool value) { bookmark_bar = value; }
 void set_input_binding(const char *section, const char *action, const char *value) {
     g_key_file_set_string(settings, section, action, value);
 }
+
+bool https_only() {
+    return settings && g_key_file_get_boolean(settings, "privacy", "https_only", nullptr);
+}
+
+bool http_allowed(const std::string &host) {
+    return settings && !host.empty() && g_key_file_get_boolean(settings, "http_exceptions", host.c_str(), nullptr);
+}
+
+void set_https_only(bool enabled) {
+    g_key_file_set_boolean(settings, "privacy", "https_only", enabled);
+    save_settings();
+}
+
+void set_http_allowed(const std::string &host, bool enabled) {
+    if (host.empty())
+        return;
+    if (enabled)
+        g_key_file_set_boolean(settings, "http_exceptions", host.c_str(), TRUE);
+    else
+        g_key_file_remove_key(settings, "http_exceptions", host.c_str(), nullptr);
+    save_settings();
+}
+
+std::vector<std::string> http_exceptions() {
+    std::vector<std::string> result;
+    g_auto(GStrv) keys = g_key_file_get_keys(settings, "http_exceptions", nullptr, nullptr);
+    for (int i = 0; keys && keys[i]; ++i)
+        if (http_allowed(keys[i]))
+            result.emplace_back(keys[i]);
+    return result;
+}
+
+bool sync_encryption_enabled() {
+    return settings && g_key_file_get_boolean(settings, "sync", "encrypted", nullptr);
+}
+
+void set_sync_encryption(bool enabled) {
+    g_key_file_set_boolean(settings, "sync", "encrypted", enabled);
+    save_settings();
+}
+
+void replace_http_exceptions(const std::vector<std::string> &hosts) {
+    g_key_file_remove_group(settings, "http_exceptions", nullptr);
+    for (const auto &host : hosts)
+        g_key_file_set_boolean(settings, "http_exceptions", host.c_str(), TRUE);
+    save_settings();
+}

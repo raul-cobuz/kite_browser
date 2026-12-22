@@ -57,7 +57,7 @@ static void schedule_session_save() {
 }
 
 static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebKitWebView *related,
-                                      gboolean load_url, gboolean select_tab = TRUE);
+                                      gboolean load_url, gboolean select_tab = TRUE, bool container = false);
 static void update_tab_visuals(WebKitWebView *web_view);
 static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event);
 
@@ -246,15 +246,19 @@ static bool is_trackable_url(const gchar *uri) {
                    g_str_has_prefix(uri, "file://"));
 }
 
+static WebKitWebContext *new_private_context() {
+    auto *context = webkit_web_context_new_ephemeral();
+    app_configure_webkit_context(context);
+    privacy_apply_context(context);
+    init_kite_pages(context);
+    extensions_register_scheme(context);
+    g_signal_connect(context, "download-started", G_CALLBACK(on_download_started), nullptr);
+    return context;
+}
+
 static WebKitWebContext *get_incognito_context() {
-    if (!incognito_context) {
-        incognito_context = webkit_web_context_new_ephemeral();
-        app_configure_webkit_context(incognito_context);
-        privacy_apply_context(incognito_context);
-        init_kite_pages(incognito_context);
-        extensions_register_scheme(incognito_context);
-        g_signal_connect(incognito_context, "download-started", G_CALLBACK(on_download_started), NULL);
-    }
+    if (!incognito_context)
+        incognito_context = new_private_context();
     return incognito_context;
 }
 
@@ -267,7 +271,7 @@ static bool incognito_view_open() {
         gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(notebook_widget));
         for (gint i = 0; i < pages; i++) {
             GtkWidget *child = gtk_notebook_get_nth_page(GTK_NOTEBOOK(notebook_widget), i);
-            if (child && WEBKIT_IS_WEB_VIEW(child) && webview_is_incognito(WEBKIT_WEB_VIEW(child)))
+            if (child && WEBKIT_IS_WEB_VIEW(child) && webkit_web_view_get_context(WEBKIT_WEB_VIEW(child)) == incognito_context)
                 return true;
         }
         return false;
@@ -524,6 +528,28 @@ static gboolean offer_google_fallback(gpointer data) {
 
 static gboolean on_site_response(WebKitWebView *view, WebKitPolicyDecision *decision,
                                  WebKitPolicyDecisionType type, gpointer) {
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && https_only()) {
+        auto *navigation = WEBKIT_NAVIGATION_POLICY_DECISION(decision);
+        auto *action = webkit_navigation_policy_decision_get_navigation_action(navigation);
+        auto *request = webkit_navigation_action_get_request(action);
+        const char *uri = webkit_uri_request_get_uri(request);
+        if (uri && g_str_has_prefix(uri, "http://") && !http_allowed(url_host(uri))) {
+            // Replaying a POST as a GET would lose the request body. Block
+            // insecure submissions and downgrade redirects instead.
+            std::string secure = "https://" + std::string(uri + 7);
+            const char *target = webkit_navigation_action_get_frame_name(action);
+            bool top_level = !g_strcmp0(target, "_top") ||
+                             (!target && (!g_strcmp0(uri, webkit_web_view_get_uri(view)) ||
+                                          webkit_navigation_action_is_user_gesture(action) ||
+                                          !webkit_web_view_get_uri(view)));
+            bool upgrade = top_level && g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0 &&
+                           !webkit_navigation_action_is_redirect(action);
+            webkit_policy_decision_ignore(decision);
+            if (upgrade)
+                webkit_web_view_load_uri(view, secure.c_str());
+            return TRUE;
+        }
+    }
     if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
         auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
         if (webkit_response_policy_decision_is_main_frame_main_resource(response)) {
@@ -860,7 +886,9 @@ static void selected_text_ready(GObject *source, GAsyncResult *result, gpointer 
         return;
     if (g_str_equal(action, "search")) {
         auto url = search_url(text);
-        if (webview_is_incognito(view))
+        if (g_object_get_data(G_OBJECT(view), "container"))
+            create_container_tab(url.c_str());
+        else if (webview_is_incognito(view))
             create_incognito_tab(url.c_str());
         else
             create_new_tab(url.c_str());
@@ -931,18 +959,21 @@ static GtkWidget *on_create_tab(WebKitWebView *web_view, WebKitNavigationAction 
 }
 
 static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebKitWebView *related,
-                                      gboolean load_url, gboolean select_tab) {
+                                      gboolean load_url, gboolean select_tab, bool container) {
     if (!url || !*url)
         url = KITE_NEWTAB_URL;
 
     WebKitWebView *web_view;
     if (related) {
+        container = g_object_get_data(G_OBJECT(related), "container") != nullptr;
         web_view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_related_view(related));
     } else {
         WebKitWebsitePolicies *policies =
             webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, nullptr);
         if (incognito) {
-            web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", get_incognito_context(),
+            g_autoptr(WebKitWebContext) isolated = container ? new_private_context() : nullptr;
+            auto *context = isolated ? isolated : get_incognito_context();
+            web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context,
                                                     "user-content-manager", adblock_private_content_manager(),
                                                     "website-policies", policies, NULL));
         } else {
@@ -952,6 +983,7 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
         }
         g_object_unref(policies);
     }
+    g_object_set_data(G_OBJECT(web_view), "container", GINT_TO_POINTER(container));
     g_object_set_data(G_OBJECT(web_view), "is_incognito", GINT_TO_POINTER(incognito ? 1 : 0));
     g_object_set_data(G_OBJECT(web_view), "kite_tab_id", GINT_TO_POINTER(next_tab_id++));
     g_object_set_data_full(G_OBJECT(web_view), "kite_requested_url", g_strdup(url), g_free);
@@ -995,6 +1027,11 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_object_set_data(G_OBJECT(web_view), "tab_mute", tab_mute);
     g_object_set_data(G_OBJECT(web_view), "tab_close", close_btn);
 
+    if (container) {
+        auto *badge = gtk_label_new("◈");
+        gtk_widget_set_tooltip_text(badge, "Container tab · isolated cookies");
+        gtk_box_pack_start(GTK_BOX(tab_box), badge, FALSE, FALSE, 0);
+    }
     gtk_box_pack_start(GTK_BOX(tab_box), tab_favicon, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tab_box), tab_label, TRUE, TRUE, 0);
     auto *star = gtk_image_new_from_icon_name("starred-symbolic", GTK_ICON_SIZE_MENU);
@@ -1065,6 +1102,10 @@ WebKitWebView *create_lazy_tab(const gchar *url) {
     set_tab_suspended_style(web_view, true);
     update_tab_visuals(web_view);
     return web_view;
+}
+
+WebKitWebView *create_container_tab(const gchar *url) {
+    return create_tab_view(url, TRUE, nullptr, TRUE, TRUE, true);
 }
 
 void create_incognito_tab(const gchar *url) {
@@ -1139,7 +1180,8 @@ void tab_duplicate(WebKitWebView *web_view) {
     if (!web_view)
         return;
     const gchar *uri = tab_effective_uri(web_view);
-    create_tab_view(uri && *uri ? uri : KITE_NEWTAB_URL, webview_is_incognito(web_view), nullptr, TRUE, TRUE);
+    create_tab_view(uri && *uri ? uri : KITE_NEWTAB_URL, webview_is_incognito(web_view), nullptr, TRUE, TRUE,
+                    g_object_get_data(G_OBJECT(web_view), "container") != nullptr);
 }
 
 void tab_copy_url(WebKitWebView *web_view) {

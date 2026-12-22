@@ -106,3 +106,5 @@ struct ReadingItem {
 bool reading_save(const ReadingItem &item);
 bool reading_remove(const std::string &url);
 std::vector<ReadingItem> reading_list(const char *url = nullptr);
+
+bool history_snapshot(const char *path);

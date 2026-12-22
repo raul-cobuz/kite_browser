@@ -7,6 +7,8 @@
 #include <vector>
 
 struct BrowserState {
+    GtkWidget *https_switch = nullptr;
+    GtkWidget *http_switch = nullptr;
     GtkWidget *javascript_switch = nullptr;
     GtkWidget *images_switch = nullptr;
     std::string pending_selection;
