@@ -31,6 +31,46 @@
 #define KITE_VERSION "0.1.0"
 #endif
 
+static bool fetch_update_url_sync(SoupSession *session, const std::string &url, const char *accept_header,
+                                  std::string *out, std::string *err_out) {
+    if (!kite_is_secure_update_url(url)) {
+        if (err_out)
+            *err_out = "Insecure update URL rejected (HTTPS required): " + url;
+        return false;
+    }
+
+    SoupMessage *msg = soup_message_new("GET", url.c_str());
+    if (!msg) {
+        if (err_out)
+            *err_out = "Invalid update URL: " + url;
+        return false;
+    }
+    if (accept_header && *accept_header)
+        soup_message_headers_append(soup_message_get_request_headers(msg), "Accept", accept_header);
+
+    GError *error = nullptr;
+    GBytes *body = soup_session_send_and_read(session, msg, nullptr, &error);
+    guint status = soup_message_get_status(msg);
+    g_object_unref(msg);
+
+    if (!body || error || status < 200 || status >= 300) {
+        if (err_out)
+            *err_out = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+        if (error)
+            g_error_free(error);
+        if (body)
+            g_bytes_unref(body);
+        return false;
+    }
+
+    gsize len = 0;
+    const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+    if (out)
+        out->assign(raw ? raw : "", len);
+    g_bytes_unref(body);
+    return true;
+}
+
 static int run_cli_update_check() {
     KiteInstallKind kind = kite_detect_current_install_kind();
     const char *env_url = g_getenv("KITE_UPDATE_URL");
@@ -38,50 +78,90 @@ static int run_cli_update_check() {
 
     g_print("%s %s (%s)\n", kite_tr("Kite Browser"), KITE_VERSION, kite_install_kind_name(kind));
 
+    if (!kite_is_secure_update_url(api_url)) {
+        g_printerr("%s: %s\n", kite_tr("Could not check for updates"),
+                   "Insecure update URL rejected (HTTPS required).");
+        return 1;
+    }
+
     SoupSession *session = soup_session_new();
     soup_session_set_timeout(session, 10);
     soup_session_set_user_agent(session, "KiteBrowser/" KITE_VERSION);
 
-    SoupMessage *msg = soup_message_new("GET", api_url);
-    soup_message_headers_append(soup_message_get_request_headers(msg), "Accept", "application/vnd.github+json");
-    GError *error = nullptr;
-    GBytes *body = soup_session_send_and_read(session, msg, nullptr, &error);
-    guint status = soup_message_get_status(msg);
-    g_object_unref(msg);
-    g_object_unref(session);
-
-    if (!body || error || status < 200 || status >= 300) {
-        g_printerr("%s: %s\n", kite_tr("Could not check for updates"),
-                   error ? error->message : (status ? soup_status_get_phrase(status) : "network error"));
-        if (error)
-            g_error_free(error);
-        if (body)
-            g_bytes_unref(body);
+    std::string json;
+    std::string fetch_err;
+    if (!fetch_update_url_sync(session, api_url, "application/vnd.github+json", &json, &fetch_err)) {
+        g_object_unref(session);
+        g_printerr("%s: %s\n", kite_tr("Could not check for updates"), fetch_err.c_str());
         return 1;
     }
 
-    gsize len = 0;
-    const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
-    std::string json(raw ? raw : "", len);
-    g_bytes_unref(body);
-
     UpdateReleaseInfo release = kite_parse_release_json(json);
     if (!release.valid) {
+        g_object_unref(session);
         g_printerr("%s\n", kite_tr("Received an invalid release response."));
         return 1;
     }
 
-    if (kite_is_update_available(KITE_VERSION, release)) {
-        std::string dl_url = kite_update_download_url(release, kind);
-        std::string hint = kite_update_command_hint(kind, release);
-        g_print("%s: %s\n", kite_tr("Update available"), release.version.c_str());
-        if (!dl_url.empty())
-            g_print("%s: %s\n", kite_tr("Download"), dl_url.c_str());
-        if (!hint.empty())
-            g_print("%s: %s\n", kite_tr("Update command"), hint.c_str());
-    } else {
+    if (!kite_is_update_available(KITE_VERSION, release)) {
+        g_object_unref(session);
         g_print("%s (%s).\n", kite_tr("Kite Browser is up to date"), KITE_VERSION);
+        return 0;
     }
+
+    std::string guidance = kite_update_install_guidance(kind, release);
+    auto fail_closed = [&](const std::string &reason) -> int {
+        g_object_unref(session);
+        g_printerr("%s (%s): %s\n", kite_tr("Update verification failed"), release.version.c_str(), reason.c_str());
+        if (!guidance.empty())
+            g_printerr("\n%s:\n%s\n", kite_tr("Verified update guidance"), guidance.c_str());
+        return 1;
+    };
+
+    if (release.sha256_url.empty() || release.sha256_sig_url.empty())
+        return fail_closed("Release is missing SHA256SUMS or its Ed25519 signature asset.");
+
+    std::string sha256sums_bytes;
+    if (!fetch_update_url_sync(session, release.sha256_url, nullptr, &sha256sums_bytes, &fetch_err))
+        return fail_closed("Could not download SHA256SUMS: " + fetch_err);
+
+    std::string sig_bytes;
+    if (!fetch_update_url_sync(session, release.sha256_sig_url, nullptr, &sig_bytes, &fetch_err))
+        return fail_closed("Could not download SHA256SUMS signature: " + fetch_err);
+
+    g_object_unref(session);
+
+    std::string verify_err;
+    if (!kite_verify_sha256sums_signature(sha256sums_bytes, sig_bytes, &verify_err))
+        return fail_closed(verify_err);
+
+    std::vector<Sha256SumEntry> entries;
+    if (!kite_parse_sha256sums(sha256sums_bytes, &entries, &verify_err))
+        return fail_closed(verify_err);
+
+    std::string dl_url = kite_update_download_url(release, kind);
+    std::string matched_sha256;
+    std::string artifact_file;
+    if (kind != KiteInstallKind::Source && !dl_url.empty() && dl_url != release.release_url) {
+        artifact_file = kite_update_asset_filename(dl_url);
+        for (const auto &entry : entries) {
+            if (entry.filename == artifact_file) {
+                matched_sha256 = entry.sha256_hex;
+                break;
+            }
+        }
+        if (matched_sha256.empty())
+            return fail_closed("Package asset '" + artifact_file + "' is missing from signed SHA256SUMS.");
+    }
+
+    g_print("%s: %s\n", kite_tr("Update available"), release.version.c_str());
+    g_print("%s\n", kite_tr("Ed25519 signature on SHA256SUMS verified."));
+    if (!matched_sha256.empty())
+        g_print("SHA-256 (%s): %s\n", artifact_file.c_str(), matched_sha256.c_str());
+    if (!dl_url.empty())
+        g_print("%s: %s\n", kite_tr("Download"), dl_url.c_str());
+    if (!guidance.empty())
+        g_print("\n%s:\n%s\n", kite_tr("Verified update guidance"), guidance.c_str());
     return 0;
 }
 
