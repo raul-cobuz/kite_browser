@@ -5,8 +5,13 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include "history.h"
 #include "profile.h"
@@ -20,6 +25,103 @@ static void check(bool condition, const char *label) {
         failures++;
     }
 }
+
+namespace {
+struct TestZipEntry {
+    std::string name;
+    std::string data;
+    uint32_t unix_mode = 0100644;
+};
+
+uint32_t crc32_ieee(const std::string &bytes) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char b : bytes) {
+        crc ^= b;
+        for (int i = 0; i < 8; ++i)
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+void push_u16(std::string &out, uint16_t v) {
+    out.push_back(static_cast<char>(v & 0xFF));
+    out.push_back(static_cast<char>((v >> 8) & 0xFF));
+}
+
+void push_u32(std::string &out, uint32_t v) {
+    out.push_back(static_cast<char>(v & 0xFF));
+    out.push_back(static_cast<char>((v >> 8) & 0xFF));
+    out.push_back(static_cast<char>((v >> 16) & 0xFF));
+    out.push_back(static_cast<char>((v >> 24) & 0xFF));
+}
+
+bool write_raw_zip(const std::string &path, const std::vector<TestZipEntry> &entries) {
+    std::string archive_bytes;
+    std::string central_dir;
+    for (const auto &entry : entries) {
+        uint32_t offset = static_cast<uint32_t>(archive_bytes.size());
+        uint32_t crc = crc32_ieee(entry.data);
+        uint32_t sz = static_cast<uint32_t>(entry.data.size());
+        uint16_t name_len = static_cast<uint16_t>(entry.name.size());
+
+        push_u32(archive_bytes, 0x04034b50u);
+        push_u16(archive_bytes, 20);
+        push_u16(archive_bytes, 0);
+        push_u16(archive_bytes, 0);
+        push_u16(archive_bytes, 0);
+        push_u16(archive_bytes, 0);
+        push_u32(archive_bytes, crc);
+        push_u32(archive_bytes, sz);
+        push_u32(archive_bytes, sz);
+        push_u16(archive_bytes, name_len);
+        push_u16(archive_bytes, 0);
+        archive_bytes += entry.name;
+        archive_bytes += entry.data;
+
+        push_u32(central_dir, 0x02014b50u);
+        push_u16(central_dir, (3u << 8) | 20u);
+        push_u16(central_dir, 20);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u32(central_dir, crc);
+        push_u32(central_dir, sz);
+        push_u32(central_dir, sz);
+        push_u16(central_dir, name_len);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u16(central_dir, 0);
+        push_u32(central_dir, entry.unix_mode << 16);
+        push_u32(central_dir, offset);
+        central_dir += entry.name;
+    }
+
+    uint32_t cd_offset = static_cast<uint32_t>(archive_bytes.size());
+    uint32_t cd_size = static_cast<uint32_t>(central_dir.size());
+    archive_bytes += central_dir;
+    push_u32(archive_bytes, 0x06054b50u);
+    push_u16(archive_bytes, 0);
+    push_u16(archive_bytes, 0);
+    push_u16(archive_bytes, static_cast<uint16_t>(entries.size()));
+    push_u16(archive_bytes, static_cast<uint16_t>(entries.size()));
+    push_u32(archive_bytes, cd_size);
+    push_u32(archive_bytes, cd_offset);
+    push_u16(archive_bytes, 0);
+
+    return g_file_set_contents(path.c_str(), archive_bytes.data(),
+                               static_cast<gssize>(archive_bytes.size()), nullptr) != FALSE;
+}
+
+std::string read_file_bytes(const std::string &path) {
+    g_autofree gchar *buf = nullptr;
+    gsize len = 0;
+    if (!g_file_get_contents(path.c_str(), &buf, &len, nullptr) || !buf)
+        return {};
+    return std::string(buf, len);
+}
+} // namespace
 
 int main() {
     GError *error = nullptr;
@@ -267,26 +369,182 @@ int main() {
     check(accepted, "incoming title saved");
 
     save_settings();
+    // Inject secrets into settings.ini to verify exclusion and redaction during backup.
+    std::string live_settings_path = std::string(profile_config_dir()) + "/settings.ini";
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, live_settings_path.c_str(), G_KEY_FILE_NONE, nullptr),
+              "load settings.ini for secret injection");
+        g_key_file_set_string(kf, "ai", "api_key", "gsk_live_secret_12345");
+        g_key_file_set_string(kf, "extra", "client_secret", "super-secret-value");
+        g_key_file_set_string(kf, "extra", "auth_token", "tok_value_999");
+        g_key_file_set_string(kf, "extra", "proxy_password", "hunter2");
+        g_key_file_set_string(kf, "extra", "note", "Bearer bearer_secret_abc sk-proj-secret789");
+        gsize len = 0;
+        g_autofree gchar *data = g_key_file_to_data(kf, &len, nullptr);
+        check(data && g_file_set_contents(live_settings_path.c_str(), data, static_cast<gssize>(len), nullptr),
+              "write settings.ini with secrets");
+    }
+
     std::string zip = std::string(tmp) + "/backup.zip";
     std::string extension = std::string(profile_data_dir()) + "/extensions/sample";
     g_mkdir_with_parents(extension.c_str(), 0700);
     g_file_set_contents((extension + "/manifest.json").c_str(), "{}", -1, nullptr);
     std::string restored;
     check(backup_profile(zip.c_str(), sync_error), "back up live SQLite profile");
+    check(!is_encrypted_backup(zip.c_str()), "plain backup is not marked encrypted");
     check(!backup_profile((std::string(profile_data_dir()) + "/kite.db").c_str(), sync_error),
           "prevent replacing the active database");
+
+    BackupPreview plain_preview;
+    check(preview_backup(zip.c_str(), nullptr, plain_preview, sync_error), "preview unencrypted backup");
+    check(!plain_preview.encrypted && plain_preview.valid && plain_preview.has_settings,
+          "unencrypted preview flags");
+    check(plain_preview.bookmark_count >= 1 && plain_preview.history_count >= 1 &&
+          plain_preview.extension_count == 1 && plain_preview.file_count == plain_preview.entries.size() &&
+          plain_preview.total_bytes > 0,
+          "unencrypted preview counts");
+
     check(restore_profile(zip.c_str(), restored, sync_error), "restore archive into new profile");
     bool restored_ok = false;
+    std::string restored_settings;
     for (auto &profile : profile_list()) {
         if (profile.name != restored || profile.current)
             continue;
         auto base = std::string(profile_data_dir()) + "/profiles/" + profile.id;
+        auto cfg = std::string(profile_config_dir()) + "/profiles/" + profile.id;
         restored_ok = g_file_test((base + "/kite.db").c_str(), G_FILE_TEST_IS_REGULAR) &&
                       g_file_test((base + "/extensions/sample/manifest.json").c_str(), G_FILE_TEST_IS_REGULAR);
+        restored_settings = read_file_bytes(cfg + "/settings.ini");
     }
     check(restored_ok, "restored DB and extensions");
+    check(!restored_settings.empty() &&
+          restored_settings.find("gsk_live_secret_12345") == std::string::npos &&
+          restored_settings.find("super-secret-value") == std::string::npos &&
+          restored_settings.find("tok_value_999") == std::string::npos &&
+          restored_settings.find("hunter2") == std::string::npos &&
+          restored_settings.find("bearer_secret_abc") == std::string::npos &&
+          restored_settings.find("sk-proj-secret789") == std::string::npos &&
+          restored_settings.find("api_key") == std::string::npos &&
+          restored_settings.find("client_secret") == std::string::npos &&
+          restored_settings.find("auth_token") == std::string::npos &&
+          restored_settings.find("proxy_password") == std::string::npos,
+          "secrets stripped and redacted from backed-up settings.ini");
     check(!restore_profile(sync_path, restored, sync_error), "reject non-archive");
+
+    // Encrypted backup/restore round-trip, preview, wrong/empty passphrase, and tamper rejection.
+    std::string enc_zip = std::string(tmp) + "/encrypted-backup.kite";
+    check(backup_profile(enc_zip.c_str(), "correct-horse-passphrase", sync_error), "create encrypted backup");
+    check(is_encrypted_backup(enc_zip.c_str()), "encrypted backup header detected");
+    std::string enc_bytes = read_file_bytes(enc_zip);
+    check(enc_bytes.find("settings.ini") == std::string::npos && enc_bytes.find("kite.db") == std::string::npos,
+          "encrypted backup does not leak archive filenames");
+
+    BackupPreview bad_preview;
+    std::string bad_name;
+    check(!restore_profile(enc_zip.c_str(), bad_name, sync_error), "3-arg restore rejects encrypted backup");
+    check(!restore_profile(enc_zip.c_str(), "", bad_name, sync_error), "empty passphrase rejected on restore");
+    check(!restore_profile(enc_zip.c_str(), nullptr, bad_name, sync_error), "null passphrase rejected on restore");
+    check(!restore_profile(enc_zip.c_str(), "wrong-pass", bad_name, sync_error), "wrong passphrase rejected on restore");
+    check(!preview_backup(enc_zip.c_str(), "", bad_preview, sync_error) && bad_preview.encrypted && !bad_preview.valid,
+          "empty passphrase rejected on preview");
+    check(!preview_backup(enc_zip.c_str(), "wrong-pass", bad_preview, sync_error) && bad_preview.encrypted && !bad_preview.valid,
+          "wrong passphrase rejected on preview");
+
+    std::string tampered_zip = std::string(tmp) + "/tampered.kite";
+    if (!enc_bytes.empty()) {
+        std::string tampered = enc_bytes;
+        tampered.back() ^= 0x55;
+        check(g_file_set_contents(tampered_zip.c_str(), tampered.data(), static_cast<gssize>(tampered.size()), nullptr),
+              "write tampered encrypted backup");
+        check(!preview_backup(tampered_zip.c_str(), "correct-horse-passphrase", bad_preview, sync_error),
+              "tampered ciphertext rejected in preview");
+        check(!restore_profile(tampered_zip.c_str(), "correct-horse-passphrase", bad_name, sync_error),
+              "tampered ciphertext rejected in restore");
+    }
+
+    BackupPreview enc_preview;
+    check(preview_backup(enc_zip.c_str(), "correct-horse-passphrase", enc_preview, sync_error),
+          "preview encrypted backup");
+    check(enc_preview.encrypted && enc_preview.valid && enc_preview.has_settings &&
+          enc_preview.bookmark_count >= 1 && enc_preview.history_count >= 1 &&
+          enc_preview.extension_count == 1 &&
+          std::find(enc_preview.entries.begin(), enc_preview.entries.end(), "manifest.json") != enc_preview.entries.end() &&
+          std::find(enc_preview.entries.begin(), enc_preview.entries.end(), "config/settings.ini") != enc_preview.entries.end(),
+          "encrypted preview metadata and entries accurate");
+
+    std::string enc_restored;
+    check(restore_profile(enc_zip.c_str(), "correct-horse-passphrase", enc_restored, sync_error),
+          "restore encrypted backup");
+    bool enc_restored_ok = false;
+    for (auto &profile : profile_list()) {
+        if (profile.name != enc_restored || profile.current)
+            continue;
+        auto base = std::string(profile_data_dir()) + "/profiles/" + profile.id;
+        enc_restored_ok = g_file_test((base + "/kite.db").c_str(), G_FILE_TEST_IS_REGULAR) &&
+                          g_file_test((base + "/extensions/sample/manifest.json").c_str(), G_FILE_TEST_IS_REGULAR);
+    }
+    check(enc_restored_ok, "encrypted restore created profile with DB and extensions");
+
     history_close();
+
+    // Legacy unencrypted ZIP without manifest.json and Zip Slip / path traversal hardening.
+    std::string clean_settings = restored_settings;
+    std::string clean_db = read_file_bytes(std::string(profile_data_dir()) + "/kite.db");
+    check(!clean_settings.empty() && !clean_db.empty(), "read snapshot files for legacy and Zip Slip tests");
+
+    std::string legacy_zip = std::string(tmp) + "/legacy.zip";
+    check(write_raw_zip(legacy_zip, {
+              {"config/settings.ini", clean_settings, 0100644},
+              {"data/kite.db", clean_db, 0100644},
+              {"data/extensions/legacy/manifest.json", "{}", 0100644},
+          }),
+          "write legacy unencrypted ZIP without manifest.json");
+    BackupPreview legacy_preview;
+    check(preview_backup(legacy_zip.c_str(), nullptr, legacy_preview, sync_error), "preview legacy ZIP without manifest");
+    check(!legacy_preview.encrypted && legacy_preview.valid && legacy_preview.file_count == 3 &&
+          legacy_preview.extension_count == 1,
+          "legacy ZIP preview counts accurate");
+    std::string legacy_name;
+    check(restore_profile(legacy_zip.c_str(), legacy_name, sync_error), "restore legacy ZIP without manifest");
+
+    std::string traversal_target = std::string(tmp) + "/zipslip-pwned.txt";
+    const struct {
+        const char *label;
+        std::string entry_name;
+        uint32_t mode;
+    } malicious_cases[] = {
+        {"dotdot traversal", "../zipslip-pwned.txt", 0100644},
+        {"nested dotdot traversal", "config/../../zipslip-pwned.txt", 0100644},
+        {"backslash traversal", "..\\zipslip-pwned.txt", 0100644},
+        {"nested backslash traversal", "data\\..\\..\\zipslip-pwned.txt", 0100644},
+        {"empty path component", "config//settings.ini", 0100644},
+        {"dot path component", "config/./settings.ini", 0100644},
+        {"absolute path", traversal_target, 0100644},
+        {"windows drive prefix", "C:/evil.txt", 0100644},
+        {"symlink entry", "data/extensions/sample/evil-link", 0120777},
+    };
+    for (size_t i = 0; i < sizeof(malicious_cases) / sizeof(malicious_cases[0]); ++i) {
+        std::string bad_zip = std::string(tmp) + "/malicious-" + std::to_string(i) + ".zip";
+        check(write_raw_zip(bad_zip, {
+                  {"config/settings.ini", clean_settings, 0100644},
+                  {"data/kite.db", clean_db, 0100644},
+                  {malicious_cases[i].entry_name, "pwned", malicious_cases[i].mode},
+              }),
+              "write malicious zip");
+        BackupPreview evil_preview;
+        std::string evil_name;
+        check(!preview_backup(bad_zip.c_str(), nullptr, evil_preview, sync_error),
+              malicious_cases[i].label);
+        check(!restore_profile(bad_zip.c_str(), evil_name, sync_error),
+              malicious_cases[i].label);
+        check(!g_file_test(traversal_target.c_str(), G_FILE_TEST_EXISTS), "no traversal file written");
+        g_remove(bad_zip.c_str());
+    }
+    g_remove(legacy_zip.c_str());
+    g_remove(tampered_zip.c_str());
+    g_remove(enc_zip.c_str());
+    g_remove(zip.c_str());
     g_remove(sync_path);
     g_remove(export_path);
     g_rmdir(folder);
