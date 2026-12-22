@@ -8,6 +8,7 @@
 
 #include "ai_logic.h"
 #include "history.h"
+#include "ini_store.h"
 #include "profile.h"
 #include "tab_sleep_logic.h"
 #include "theme_logic.h"
@@ -55,6 +56,28 @@ static gchar *ai_persona = nullptr;
 static gchar *ai_font_size = nullptr;
 static bool lazy_restore = true;
 static int tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+static bool settings_migration_failed = false;
+
+static bool settings_baseline_v1_migration(GKeyFile *, std::string &) {
+    return true;
+}
+
+static kite_ini::MigrationRegistry &settings_registry() {
+    static kite_ini::MigrationRegistry registry(settings_baseline_v1_migration);
+    return registry;
+}
+
+void settings_register_migration(int target_version, const char *name, SettingsMigrationFn fn) {
+    settings_registry().register_migration(target_version, name, fn);
+}
+
+int settings_schema_version() {
+    return settings_registry().schema_version();
+}
+
+void settings_reset_migrations_for_test() {
+    settings_registry().reset();
+}
 
 static gchar *default_download_directory() {
     const gchar *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
@@ -142,9 +165,23 @@ static gchar *string_setting(const gchar *group, const gchar *key, const gchar *
 }
 
 static double clamp_zoom(double level) {
-    if (!(level > 0.0))
+    if (!std::isfinite(level) || level <= 0.0)
         return 1.0;
     return CLAMP(level, 0.25, 5.0);
+}
+
+static gchar *sanitize_homepage(const gchar *url) {
+    if (!kite_ini::is_safe_url_value(url))
+        return g_strdup("kite://newtab");
+    return g_strstrip(g_strdup(url));
+}
+
+static gchar *sanitize_ai_endpoint(const gchar *endpoint, const char *provider) {
+    if (!kite_ini::is_valid_http_url(endpoint)) {
+        AiProviderPreset preset = ai_provider_preset(provider);
+        return g_strdup(preset.default_endpoint);
+    }
+    return g_strstrip(g_strdup(endpoint));
 }
 
 static bool boolean_setting(const gchar *group, const gchar *key, bool fallback) {
@@ -177,10 +214,11 @@ static void load_newtab_links() {
         gchar *url = g_key_file_get_string(settings, "newtab", url_key, nullptr);
         g_free(title_key);
         g_free(url_key);
-        if (url && *url) {
+        if (kite_ini::is_safe_url_value(url)) {
+            g_autofree gchar *trimmed_url = g_strstrip(g_strdup(url));
             NewTabLink link;
             link.title = title ? title : "";
-            link.url = url;
+            link.url = trimmed_url;
             newtab_links.push_back(link);
         }
         g_free(title);
@@ -296,13 +334,21 @@ void load_settings() {
     ai_font_size = g_strdup(KITE_DEFAULT_AI_FONT_SIZE);
     lazy_restore = true;
     tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+    settings_migration_failed = false;
+
+    int file_version = 0;
+    if (kite_ini::load_key_file_with_recovery(settings_file, settings, file_version, "settings") ==
+        kite_ini::LoadStatus::Loaded) {
+        kite_ini::MigrationOutcome outcome = settings_registry().run(settings, file_version, "settings");
+        settings_migration_failed = outcome.failed;
+        if (outcome.any_succeeded) {
+            std::string save_err;
+            if (!kite_ini::atomic_write_key_file(settings_file, settings, save_err))
+                g_printerr("[Kite] Could not persist migrated settings: %s\n", save_err.c_str());
+        }
+    }
 
     GError *error = nullptr;
-    if (!g_key_file_load_from_file(settings, settings_file, G_KEY_FILE_NONE, &error)) {
-        if (error && !g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-            g_printerr("[Kite] Could not load settings: %s\n", error->message);
-        g_clear_error(&error);
-    }
 
     engines = load_templates("engines", default_engines);
     bangs = load_templates("bangs", default_bangs);
@@ -365,15 +411,21 @@ void load_settings() {
             gchar *value = g_key_file_get_string(settings, "permissions", keys[i], nullptr);
             if (!value)
                 continue;
-            g_hash_table_replace(permission_decisions, g_strdup(keys[i]),
-                                 GINT_TO_POINTER(g_strcmp0(value, "allow") == 0 ? 1 : 0));
+            if (g_strcmp0(value, "allow") == 0) {
+                g_hash_table_replace(permission_decisions, g_strdup(keys[i]), GINT_TO_POINTER(1));
+            } else if (g_strcmp0(value, "deny") == 0) {
+                g_hash_table_replace(permission_decisions, g_strdup(keys[i]), GINT_TO_POINTER(0));
+            }
             g_free(value);
         }
         g_strfreev(keys);
     }
 
     g_free(homepage);
-    homepage = string_setting("general", "homepage", "kite://newtab");
+    {
+        g_autofree gchar *raw_homepage = string_setting("general", "homepage", "kite://newtab");
+        homepage = sanitize_homepage(raw_homepage);
+    }
 
     g_free(search_engine);
     gchar *configured_engine = string_setting("search", "engine", "google");
@@ -478,7 +530,10 @@ void load_settings() {
     }
     AiProviderPreset ai_preset = ai_provider_preset(ai_provider);
     g_free(ai_endpoint);
-    ai_endpoint = string_setting("ai", "endpoint", ai_preset.default_endpoint);
+    {
+        g_autofree gchar *raw_endpoint = string_setting("ai", "endpoint", ai_preset.default_endpoint);
+        ai_endpoint = sanitize_ai_endpoint(raw_endpoint, ai_provider);
+    }
     g_free(ai_model);
     ai_model = string_setting("ai", "model", ai_preset.default_model);
     g_free(ai_api_key);
@@ -525,10 +580,11 @@ void load_settings() {
         for (gsize i = 0; i < n_keys; i++) {
             GError *zoom_error = nullptr;
             double level = g_key_file_get_double(settings, "zoom", keys[i], &zoom_error);
-            if (zoom_error) {
+            if (zoom_error || !std::isfinite(level) || level <= 0.0) {
                 g_clear_error(&zoom_error);
                 continue;
             }
+            level = clamp_zoom(level);
             std::string stored_origin = zoom_origin_from_key(keys[i]);
             std::string origin = url_origin(stored_origin);
             if (origin.empty())
@@ -544,6 +600,8 @@ void load_settings() {
 void save_settings() {
     if (!settings || !settings_file)
         return;
+    if (!settings_migration_failed || !g_key_file_has_key(settings, "meta", "schema_version", nullptr))
+        g_key_file_set_integer(settings, "meta", "schema_version", settings_schema_version());
     g_key_file_set_boolean(settings, "appearance", "dark_mode", dark_mode);
     g_key_file_set_string(settings, "appearance", "theme_mode", settings_theme_mode());
     g_key_file_set_string(settings, "appearance", "accent_color", settings_accent_color());
@@ -651,18 +709,9 @@ void save_settings() {
         }
     }
 
-    gchar *dir = g_path_get_dirname(settings_file);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
-
-    gsize length = 0;
-    gchar *data = g_key_file_to_data(settings, &length, nullptr);
-    GError *error = nullptr;
-    if (!g_file_set_contents(settings_file, data, (gssize)length, &error)) {
-        g_printerr("[Kite] Could not save settings: %s\n", error->message);
-        g_clear_error(&error);
-    }
-    g_free(data);
+    std::string write_err;
+    if (!kite_ini::atomic_write_key_file(settings_file, settings, write_err))
+        g_printerr("[Kite] Could not save settings: %s\n", write_err.c_str());
 }
 
 gint64 settings_saved_at() {
@@ -817,7 +866,7 @@ void settings_set_homepage(const gchar *url) {
     if (!url || !*url)
         return;
     g_free(homepage);
-    homepage = g_strdup(url);
+    homepage = sanitize_homepage(url);
 }
 
 const gchar *settings_search_engine() {
@@ -1061,22 +1110,26 @@ std::vector<NewTabLink> settings_newtab_links() {
 void settings_set_newtab_links(const std::vector<NewTabLink> &links) {
     newtab_links.clear();
     for (const auto &link : links) {
-        if (link.url.empty())
+        if (!kite_ini::is_safe_url_value(link.url.c_str()))
             continue;
-        newtab_links.push_back(link);
+        g_autofree gchar *trimmed_url = g_strstrip(g_strdup(link.url.c_str()));
+        NewTabLink sanitized = link;
+        sanitized.url = trimmed_url;
+        newtab_links.push_back(std::move(sanitized));
         if ((int)newtab_links.size() >= KITE_MAX_NEWTAB_LINKS)
             break;
     }
 }
 
 bool settings_newtab_link_add(const gchar *title, const gchar *url) {
-    if (!url || !*url)
+    if (!kite_ini::is_safe_url_value(url))
         return false;
+    g_autofree gchar *trimmed_url = g_strstrip(g_strdup(url));
     for (const auto &link : newtab_links) {
-        if (link.url == url) {
+        if (link.url == trimmed_url) {
             if (title && *title) {
                 for (auto &existing : newtab_links) {
-                    if (existing.url == url) {
+                    if (existing.url == trimmed_url) {
                         existing.title = title;
                         break;
                     }
@@ -1090,7 +1143,7 @@ bool settings_newtab_link_add(const gchar *title, const gchar *url) {
         return false;
     NewTabLink link;
     link.title = title ? title : "";
-    link.url = url;
+    link.url = trimmed_url;
     newtab_links.push_back(link);
     return true;
 }
@@ -1150,14 +1203,8 @@ const gchar *settings_ai_endpoint() {
 }
 
 void settings_set_ai_endpoint(const gchar *endpoint) {
-    gchar *trimmed = endpoint ? g_strstrip(g_strdup(endpoint)) : g_strdup("");
-    if (!*trimmed) {
-        g_free(trimmed);
-        AiProviderPreset preset = ai_provider_preset(settings_ai_provider());
-        trimmed = g_strdup(preset.default_endpoint);
-    }
     g_free(ai_endpoint);
-    ai_endpoint = trimmed;
+    ai_endpoint = sanitize_ai_endpoint(endpoint, settings_ai_provider());
 }
 
 const gchar *settings_ai_model() {

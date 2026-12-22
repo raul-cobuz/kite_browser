@@ -6,7 +6,11 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
 
 static int failures = 0;
 
@@ -21,6 +25,57 @@ static void expect_str(const gchar *actual, const char *expected, const char *la
     if (g_strcmp0(actual, expected) != 0) {
         std::fprintf(stderr, "FAIL %s\n  expected: %s\n  actual:   %s\n", label, expected, actual ? actual : "(null)");
         failures++;
+    }
+}
+
+static std::vector<std::string> g_mig_log;
+
+static bool mig_v2a(GKeyFile *kf, std::string &) {
+    g_mig_log.push_back("v2a");
+    g_key_file_set_string(kf, "general", "homepage", "https://v2a.example");
+    return true;
+}
+
+static bool mig_v2b(GKeyFile *kf, std::string &) {
+    g_mig_log.push_back("v2b");
+    g_key_file_set_string(kf, "general", "homepage", "https://v2b.example");
+    return true;
+}
+
+static bool mig_v3_ok(GKeyFile *kf, std::string &) {
+    g_mig_log.push_back("v3");
+    g_key_file_set_boolean(kf, "appearance", "dark_mode", TRUE);
+    return true;
+}
+
+static bool mig_v3_fail(GKeyFile *, std::string &err) {
+    g_mig_log.push_back("v3_fail");
+    err = "intentional failure";
+    return false;
+}
+
+static bool mig_v4_should_not_run(GKeyFile *, std::string &) {
+    g_mig_log.push_back("v4");
+    return true;
+}
+
+static std::vector<std::string> list_dir_entries(const char *dir) {
+    std::vector<std::string> entries;
+    GDir *d = g_dir_open(dir, 0, nullptr);
+    if (!d)
+        return entries;
+    while (const char *name = g_dir_read_name(d))
+        entries.emplace_back(name);
+    g_dir_close(d);
+    return entries;
+}
+
+static void remove_corrupt_backups(const char *dir) {
+    for (const auto &name : list_dir_entries(dir)) {
+        if (name.find(".corrupt.") != std::string::npos) {
+            g_autofree gchar *full = g_build_filename(dir, name.c_str(), nullptr);
+            g_remove(full);
+        }
     }
 }
 
@@ -397,6 +452,234 @@ int main() {
     check(!settings_newtab_link_add("Overflow", "https://overflow.test"), "quick link limit enforced");
     check(settings_newtab_link_remove("https://example.test/0"), "quick link can be removed");
     check(settings_newtab_link_add("Overflow", "https://overflow.test"), "removed slot can be reused");
+
+    // 1. Schema version persistence and legacy v0 upgrade
+    check(settings_schema_version() == 1, "baseline settings schema version is 1");
+    save_settings();
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "saved settings readable");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
+              "save_settings persists schema_version=1");
+    }
+
+    // Legacy file without [meta] upgrades to v1 automatically and persists
+    check(g_file_set_contents(settings_path, "[general]\nhomepage=https://legacy.test\n", -1, nullptr),
+          "write legacy v0 settings");
+    load_settings();
+    expect_str(settings_homepage(), "https://legacy.test", "legacy settings loaded");
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "upgraded settings readable");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
+              "legacy settings upgraded to schema_version=1 on disk");
+    }
+
+    // 2. Atomic write permissions & no leftover .tmp files
+    {
+        GStatBuf st;
+        check(g_stat(settings_path, &st) == 0 && (st.st_mode & 0777) == 0600,
+              "settings.ini has 0600 permissions");
+        g_autofree gchar *dir = g_path_get_dirname(settings_path);
+        bool has_tmp = false;
+        for (const auto &entry : list_dir_entries(dir)) {
+            if (entry.find(".tmp.") != std::string::npos)
+                has_tmp = true;
+        }
+        check(!has_tmp, "no leftover .tmp files after settings write");
+    }
+
+    // 3. Multi-step ordered migrations (out-of-order registration + same-version tie-break)
+    settings_reset_migrations_for_test();
+    g_mig_log.clear();
+    settings_register_migration(3, "v3", mig_v3_ok);
+    settings_register_migration(2, "v2a", mig_v2a);
+    settings_register_migration(2, "v2b", mig_v2b);
+    check(settings_schema_version() == 3, "schema version reflects highest registered migration");
+    check(g_file_set_contents(settings_path, "[appearance]\ndark_mode=false\n", -1, nullptr),
+          "write v0 file for multi-step migration");
+    load_settings();
+    check(g_mig_log.size() == 3 && g_mig_log[0] == "v2a" && g_mig_log[1] == "v2b" && g_mig_log[2] == "v3",
+          "migrations execute in ascending version and registration order");
+    expect_str(settings_homepage(), "https://v2b.example", "v2b migration persisted after v2a");
+    check(settings_dark_mode(), "v3 migration ran after v2");
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "migrated file loads");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 3,
+              "migrated file persisted schema_version=3");
+    }
+
+    // Failed migration stops further hooks and persists up to last succeeded version
+    settings_reset_migrations_for_test();
+    g_mig_log.clear();
+    settings_register_migration(2, "v2a", mig_v2a);
+    settings_register_migration(3, "v3_fail", mig_v3_fail);
+    settings_register_migration(4, "v4", mig_v4_should_not_run);
+    check(g_file_set_contents(settings_path, "[meta]\nschema_version=1\n[general]\nhomepage=https://before.test\n",
+                              -1, nullptr),
+          "write v1 file for failing migration test");
+    load_settings();
+    check(g_mig_log.size() == 2 && g_mig_log[0] == "v2a" && g_mig_log[1] == "v3_fail",
+          "failed migration stops advancing before v4");
+    expect_str(settings_homepage(), "https://v2a.example", "successful v2a migration kept");
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "partial migration readable");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 2,
+              "schema_version stopped at last succeeded migration (2)");
+    }
+
+    // Failing migration from current version without any prior success leaves file untouched
+    g_mig_log.clear();
+    settings_reset_migrations_for_test();
+    settings_register_migration(2, "v2_fail", mig_v3_fail);
+    check(g_file_set_contents(settings_path, "[meta]\nschema_version=1\n[general]\nhomepage=https://untouched.test\n",
+                              -1, nullptr),
+          "write v1 file for immediate failure");
+    load_settings();
+    check(g_mig_log.size() == 1 && g_mig_log[0] == "v3_fail", "failing v2 migration ran");
+    expect_str(settings_homepage(), "https://untouched.test", "settings still loaded when migration fails");
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "untouched file readable");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
+              "schema_version stayed 1 when no migration succeeded");
+    }
+
+    settings_reset_migrations_for_test();
+    check(settings_schema_version() == 1, "reset restores baseline schema version 1");
+    check(g_file_set_contents(settings_path, "[general]\nhomepage=https://reset-check.test\n", -1, nullptr),
+          "write v0 file after reset");
+    load_settings();
+    {
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "reset upgraded file readable");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
+              "built-in v1 migration re-registered after reset");
+    }
+
+    // 4. Value validation & sanitization on load
+    check(g_file_set_contents(
+              settings_path,
+              "[meta]\nschema_version=1\n"
+              "[general]\nhomepage=javascript:alert(1)\n"
+              "[ai]\nprovider=groq\nendpoint=file:///etc/passwd\n"
+              "[newtab]\nbackground_opacity=250\nbackground_blur=-8\nlink_count=99\n"
+              "link0_title=BadJS\nlink0_url=javascript:alert(1)\n"
+              "link1_title=BadData\nlink1_url=data:text/html,hi\n"
+              "link2_title=Good\nlink2_url=https://valid.test/\n"
+              "[permissions]\n"
+              "media|https:_2F_2Fa.test=allow\n"
+              "media|https:_2F_2Fb.test=deny\n"
+              "media|https:_2F_2Fc.test=maybe\n"
+              "[performance]\ntab_sleep_minutes=-42\n"
+              "[zoom]\n"
+              "zoom|https:_2F_2Flow.test=0.05\n"
+              "zoom|https:_2F_2Fhigh.test=9.9\n"
+              "zoom|https:_2F_2Fnan.test=NaN\n"
+              "zoom|https:_2F_2Finf.test=Inf\n",
+              -1, nullptr),
+          "write settings with invalid values");
+    load_settings();
+    expect_str(settings_homepage(), "kite://newtab", "javascript: homepage falls back to newtab");
+    expect_str(settings_ai_endpoint(), "https://api.groq.com/openai/v1/chat/completions",
+               "non-http(s) AI endpoint falls back to provider preset");
+    check(settings_newtab_bg_opacity() == 100, "background_opacity clamped to 100");
+    check(settings_newtab_bg_blur() == 0, "background_blur clamped to 0");
+    {
+        auto links = settings_newtab_links();
+        check(links.size() == 1 && links[0].url == "https://valid.test/",
+              "javascript:/data: quick links rejected");
+    }
+    check(get_permission_decision("media", "https://a.test") == 1, "valid allow permission accepted");
+    check(get_permission_decision("media", "https://b.test") == 0, "valid deny permission accepted");
+    check(get_permission_decision("media", "https://c.test") == -1, "invalid permission value ignored");
+    check(settings_tab_sleep_minutes() == 0, "negative tab_sleep_minutes normalized to 0");
+    check(settings_site_zoom("https://low.test") == 0.25, "low zoom clamped to 0.25");
+    check(settings_site_zoom("https://high.test") == 5.0, "high zoom clamped to 5.0");
+    check(settings_site_zoom("https://nan.test") == 1.0, "NaN zoom rejected to 1.0");
+    check(settings_site_zoom("https://inf.test") == 1.0, "Inf zoom rejected to 1.0");
+
+    // Also verify data: and control-char homepage + setter NaN/Inf zoom + setter unsafe quick-links
+    check(g_file_set_contents(settings_path,
+                              "[meta]\nschema_version=1\n"
+                              "[general]\nhomepage=data:text/html,<script>1</script>\n",
+                              -1, nullptr),
+          "write data: homepage");
+    load_settings();
+    expect_str(settings_homepage(), "kite://newtab", "data: homepage falls back to newtab");
+    check(g_file_set_contents(settings_path,
+                              "[meta]\nschema_version=1\n"
+                              "[general]\nhomepage=https://ok.test\\n\n",
+                              -1, nullptr),
+          "write control-char homepage");
+    load_settings();
+    expect_str(settings_homepage(), "kite://newtab", "control-char homepage falls back to newtab");
+    settings_set_site_zoom("https://nan-setter.test", std::nan(""));
+    settings_set_site_zoom("https://inf-setter.test", INFINITY);
+    check(settings_site_zoom("https://nan-setter.test") == 1.0, "setter rejects NaN zoom");
+    check(settings_site_zoom("https://inf-setter.test") == 1.0, "setter rejects Inf zoom");
+    check(!settings_newtab_link_add("XSS", "javascript:alert(1)"), "setter rejects javascript: quick link");
+
+    // 5. Corrupt / truncated file recovery
+    g_autofree gchar *kite_config_dir = g_path_get_dirname(settings_path);
+    remove_corrupt_backups(kite_config_dir);
+
+    const char *truncated_payload = "[general\nhomepage=https://broken.test";
+    check(g_file_set_contents(settings_path, truncated_payload, -1, nullptr), "write truncated settings.ini");
+    load_settings();
+    expect_str(settings_homepage(), "kite://newtab", "corrupt settings falls back to safe default homepage");
+    check(!g_file_test(settings_path, G_FILE_TEST_EXISTS), "corrupt settings.ini moved to backup");
+    {
+        std::string backup_file;
+        for (const auto &entry : list_dir_entries(kite_config_dir)) {
+            if (entry.rfind("settings.ini.corrupt.", 0) == 0)
+                backup_file = std::string(kite_config_dir) + "/" + entry;
+        }
+        check(!backup_file.empty(), "timestamped .corrupt backup created for truncated settings");
+        if (!backup_file.empty()) {
+            g_autofree gchar *preserved = nullptr;
+            gsize len = 0;
+            check(g_file_get_contents(backup_file.c_str(), &preserved, &len, nullptr), "backup readable");
+            check(len == std::strlen(truncated_payload) &&
+                  std::memcmp(preserved, truncated_payload, len) == 0,
+                  "corrupt backup preserves original bytes untouched");
+        }
+    }
+    remove_corrupt_backups(kite_config_dir);
+
+    // Embedded NUL byte detection
+    const char nul_payload[] = "[general]\nhomepage=https://a\0b.test\n";
+    check(g_file_set_contents(settings_path, nul_payload, sizeof(nul_payload) - 1, nullptr),
+          "write embedded NUL settings.ini");
+    load_settings();
+    expect_str(settings_homepage(), "kite://newtab", "NUL-corrupted settings falls back to defaults");
+    {
+        bool found_backup = false;
+        for (const auto &entry : list_dir_entries(kite_config_dir)) {
+            if (entry.rfind("settings.ini.corrupt.", 0) == 0)
+                found_backup = true;
+        }
+        check(found_backup, "embedded NUL settings preserved in .corrupt backup");
+    }
+    remove_corrupt_backups(kite_config_dir);
+
+    // Negative / non-integer schema_version treated as corrupt
+    for (const char *bad_ver : {"-1", "abc", "1.5", ""}) {
+        std::string content = std::string("[meta]\nschema_version=") + bad_ver +
+                              "\n[general]\nhomepage=https://badver.test\n";
+        check(g_file_set_contents(settings_path, content.c_str(), -1, nullptr), "write bad schema_version");
+        load_settings();
+        expect_str(settings_homepage(), "kite://newtab", "bad schema_version falls back to defaults");
+        bool found_backup = false;
+        for (const auto &entry : list_dir_entries(kite_config_dir)) {
+            if (entry.rfind("settings.ini.corrupt.", 0) == 0)
+                found_backup = true;
+        }
+        check(found_backup, "bad schema_version preserved in .corrupt backup");
+        remove_corrupt_backups(kite_config_dir);
+    }
 
     history_close();
     g_remove(db_path);

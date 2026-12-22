@@ -5,7 +5,29 @@
 #include <cerrno>
 #include <utility>
 
+#include "ini_store.h"
 #include "profile.h"
+
+static bool session_baseline_v1_migration(GKeyFile *, std::string &) {
+    return true;
+}
+
+static kite_ini::MigrationRegistry &session_registry() {
+    static kite_ini::MigrationRegistry registry(session_baseline_v1_migration);
+    return registry;
+}
+
+void session_register_migration(int target_version, const char *name, SessionMigrationFn fn) {
+    session_registry().register_migration(target_version, name, fn);
+}
+
+int session_schema_version() {
+    return session_registry().schema_version();
+}
+
+void session_reset_migrations_for_test() {
+    session_registry().reset();
+}
 
 static gchar *session_path() {
     return g_build_filename(profile_config_dir(), "session.ini", nullptr);
@@ -32,36 +54,54 @@ std::vector<SavedTabGroup> session_load_windows() {
     g_autofree gchar *path = session_path();
     g_autoptr(GKeyFile) file = g_key_file_new();
     std::vector<SavedTabGroup> windows;
-    if (!g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, nullptr))
+    int file_version = 0;
+    if (kite_ini::load_key_file_with_recovery(path, file, file_version, "session") !=
+        kite_ini::LoadStatus::Loaded) {
         return windows;
+    }
+
+    kite_ini::MigrationOutcome outcome = session_registry().run(file, file_version, "session");
+    if (outcome.any_succeeded) {
+        std::string save_err;
+        if (!kite_ini::atomic_write_key_file(path, file, save_err))
+            g_printerr("[Kite] Could not persist migrated session: %s\n", save_err.c_str());
+    }
+
     g_auto(GStrv) sections = g_key_file_get_groups(file, nullptr);
     for (auto section = sections; *section; ++section) {
         if (!g_str_equal(*section, "session") && !g_str_has_prefix(*section, "window-"))
             continue;
         SavedTabGroup window;
         auto &tabs = window.tabs;
-        int count = g_key_file_get_integer(file, *section, "count", nullptr);
+        g_autoptr(GError) count_error = nullptr;
+        int count = g_key_file_get_integer(file, *section, "count", &count_error);
         gsize key_count = 0;
         g_auto(GStrv) keys = g_key_file_get_keys(file, *section, &key_count, nullptr);
-        if (count < 1 || static_cast<gsize>(count) > key_count)
+        if (count_error || count < 1 || static_cast<gsize>(count) > key_count)
             continue;
         for (int i = 0; i < count; ++i) {
             auto suffix = std::to_string(i);
             g_autofree gchar *url = g_key_file_get_string(file, *section, ("url" + suffix).c_str(), nullptr);
-            if (!url || !*url)
+            if (!kite_ini::is_safe_url_value(url))
                 continue;
             tabs.urls.emplace_back(url);
             tabs.pinned.push_back(g_key_file_get_boolean(file, *section, ("pinned" + suffix).c_str(), nullptr));
             g_autofree gchar *group = g_key_file_get_string(file, *section, ("group" + suffix).c_str(), nullptr);
-            tabs.groups.emplace_back(group ? group : "");
+            tabs.groups.emplace_back((group && g_utf8_validate(group, -1, nullptr)) ? group : "");
         }
         if (tabs.urls.empty())
             continue;
-        int active = g_key_file_get_integer(file, *section, "active", nullptr);
+        g_autoptr(GError) active_error = nullptr;
+        int active = g_key_file_get_integer(file, *section, "active", &active_error);
+        if (active_error)
+            active = 0;
         tabs.active_index = CLAMP(active, 0, static_cast<int>(tabs.urls.size()) - 1);
-        int left = g_key_file_get_integer(file, *section, "left", nullptr);
-        int right = g_key_file_get_integer(file, *section, "right", nullptr);
-        if (left != right && left >= 0 && right >= 0 && left < count && right < count &&
+        g_autoptr(GError) left_error = nullptr;
+        g_autoptr(GError) right_error = nullptr;
+        int left = g_key_file_get_integer(file, *section, "left", &left_error);
+        int right = g_key_file_get_integer(file, *section, "right", &right_error);
+        if (!left_error && !right_error && left != right && left >= 0 && right >= 0 &&
+            left < count && right < count &&
             tabs.urls.size() == static_cast<size_t>(count)) {
             window.left_index = left;
             window.right_index = right;
@@ -109,23 +149,12 @@ bool session_save_windows(const std::vector<SavedTabGroup> &windows) {
         g_key_file_free(file);
         return session_clear();
     }
-    gchar *path = session_path();
-    gchar *dir = g_path_get_dirname(path);
-    g_mkdir_with_parents(dir, 0700);
-    g_free(dir);
-
-    gsize length = 0;
-    gchar *data = g_key_file_to_data(file, &length, nullptr);
-    GError *error = nullptr;
-    bool ok = g_file_set_contents(path, data, (gssize)length, &error);
-    if (!ok) {
-        g_printerr("[Kite] Could not save session: %s\n", error->message);
-        g_clear_error(&error);
-    } else {
-        g_chmod(path, 0600);
-    }
-    g_free(data);
-    g_free(path);
+    g_key_file_set_integer(file, "meta", "schema_version", session_schema_version());
+    g_autofree gchar *path = session_path();
+    std::string write_err;
+    bool ok = kite_ini::atomic_write_key_file(path, file, write_err);
+    if (!ok)
+        g_printerr("[Kite] Could not save session: %s\n", write_err.c_str());
     g_key_file_free(file);
     return ok;
 }
@@ -146,7 +175,7 @@ static bool valid_tab_group(const SavedTabGroup &group) {
         !valid_index(group.tabs.active_index) || group.tabs.pinned.size() != urls.size())
         return false;
     for (const auto &url : urls) {
-        if (url.empty() || !g_utf8_validate(url.c_str(), -1, nullptr))
+        if (!kite_ini::is_safe_url_value(url.c_str()))
             return false;
     }
     return (group.left_index == -1 && group.right_index == -1) ||
@@ -220,19 +249,7 @@ bool save_tab_group(const SavedTabGroup &group, std::string &error) {
     g_key_file_set_integer(file, key, "left", group.left_index);
     g_key_file_set_integer(file, key, "right", group.right_index);
 
-    if (g_mkdir_with_parents(profile_config_dir(), 0700) != 0) {
-        error = g_strerror(errno);
+    if (!kite_ini::atomic_write_key_file(path, file, error))
         return false;
-    }
-    gsize length = 0;
-    g_autofree gchar *data = g_key_file_to_data(file, &length, nullptr);
-    g_autoptr(GError) write_error = nullptr;
-    if (!g_file_set_contents_full(path, data, length,
-                                  static_cast<GFileSetContentsFlags>(G_FILE_SET_CONTENTS_CONSISTENT |
-                                                                     G_FILE_SET_CONTENTS_DURABLE),
-                                  0600, &write_error)) {
-        error = write_error->message;
-        return false;
-    }
     return true;
 }
