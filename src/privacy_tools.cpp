@@ -101,6 +101,142 @@ bool prompt_password(const std::string &folder, bool existing, bool encrypt, std
     gtk_widget_destroy(dialog);
     return !password.empty();
 }
+bool prompt_backup_passphrase(std::string &passphrase) {
+    passphrase.clear();
+    auto *dialog = gtk_dialog_new_with_buttons("Backup passphrase (optional)", parent(), GTK_DIALOG_MODAL,
+        "Cancel", GTK_RESPONSE_CANCEL, "Save backup", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    gtk_box_set_spacing(box, 10);
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new(
+        "Enter a passphrase to encrypt this backup with XChaCha20-Poly1305,\n"
+        "or leave both fields empty to save an unencrypted ZIP.\n"
+        "API keys, tokens and passwords in settings are excluded automatically."));
+
+    auto make_entry = [&](const char *placeholder) {
+        auto *field = GTK_ENTRY(gtk_entry_new());
+        gtk_entry_set_placeholder_text(field, placeholder);
+        gtk_entry_set_visibility(field, FALSE);
+        gtk_entry_set_activates_default(field, TRUE);
+        gtk_container_add(GTK_CONTAINER(box), GTK_WIDGET(field));
+        return field;
+    };
+    auto *first = make_entry("Passphrase (optional)");
+    auto *repeat = make_entry("Repeat passphrase");
+    auto *notice = GTK_LABEL(gtk_label_new(""));
+    gtk_container_add(GTK_CONTAINER(box), GTK_WIDGET(notice));
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(dialog);
+
+    bool accepted = false;
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        const char *a = gtk_entry_get_text(first);
+        const char *b = gtk_entry_get_text(repeat);
+        if (g_strcmp0(a, b) != 0) {
+            gtk_label_set_text(notice, "Passphrases do not match.");
+            continue;
+        }
+        passphrase = a ? a : "";
+        accepted = true;
+        break;
+    }
+    gtk_widget_destroy(dialog);
+    return accepted;
+}
+
+bool prompt_restore_passphrase(const char *path, std::string &passphrase) {
+    passphrase.clear();
+    auto *dialog = gtk_dialog_new_with_buttons("Encrypted profile backup", parent(), GTK_DIALOG_MODAL,
+        "Cancel", GTK_RESPONSE_CANCEL, "Preview backup", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    gtk_box_set_spacing(box, 10);
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new("Enter the passphrase to unlock and preview this backup."));
+
+    auto *location = GTK_LABEL(gtk_label_new(path));
+    gtk_label_set_max_width_chars(location, 55);
+    gtk_label_set_ellipsize(location, PANGO_ELLIPSIZE_MIDDLE);
+    gtk_container_add(GTK_CONTAINER(box), GTK_WIDGET(location));
+
+    auto *field = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_placeholder_text(field, "Passphrase");
+    gtk_entry_set_visibility(field, FALSE);
+    gtk_entry_set_activates_default(field, TRUE);
+    gtk_container_add(GTK_CONTAINER(box), GTK_WIDGET(field));
+
+    auto *notice = GTK_LABEL(gtk_label_new(""));
+    gtk_container_add(GTK_CONTAINER(box), GTK_WIDGET(notice));
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(dialog);
+
+    bool accepted = false;
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        const char *text = gtk_entry_get_text(field);
+        if (!text || !*text) {
+            gtk_label_set_text(notice, "Enter the backup passphrase.");
+            continue;
+        }
+        passphrase = text;
+        accepted = true;
+        break;
+    }
+    gtk_widget_destroy(dialog);
+    return accepted;
+}
+
+bool confirm_restore_preview(const char *path, const BackupPreview &preview) {
+    auto *dialog = gtk_dialog_new_with_buttons("Restore backup preview", parent(), GTK_DIALOG_MODAL,
+        "Cancel", GTK_RESPONSE_CANCEL, "Restore into new profile", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    gtk_box_set_spacing(box, 10);
+
+    auto *location = GTK_LABEL(gtk_label_new(path));
+    gtk_label_set_max_width_chars(location, 60);
+    gtk_label_set_ellipsize(location, PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_xalign(location, 0);
+    gtk_box_pack_start(box, GTK_WIDGET(location), FALSE, FALSE, 0);
+
+    g_autofree gchar *size_str = g_format_size(static_cast<guint64>(preview.total_bytes));
+    g_autofree gchar *summary = g_strdup_printf(
+        "Format: %s\n"
+        "Files: %zu (%s uncompressed)\n"
+        "Bookmarks: %d\n"
+        "History entries: %d\n"
+        "Extensions: %d\n"
+        "Includes: settings (%s), session (%s), tab groups (%s)\n\n"
+        "Confirm restoring into a new profile. Existing profiles will not be overwritten.",
+        preview.encrypted ? "Encrypted (XChaCha20-Poly1305)" : "Unencrypted ZIP",
+        preview.file_count, size_str,
+        preview.bookmark_count, preview.history_count, preview.extension_count,
+        preview.has_settings ? "yes" : "no",
+        preview.has_session ? "yes" : "no",
+        preview.has_tab_groups ? "yes" : "no");
+    auto *summary_label = GTK_LABEL(gtk_label_new(summary));
+    gtk_label_set_xalign(summary_label, 0);
+    gtk_label_set_line_wrap(summary_label, TRUE);
+    gtk_box_pack_start(box, GTK_WIDGET(summary_label), FALSE, FALSE, 0);
+
+    auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_widget_set_size_request(scroll, 520, 180);
+    std::string entry_text;
+    for (const auto &entry : preview.entries) {
+        entry_text += entry;
+        entry_text.push_back('\n');
+    }
+    auto *view = GTK_TEXT_VIEW(gtk_text_view_new());
+    gtk_text_view_set_editable(view, FALSE);
+    gtk_text_view_set_cursor_visible(view, FALSE);
+    gtk_text_view_set_monospace(view, TRUE);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(view), entry_text.c_str(), -1);
+    gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(view));
+    gtk_box_pack_start(box, scroll, TRUE, TRUE, 0);
+
+    gtk_widget_show_all(dialog);
+    bool accepted = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
+    gtk_widget_destroy(dialog);
+    return accepted;
+}
 }
 
 bool interactive_sync(SyncResult *result, std::string &error, int encryption_change) {
@@ -144,19 +280,54 @@ void profile_archive_dialog(bool restore) {
         gtk_file_chooser_set_current_name(chooser, "kite-profile.zip");
     gtk_file_chooser_set_extra_widget(chooser, gtk_label_new(restore ?
         "Restore only trusted backups. Extensions can run code in the new profile." :
-        "This unencrypted ZIP contains browsing data, settings and extension files."));
+        "Optionally protect your backup with a passphrase in the next step. Secrets are excluded."));
     g_autofree char *path = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT ?
                            gtk_file_chooser_get_filename(chooser) : nullptr;
     gtk_widget_destroy(dialog);
     if (!path)
         return;
-    std::string name, error;
-    if (!restore) {
+
+    std::string name, error, passphrase;
+    auto wipe_passphrase = [&]() {
+        if (!passphrase.empty())
+            explicit_bzero(passphrase.data(), passphrase.size());
+    };
+
+    bool ok = false;
+    if (restore) {
+        const bool encrypted = is_encrypted_backup(path);
+        if (encrypted && !prompt_restore_passphrase(path, passphrase))
+            return;
+
+        BackupPreview preview;
+        if (!preview_backup(path, encrypted ? passphrase.c_str() : nullptr, preview, error)) {
+            wipe_passphrase();
+            auto *err_dlg = gtk_message_dialog_new(parent(), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
+                                                  GTK_BUTTONS_CLOSE, "%s", error.c_str());
+            gtk_dialog_run(GTK_DIALOG(err_dlg));
+            gtk_widget_destroy(err_dlg);
+            return;
+        }
+        if (!confirm_restore_preview(path, preview)) {
+            wipe_passphrase();
+            return;
+        }
+        ok = restore_profile(path, encrypted ? passphrase.c_str() : nullptr, name, error);
+        wipe_passphrase();
+    } else {
+        if (!prompt_backup_passphrase(passphrase))
+            return;
         save_settings();
         save_browser_session();
+        const bool encrypted = !passphrase.empty();
+        ok = backup_profile(path, encrypted ? passphrase.c_str() : nullptr, error);
+        wipe_passphrase();
+        if (ok)
+            name = encrypted ? "encrypted" : "plain";
     }
-    bool ok = restore ? restore_profile(path, name, error) : backup_profile(path, error);
-    std::string message = restore ? "Open " + name + " from Profiles." : "Profile backup saved.";
+
+    std::string message = restore ? ("Open " + name + " from Profiles.") :
+        (name == "encrypted" ? "Encrypted profile backup saved." : "Profile backup saved.");
     auto *info = gtk_message_dialog_new(parent(), GTK_DIALOG_MODAL, ok ? GTK_MESSAGE_INFO : GTK_MESSAGE_ERROR,
                                        GTK_BUTTONS_CLOSE, "%s", ok ? message.c_str() : error.c_str());
     gtk_dialog_run(GTK_DIALOG(info));
