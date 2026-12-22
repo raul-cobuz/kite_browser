@@ -54,6 +54,7 @@ add_library(kite_core STATIC
     src/omnibox.cpp
     src/profile.cpp
     src/backup.cpp
+    src/secrets.cpp
     src/sync_crypto.cpp
     src/session.cpp
     src/settings.cpp
@@ -66,7 +67,7 @@ add_library(kite_core STATIC
 target_compile_definitions(kite_core PUBLIC KITE_VERSION="${PROJECT_VERSION}")
 target_include_directories(kite_core PUBLIC src "${generated_dir}" PRIVATE "${SODIUM_INCLUDE_DIR}" "${ARCHIVE_INCLUDE_DIR}")
 target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
-                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
+                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 kite_secret "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
 
 find_program(MSGFMT_EXECUTABLE msgfmt)
@@ -169,6 +170,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_settings PRIVATE kite_core)
     target_compile_options(test_settings PRIVATE -Wall -Wextra)
     add_test(NAME settings COMMAND test_settings)
+
+    add_executable(test_secrets tests/test_secrets.cpp)
+    target_link_libraries(test_secrets PRIVATE kite_core)
+    target_compile_options(test_secrets PRIVATE -Wall -Wextra)
+    add_test(NAME secrets COMMAND test_secrets)
 
     add_executable(test_history tests/test_history.cpp)
     target_link_libraries(test_history PRIVATE kite_core)

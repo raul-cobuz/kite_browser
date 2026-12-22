@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "secrets.h"
+
 namespace {
 
 struct ThreadJscContext {
@@ -360,44 +362,42 @@ std::string ai_truncate_page_context(const std::string &text, size_t max_chars) 
 std::string ai_format_error(const std::string &provider, const std::string &endpoint, const std::string &model,
                             int http_status, const std::string &raw_error, int retry_after_seconds) {
     AiProviderPreset preset = ai_provider_preset(provider);
+    std::string message;
 
     if (http_status == 401 || http_status == 403) {
-        return std::string("Authentication failed (HTTP ") + std::to_string(http_status) + ") for " + preset.label +
-               ". Check your API key in kite://settings" + (raw_error.empty() ? "." : ": " + raw_error);
-    }
-    if (http_status == 404) {
+        message = std::string("Authentication failed (HTTP ") + std::to_string(http_status) + ") for " + preset.label +
+                  ". Check your API key in kite://settings" + (raw_error.empty() ? "." : ": " + raw_error);
+    } else if (http_status == 404) {
         if (std::string(preset.id) == "ollama") {
-            return "Ollama returned 404 for model \"" + model + "\". Make sure the model is installed (`ollama pull " +
-                   model + "`) and the endpoint is `" + endpoint + "`.";
+            message = "Ollama returned 404 for model \"" + model + "\". Make sure the model is installed (`ollama pull " +
+                      model + "`) and the endpoint is `" + endpoint + "`.";
+        } else {
+            message = "Endpoint or model not found (HTTP 404). Check the endpoint and model \"" + model +
+                      "\" in kite://settings" + (raw_error.empty() ? "." : ": " + raw_error);
         }
-        return "Endpoint or model not found (HTTP 404). Check the endpoint and model \"" + model +
-               "\" in kite://settings" + (raw_error.empty() ? "." : ": " + raw_error);
-    }
-    if (http_status == 429) {
+    } else if (http_status == 429) {
         std::string wait_hint = retry_after_seconds > 0
                                     ? (" Try again in " + std::to_string(retry_after_seconds) + "s")
                                     : " Wait a moment";
-        return "Rate limit reached (HTTP 429) on " + std::string(preset.label) + "." + wait_hint +
-               ", clear old chat turns, or switch provider/model in kite://settings" +
-               (raw_error.empty() ? "." : ": " + raw_error);
-    }
-    if (http_status >= 400) {
-        return "Provider returned HTTP " + std::to_string(http_status) +
-               (raw_error.empty() ? "." : ": " + raw_error);
-    }
-
-    if (std::string(preset.id) == "ollama") {
-        std::string msg = "Could not connect to Ollama at " + endpoint +
-                          ". Make sure Ollama is running (`ollama serve`) and `" + model +
-                          "` is available (`ollama pull " + model + "`), or configure a cloud provider in kite://settings.";
+        message = "Rate limit reached (HTTP 429) on " + std::string(preset.label) + "." + wait_hint +
+                  ", clear old chat turns, or switch provider/model in kite://settings" +
+                  (raw_error.empty() ? "." : ": " + raw_error);
+    } else if (http_status >= 400) {
+        message = "Provider returned HTTP " + std::to_string(http_status) +
+                  (raw_error.empty() ? "." : ": " + raw_error);
+    } else if (std::string(preset.id) == "ollama") {
+        message = "Could not connect to Ollama at " + endpoint +
+                  ". Make sure Ollama is running (`ollama serve`) and `" + model +
+                  "` is available (`ollama pull " + model + "`), or configure a cloud provider in kite://settings.";
         if (!raw_error.empty())
-            msg += " (" + raw_error + ")";
-        return msg;
+            message += " (" + raw_error + ")";
+    } else if (!raw_error.empty()) {
+        message = "Request to " + std::string(preset.label) + " failed: " + raw_error;
+    } else {
+        message = "Could not reach " + endpoint + ". Check your internet connection and AI settings in kite://settings.";
     }
 
-    if (!raw_error.empty())
-        return "Request to " + std::string(preset.label) + " failed: " + raw_error;
-    return "Could not reach " + endpoint + ". Check your internet connection and AI settings in kite://settings.";
+    return kite_redact_secrets(message);
 }
 
 std::string ai_ollama_warmup_url(const std::string &endpoint) {

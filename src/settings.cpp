@@ -2,6 +2,7 @@
 #include "settings.h"
 
 #include <glib/gstdio.h>
+#include <sodium.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include "history.h"
 #include "ini_store.h"
 #include "profile.h"
+#include "secrets.h"
 #include "tab_sleep_logic.h"
 #include "theme_logic.h"
 #include "url_utils.h"
@@ -58,12 +60,60 @@ static bool lazy_restore = true;
 static int tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
 static bool settings_migration_failed = false;
 
+static constexpr const char *kAiApiKeySecretName = "ai.api_key";
+
+static void free_secret_cstr(gchar *&ptr) {
+    if (ptr) {
+        sodium_memzero(ptr, std::strlen(ptr));
+        g_free(ptr);
+        ptr = nullptr;
+    }
+}
+
 static bool settings_baseline_v1_migration(GKeyFile *, std::string &) {
     return true;
 }
 
+static bool settings_migrate_secrets_v2(GKeyFile *key_file, std::string &error) {
+    if (!key_file)
+        return true;
+    if (!g_key_file_has_group(key_file, "ai") ||
+        !g_key_file_has_key(key_file, "ai", "api_key", nullptr))
+        return true;
+
+    g_autofree gchar *raw = g_key_file_get_string(key_file, "ai", "api_key", nullptr);
+    if (!raw) {
+        g_key_file_remove_key(key_file, "ai", "api_key", nullptr);
+        return true;
+    }
+    size_t raw_len = std::strlen(raw);
+    gchar *trimmed = g_strstrip(raw);
+    if (*trimmed) {
+        std::string store_err;
+        bool stored = kite_secret_store(kAiApiKeySecretName, trimmed, &store_err);
+        sodium_memzero(raw, raw_len);
+        if (!stored) {
+            error = store_err.empty() ? "Desktop keyring is unavailable." : store_err;
+            return false;
+        }
+    } else {
+        sodium_memzero(raw, raw_len);
+    }
+    g_key_file_remove_key(key_file, "ai", "api_key", nullptr);
+    return true;
+}
+
+static void register_builtin_migrations(kite_ini::MigrationRegistry &registry) {
+    registry.register_migration(2, "migrate_ai_api_key_to_keyring", settings_migrate_secrets_v2);
+}
+
 static kite_ini::MigrationRegistry &settings_registry() {
     static kite_ini::MigrationRegistry registry(settings_baseline_v1_migration);
+    static bool registered_builtins = false;
+    if (!registered_builtins) {
+        registered_builtins = true;
+        register_builtin_migrations(registry);
+    }
     return registry;
 }
 
@@ -77,6 +127,7 @@ int settings_schema_version() {
 
 void settings_reset_migrations_for_test() {
     settings_registry().reset();
+    register_builtin_migrations(settings_registry());
 }
 
 static gchar *default_download_directory() {
@@ -261,6 +312,8 @@ static std::string zoom_origin_from_key(const gchar *key) {
 }
 
 void load_settings() {
+    kite_install_log_redaction();
+
     if (permission_decisions)
         g_hash_table_destroy(permission_decisions);
     if (site_zoom_levels)
@@ -288,7 +341,7 @@ void load_settings() {
     g_free(ai_provider);
     g_free(ai_endpoint);
     g_free(ai_model);
-    g_free(ai_api_key);
+    free_secret_cstr(ai_api_key);
     g_free(ai_persona);
     g_free(ai_font_size);
 
@@ -536,8 +589,25 @@ void load_settings() {
     }
     g_free(ai_model);
     ai_model = string_setting("ai", "model", ai_preset.default_model);
-    g_free(ai_api_key);
-    ai_api_key = string_setting("ai", "api_key", "");
+    free_secret_cstr(ai_api_key);
+    {
+        std::string loaded_key;
+        if (kite_secret_lookup(kAiApiKeySecretName, loaded_key)) {
+            g_autofree gchar *copy = g_strdup(loaded_key.c_str());
+            gchar *trimmed = g_strstrip(copy);
+            ai_api_key = g_strdup(trimmed);
+            sodium_memzero(copy, loaded_key.size());
+            if (*ai_api_key)
+                kite_register_active_secret(kAiApiKeySecretName, ai_api_key);
+            else
+                kite_unregister_active_secret(kAiApiKeySecretName);
+        } else {
+            ai_api_key = g_strdup("");
+            kite_unregister_active_secret(kAiApiKeySecretName);
+        }
+        if (!loaded_key.empty())
+            sodium_memzero(loaded_key.data(), loaded_key.size());
+    }
     g_free(ai_persona);
     {
         gchar *configured_persona = string_setting("ai", "persona", KITE_DEFAULT_AI_PERSONA);
@@ -641,7 +711,7 @@ void save_settings() {
     g_key_file_set_string(settings, "ai", "provider", settings_ai_provider());
     g_key_file_set_string(settings, "ai", "endpoint", settings_ai_endpoint());
     g_key_file_set_string(settings, "ai", "model", settings_ai_model());
-    g_key_file_set_string(settings, "ai", "api_key", settings_ai_api_key());
+    g_key_file_remove_key(settings, "ai", "api_key", nullptr);
     g_key_file_set_string(settings, "ai", "persona", settings_ai_persona());
     g_key_file_set_string(settings, "ai", "font_size", settings_ai_font_size());
 
@@ -1227,8 +1297,17 @@ const gchar *settings_ai_api_key() {
 }
 
 void settings_set_ai_api_key(const gchar *api_key) {
-    g_free(ai_api_key);
+    free_secret_cstr(ai_api_key);
     ai_api_key = api_key ? g_strstrip(g_strdup(api_key)) : g_strdup("");
+    if (*ai_api_key) {
+        kite_register_active_secret(kAiApiKeySecretName, ai_api_key);
+        kite_secret_store(kAiApiKeySecretName, ai_api_key);
+    } else {
+        kite_unregister_active_secret(kAiApiKeySecretName);
+        kite_secret_clear(kAiApiKeySecretName);
+        if (settings)
+            g_key_file_remove_key(settings, "ai", "api_key", nullptr);
+    }
 }
 
 const gchar *settings_ai_persona() {

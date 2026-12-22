@@ -1,6 +1,7 @@
 #include "settings.h"
 
 #include "history.h"
+#include "secrets.h"
 #include "url_utils.h"
 
 #include <glib.h>
@@ -89,6 +90,8 @@ int main() {
         return 1;
     }
     g_setenv("XDG_CONFIG_HOME", tmp, TRUE);
+    kite_secrets_reset_for_test();
+    kite_secrets_use_mock_keyring_for_test(true);
 
     load_settings();
     check(!settings_dark_mode(), "dark mode defaults to off");
@@ -333,9 +336,8 @@ int main() {
     value = g_key_file_get_string(file, "ai", "model", nullptr);
     expect_str(value, "llama-3.3-70b-versatile", "AI model persisted");
     g_free(value);
-    value = g_key_file_get_string(file, "ai", "api_key", nullptr);
-    expect_str(value, "gsk_test_key_123", "AI API key persisted");
-    g_free(value);
+    check(!g_key_file_has_key(file, "ai", "api_key", nullptr),
+          "AI API key is absent from settings.ini on disk");
     check(!g_key_file_get_boolean(file, "performance", "lazy_restore", nullptr), "lazy restore persisted");
     check(g_key_file_get_integer(file, "performance", "tab_sleep_minutes", nullptr) == 15,
           "tab sleep minutes persisted");
@@ -454,16 +456,16 @@ int main() {
     check(settings_newtab_link_add("Overflow", "https://overflow.test"), "removed slot can be reused");
 
     // 1. Schema version persistence and legacy v0 upgrade
-    check(settings_schema_version() == 1, "baseline settings schema version is 1");
+    check(settings_schema_version() == 2, "baseline settings schema version is 2");
     save_settings();
     {
         g_autoptr(GKeyFile) kf = g_key_file_new();
         check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "saved settings readable");
-        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
-              "save_settings persists schema_version=1");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 2,
+              "save_settings persists schema_version=2");
     }
 
-    // Legacy file without [meta] upgrades to v1 automatically and persists
+    // Legacy file without [meta] upgrades to v2 automatically and persists
     check(g_file_set_contents(settings_path, "[general]\nhomepage=https://legacy.test\n", -1, nullptr),
           "write legacy v0 settings");
     load_settings();
@@ -471,8 +473,8 @@ int main() {
     {
         g_autoptr(GKeyFile) kf = g_key_file_new();
         check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "upgraded settings readable");
-        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
-              "legacy settings upgraded to schema_version=1 on disk");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 2,
+              "legacy settings upgraded to schema_version=2 on disk");
     }
 
     // 2. Atomic write permissions & no leftover .tmp files
@@ -533,30 +535,30 @@ int main() {
     // Failing migration from current version without any prior success leaves file untouched
     g_mig_log.clear();
     settings_reset_migrations_for_test();
-    settings_register_migration(2, "v2_fail", mig_v3_fail);
-    check(g_file_set_contents(settings_path, "[meta]\nschema_version=1\n[general]\nhomepage=https://untouched.test\n",
+    settings_register_migration(3, "v3_fail", mig_v3_fail);
+    check(g_file_set_contents(settings_path, "[meta]\nschema_version=2\n[general]\nhomepage=https://untouched.test\n",
                               -1, nullptr),
-          "write v1 file for immediate failure");
+          "write v2 file for immediate failure");
     load_settings();
-    check(g_mig_log.size() == 1 && g_mig_log[0] == "v3_fail", "failing v2 migration ran");
+    check(g_mig_log.size() == 1 && g_mig_log[0] == "v3_fail", "failing v3 migration ran");
     expect_str(settings_homepage(), "https://untouched.test", "settings still loaded when migration fails");
     {
         g_autoptr(GKeyFile) kf = g_key_file_new();
         check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "untouched file readable");
-        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
-              "schema_version stayed 1 when no migration succeeded");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 2,
+              "schema_version stayed 2 when no migration succeeded");
     }
 
     settings_reset_migrations_for_test();
-    check(settings_schema_version() == 1, "reset restores baseline schema version 1");
+    check(settings_schema_version() == 2, "reset restores built-in schema version 2");
     check(g_file_set_contents(settings_path, "[general]\nhomepage=https://reset-check.test\n", -1, nullptr),
           "write v0 file after reset");
     load_settings();
     {
         g_autoptr(GKeyFile) kf = g_key_file_new();
         check(g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr), "reset upgraded file readable");
-        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 1,
-              "built-in v1 migration re-registered after reset");
+        check(g_key_file_get_integer(kf, "meta", "schema_version", nullptr) == 2,
+              "built-in v1/v2 migrations re-registered after reset");
     }
 
     // 4. Value validation & sanitization on load
@@ -681,6 +683,7 @@ int main() {
         remove_corrupt_backups(kite_config_dir);
     }
 
+    kite_secrets_reset_for_test();
     history_close();
     g_remove(db_path);
     g_free(db_path);
