@@ -2591,6 +2591,44 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         return extensions_redirect_page();
     }
 
+    if (path == "/install-zip") {
+        std::string error;
+        bool installed = false;
+        bool chose_file = false;
+        GtkWidget *dialog = gtk_file_chooser_dialog_new(
+            "Choose an extension .zip archive", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
+            GTK_FILE_CHOOSER_ACTION_OPEN, "Cancel", GTK_RESPONSE_CANCEL, "Install", GTK_RESPONSE_ACCEPT, nullptr);
+        GtkFileFilter *filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "Extension archives (*.zip)");
+        gtk_file_filter_add_pattern(filter, "*.zip");
+        gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
+        if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+            chose_file = true;
+            gchar *zip_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+            installed = zip_file && extensions_install_from_zip(zip_file, &error);
+            g_free(zip_file);
+        }
+        gtk_widget_destroy(dialog);
+
+        if (chose_file) {
+            if (installed) {
+                pending_extension_notice = "installed";
+            } else {
+                pending_extension_notice = "install_failed";
+                pending_extension_message = error;
+            }
+        }
+        return extensions_redirect_page();
+    }
+
+    if (path == "/options") {
+        std::string id = query_param(query, "id");
+        if (!id.empty())
+            extensions_open_options(id.c_str());
+        return extensions_redirect_page();
+    }
+
     if (path == "/enable" || path == "/disable") {
         std::string id = query_param(query, "id");
         if (!id.empty())
@@ -2634,6 +2672,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
     }
     body += "</h1><div class=\"page-actions\">"
             "<a class=\"btn primary\" href=\"kite://extensions/install\">Install from folder</a>"
+            "<a class=\"btn\" href=\"kite://extensions/install-zip\">Install from .zip</a>"
             "<a class=\"btn\" href=\"kite://extensions/reload\">Reload all</a></div></div>" +
             notice;
 
@@ -2695,6 +2734,20 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
                     meta += extension.host_permissions[i];
                 }
             }
+            if (extension.dnr_rule_count > 0) {
+                meta += " · " + std::to_string(extension.dnr_rule_count) +
+                        (extension.dnr_rule_count == 1 ? " DNR rule" : " DNR rules");
+            }
+            if (!extension.commands.empty()) {
+                meta += " · commands: ";
+                for (size_t i = 0; i < extension.commands.size(); i++) {
+                    if (i)
+                        meta += ", ";
+                    meta += extension.commands[i].name;
+                    if (!extension.commands[i].shortcut.empty())
+                        meta += " (" + extension.commands[i].shortcut + ")";
+                }
+            }
             meta += " · " + extension.path;
             body += "<p class=\"ext-meta\">" + html_escape(meta) + "</p>";
 
@@ -2702,6 +2755,9 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
                 body += "<p class=\"ext-error\">" + html_escape(extension.error) + "</p>";
 
             body += "<div class=\"ext-actions\">";
+            if (extension.enabled && extension.has_options())
+                body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("options", extension.id)) +
+                        "\">Options</a>";
             if (extension.valid) {
                 if (extension.enabled)
                     body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("disable", extension.id)) +

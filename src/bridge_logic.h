@@ -19,6 +19,10 @@ enum class ExtensionApiRoute {
     Notifications,
     RuntimeMessage,
     TabMessage,
+    DeclarativeNetRequest,
+    Action,
+    Commands,
+    RuntimeOpenOptions,
     Unknown,
 };
 

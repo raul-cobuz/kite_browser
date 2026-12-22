@@ -17,6 +17,7 @@
 #include "command_palette.h"
 #include "dark_mode.h"
 #include "downloads.h"
+#include "extensions.h"
 #include "find_bar.h"
 #include "history.h"
 #include "kite_pages.h"
@@ -1036,11 +1037,7 @@ static void on_new_tab_clicked(GtkButton *btn, gpointer user_data) {
 }
 
 static void on_extensions_clicked(GtkButton *btn, gpointer user_data) {
-    WebKitWebView *web_view = get_active_webview();
-    if (web_view)
-        webkit_web_view_load_uri(web_view, KITE_EXTENSIONS_URL);
-    else
-        create_new_tab(KITE_EXTENSIONS_URL);
+    extensions_show_toolbar_popover(GTK_WIDGET(btn));
 }
 
 static void on_profile_clicked(GtkButton *btn, gpointer user_data) {
@@ -1455,8 +1452,12 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer) {
     }
     guint key = event->keyval == GDK_KEY_ISO_Left_Tab ? GDK_KEY_Tab : gdk_keyval_to_lower(event->keyval);
     auto it = keymap.find({key, event->state & gtk_accelerator_get_default_mod_mask()});
-    if (it == keymap.end())
+    if (it == keymap.end()) {
+        if (extensions_handle_key_press(key, (GdkModifierType)(event->state & gtk_accelerator_get_default_mod_mask()),
+                                        browser().btn_extensions))
+            return TRUE;
         return FALSE;
+    }
     it->second->run();
     return TRUE;
 }

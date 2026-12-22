@@ -5,10 +5,14 @@
 #include "profile.h"
 #include "settings.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <gdk/gdkkeysyms.h>
 #include <libsoup/soup.h>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -27,9 +31,25 @@ void write_file(const std::string &path, const char *contents) {
 
 void serve_page(SoupServer *, SoupServerMessage *message, const char *path, GHashTable *, gpointer) {
     std::string page;
+    const char *mime = "text/html";
     if (g_str_equal(path, "/child")) {
         page = R"HTML(<body onload="parent.postMessage({topOnly:!!document.documentElement.dataset.top,
                     allFrames:document.documentElement.dataset.allFrames}, '*')">child</body>)HTML";
+    } else if (g_str_equal(path, "/blocked.js")) {
+        mime = "application/javascript";
+        page = "window.__dnrBlockedLoaded = true;";
+    } else if (g_str_equal(path, "/allowed.js")) {
+        mime = "application/javascript";
+        page = "window.__dnrAllowedLoaded = true;";
+    } else if (g_str_equal(path, "/dnr-test")) {
+        page = R"HTML(<html><head>
+            <script src="/blocked.js"></script>
+            <script src="/allowed.js"></script>
+        </head><body><script>
+            addEventListener('load', () => {
+                document.title = (!window.__dnrBlockedLoaded && window.__dnrAllowedLoaded) ? 'DNR_PASS' : 'DNR_FAIL';
+            });
+        </script></body></html>)HTML";
     } else {
         int port = g_uri_get_port(soup_server_message_get_uri(message));
         page = R"(<body><script>window.addEventListener('message', e => {
@@ -40,7 +60,85 @@ void serve_page(SoupServer *, SoupServerMessage *message, const char *path, GHas
             std::to_string(port) + "/child'></iframe></body>";
     }
     soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
-    soup_server_message_set_response(message, "text/html", SOUP_MEMORY_COPY, page.data(), page.size());
+    soup_server_message_set_response(message, mime, SOUP_MEMORY_COPY, page.data(), page.size());
+}
+
+uint32_t zip_crc32(const std::string &data) {
+    uint32_t crc = 0xffffffffu;
+    for (unsigned char b : data) {
+        crc ^= b;
+        for (int i = 0; i < 8; i++)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+void write_zip_u16(std::string &buf, uint16_t v) {
+    buf.push_back(static_cast<char>(v & 0xff));
+    buf.push_back(static_cast<char>((v >> 8) & 0xff));
+}
+
+void write_zip_u32(std::string &buf, uint32_t v) {
+    buf.push_back(static_cast<char>(v & 0xff));
+    buf.push_back(static_cast<char>((v >> 8) & 0xff));
+    buf.push_back(static_cast<char>((v >> 16) & 0xff));
+    buf.push_back(static_cast<char>((v >> 24) & 0xff));
+}
+
+void create_ext_zip(const std::string &zip_path, const std::vector<std::pair<std::string, std::string>> &files) {
+    std::string out;
+    std::string central;
+    for (const auto &[name, data] : files) {
+        uint32_t offset = static_cast<uint32_t>(out.size());
+        uint32_t crc = zip_crc32(data);
+        uint32_t size = static_cast<uint32_t>(data.size());
+        uint16_t nlen = static_cast<uint16_t>(name.size());
+        write_zip_u32(out, 0x04034b50u);
+        write_zip_u16(out, 20);
+        write_zip_u16(out, 0);
+        write_zip_u16(out, 0);
+        write_zip_u16(out, 0);
+        write_zip_u16(out, 0);
+        write_zip_u32(out, crc);
+        write_zip_u32(out, size);
+        write_zip_u32(out, size);
+        write_zip_u16(out, nlen);
+        write_zip_u16(out, 0);
+        out += name + data;
+
+        write_zip_u32(central, 0x02014b50u);
+        write_zip_u16(central, (3u << 8) | 20u);
+        write_zip_u16(central, 20);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u32(central, crc);
+        write_zip_u32(central, size);
+        write_zip_u32(central, size);
+        write_zip_u16(central, nlen);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u16(central, 0);
+        write_zip_u32(central, 0100644u << 16);
+        write_zip_u32(central, offset);
+        central += name;
+    }
+    uint32_t cd_offset = static_cast<uint32_t>(out.size());
+    uint32_t cd_size = static_cast<uint32_t>(central.size());
+    out += central;
+    write_zip_u32(out, 0x06054b50u);
+    write_zip_u16(out, 0);
+    write_zip_u16(out, 0);
+    write_zip_u16(out, static_cast<uint16_t>(files.size()));
+    write_zip_u16(out, static_cast<uint16_t>(files.size()));
+    write_zip_u32(out, cd_size);
+    write_zip_u32(out, cd_offset);
+    write_zip_u16(out, 0);
+    std::ofstream f(zip_path, std::ios::binary);
+    f.write(out.data(), static_cast<std::streamsize>(out.size()));
+    g_assert_true(f.good());
 }
 
 GtkDialog *question_dialog() {
@@ -137,6 +235,159 @@ int main(int argc, char **argv) {
         return title && (g_str_equal(title, "PASS") || g_str_has_prefix(title, "FAIL"));
     }));
     g_assert_cmpstr(webkit_web_view_get_title(view), ==, "PASS");
+    g_assert_true(extensions_remove("fixture"));
+    g_assert_true(extensions_remove("all-frames"));
+
+    // Test zip install, DNR runtime + WebKit filter compilation, options page,
+    // toolbar popover/popup, and keyboard commands.
+    std::string zip_path = std::string(tmp) + "/dnr-suite.zip";
+    create_ext_zip(zip_path, {
+        {"dnr-suite/manifest.json", R"JSON({
+            "manifest_version": 3,
+            "name": "DNR Suite",
+            "version": "1.2",
+            "permissions": ["storage", "declarativeNetRequest"],
+            "options_ui": { "page": "options.html" },
+            "action": { "default_popup": "popup.html", "default_title": "DNR Popup", "default_icon": "icon.svg" },
+            "background": { "service_worker": "bg.js" },
+            "declarative_net_request": {
+                "rule_resources": [
+                    { "id": "static_rules", "enabled": true, "path": "rules.json" }
+                ]
+            },
+            "commands": {
+                "ping-command": {
+                    "suggested_key": { "linux": "Ctrl+Shift+Y", "default": "Ctrl+Shift+Y" },
+                    "description": "Ping background"
+                },
+                "_execute_action": {
+                    "suggested_key": { "default": "Alt+Shift+P" }
+                }
+            }
+        })JSON"},
+        {"dnr-suite/rules.json", R"JSON([
+            {
+                "id": 1,
+                "priority": 1,
+                "action": { "type": "block" },
+                "condition": { "urlFilter": "||127.0.0.1^*/blocked.js", "resourceTypes": ["script"] }
+            },
+            {
+                "id": 2,
+                "priority": 1,
+                "action": { "type": "block" },
+                "condition": { "urlFilter": "||127.0.0.1^*/allowed.js", "resourceTypes": ["script"] }
+            },
+            {
+                "id": 3,
+                "priority": 1,
+                "action": { "type": "allow" },
+                "condition": { "urlFilter": "||127.0.0.1^*/allowed.js", "resourceTypes": ["script"] }
+            }
+        ])JSON"},
+        {"dnr-suite/bg.js", R"JS(
+            chrome.commands.onCommand.addListener((cmd) => {
+                chrome.storage.local.set({ lastCommand: cmd });
+            });
+        )JS"},
+        {"dnr-suite/options.html", "<!DOCTYPE html><html><head><title>Opts</title></head><body><script src='options.js'></script></body></html>"},
+        {"dnr-suite/options.js", R"JS(
+            (async () => {
+                try {
+                    if (!chrome.runtime || !chrome.declarativeNetRequest || !chrome.commands || !chrome.action)
+                        throw Error('missing chrome APIs');
+                    const cmds = await chrome.commands.getAll();
+                    if (!cmds || cmds.length !== 2) throw Error('bad commands count');
+                    const rs = await chrome.declarativeNetRequest.getEnabledRulesets();
+                    if (rs.length !== 1 || rs[0] !== 'static_rules') throw Error('bad rulesets');
+                    await chrome.declarativeNetRequest.updateDynamicRules({
+                        addRules: [{
+                            id: 101,
+                            priority: 2,
+                            action: { type: 'block' },
+                            condition: { urlFilter: '||dyn.example^', resourceTypes: ['script'] }
+                        }]
+                    });
+                    const dyn = await chrome.declarativeNetRequest.getDynamicRules();
+                    if (!dyn || dyn.length !== 1 || dyn[0].id !== 101) throw Error('bad dynamic rules');
+                    await chrome.action.setBadgeText({ text: 'ON' });
+                    await chrome.storage.local.set({ optionsRan: true });
+                    document.title = 'OPTIONS_PASS';
+                } catch (e) {
+                    document.title = 'OPTIONS_FAIL ' + e;
+                }
+            })();
+        )JS"},
+        {"dnr-suite/popup.html", "<!DOCTYPE html><html><body><p id='p'>Popup</p><script>chrome.storage.local.set({popupOpened:true});</script></body></html>"},
+        {"dnr-suite/icon.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>"}
+    });
+
+    std::string zip_err;
+    g_assert_true(extensions_install_from_zip(zip_path.c_str(), &zip_err));
+
+    bool found_suite = false;
+    for (const auto &ext : extensions_list()) {
+        if (ext.id == "dnr-suite") {
+            found_suite = true;
+            g_assert_true(ext.enabled);
+            g_assert_true(ext.has_options());
+            g_assert_true(ext.has_popup());
+            g_assert_cmpstr(ext.popup_title.c_str(), ==, "DNR Popup");
+            g_assert_cmpstr(ext.icon_path.c_str(), ==, "icon.svg");
+            g_assert_cmpint(ext.dnr_rule_count, ==, 3);
+            g_assert_cmpuint(ext.commands.size(), ==, 2);
+        }
+    }
+    g_assert_true(found_suite);
+
+    // Wait briefly for WebKitUserContentFilterStore async compilation, then load /dnr-test
+    gint64 settle_until = g_get_monotonic_time() + 500000;
+    while (g_get_monotonic_time() < settle_until) {
+        g_main_context_iteration(nullptr, FALSE);
+        g_usleep(5000);
+    }
+
+    std::string dnr_url = std::string(url) + "dnr-test";
+    webkit_web_view_load_uri(view, dnr_url.c_str());
+    g_assert_true(wait_for([&] {
+        const char *title = webkit_web_view_get_title(view);
+        return title && (g_str_equal(title, "DNR_PASS") || g_str_equal(title, "DNR_FAIL"));
+    }));
+    g_assert_cmpstr(webkit_web_view_get_title(view), ==, "DNR_PASS");
+
+    // Open options page and verify chrome.* bridge works on kite-ext:// tab
+    g_assert_true(extensions_open_options("dnr-suite"));
+    auto *opt_view = get_active_webview();
+    g_assert_true(wait_for([&] {
+        const char *title = webkit_web_view_get_title(opt_view);
+        return title && (g_str_equal(title, "OPTIONS_PASS") || g_str_has_prefix(title, "OPTIONS_FAIL"));
+    }));
+    g_assert_cmpstr(webkit_web_view_get_title(opt_view), ==, "OPTIONS_PASS");
+
+    // Trigger keyboard command and verify background received it
+    g_assert_true(extensions_handle_key_press(
+        GDK_KEY_y, static_cast<GdkModifierType>(GDK_CONTROL_MASK | GDK_SHIFT_MASK), browser().btn_extensions));
+    g_assert_true(wait_for([&] {
+        std::string storage_path = std::string(profile_extension_storage_dir()) + "/dnr-suite.json";
+        g_autofree gchar *contents = nullptr;
+        return g_file_get_contents(storage_path.c_str(), &contents, nullptr, nullptr) &&
+               std::string(contents).find("ping-command") != std::string::npos;
+    }));
+
+    // Exercise toolbar popover and popup window creation
+    extensions_show_toolbar_popover(browser().btn_extensions);
+    g_assert_true(extensions_handle_key_press(
+        GDK_KEY_p, static_cast<GdkModifierType>(GDK_MOD1_MASK | GDK_SHIFT_MASK), browser().btn_extensions));
+    g_assert_true(wait_for([&] {
+        std::string storage_path = std::string(profile_extension_storage_dir()) + "/dnr-suite.json";
+        g_autofree gchar *contents = nullptr;
+        return g_file_get_contents(storage_path.c_str(), &contents, nullptr, nullptr) &&
+               std::string(contents).find("popupOpened") != std::string::npos;
+    }));
+    g_assert_true(extensions_remove("dnr-suite"));
+
+    // Restore original active view for subsequent tests
+    view = get_active_webview();
 
     // Supply a local document with a Google challenge URL and intercept outgoing retries.
     std::string retry;

@@ -46,6 +46,8 @@ add_library(kite_core STATIC
     src/ai_logic.cpp
     src/bookmark_html.cpp
     src/bridge_logic.cpp
+    src/extension_dnr.cpp
+    src/extension_zip.cpp
     src/history.cpp
     src/suggestions.cpp
     src/omnibox.cpp
@@ -166,6 +168,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_bridge_logic PRIVATE kite_core)
     target_compile_options(test_bridge_logic PRIVATE -Wall -Wextra)
     add_test(NAME bridge_logic COMMAND test_bridge_logic)
+
+    add_executable(test_extension_dnr tests/test_extension_dnr.cpp)
+    target_link_libraries(test_extension_dnr PRIVATE kite_core)
+    target_compile_options(test_extension_dnr PRIVATE -Wall -Wextra)
+    add_test(NAME extension_dnr COMMAND test_extension_dnr)
 
     add_executable(test_ai_logic tests/test_ai_logic.cpp)
     target_link_libraries(test_ai_logic PRIVATE kite_core)

@@ -14,8 +14,17 @@
 #include "app_context.h"
 #include "browser_window.h"
 #include "bridge_logic.h"
+#include "extension_dnr.h"
+#include "extension_zip.h"
+#include "kite_urls.h"
 #include "profile.h"
 #include "tabs.h"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <set>
+#include <utility>
 
 namespace {
 
@@ -35,6 +44,17 @@ struct DispatchRequest {
     std::string sender_json;
 };
 
+struct DnrRulesetSpec {
+    std::string id;
+    bool enabled = false;
+    std::string path;
+};
+
+struct ActionState {
+    std::string title;
+    std::string badge_text;
+};
+
 struct BackgroundHost {
     std::string extension_id;
     std::string handler_name;
@@ -45,6 +65,7 @@ struct BackgroundHost {
     bool loaded = false;
     bool announced = false;
     std::vector<DispatchRequest> queued;
+    std::vector<std::pair<std::string, std::string>> queued_events;
 };
 
 struct RegisteredHandler {
@@ -69,6 +90,15 @@ std::vector<BackgroundHost *> background_hosts;
 std::vector<RegisteredHandler> content_handlers;
 GHashTable *pending_replies = nullptr;
 guint request_counter = 0;
+WebKitUserContentFilterStore *dnr_filter_store = nullptr;
+std::map<std::string, std::vector<DnrRulesetSpec>> dnr_rulesets_by_ext;
+std::map<std::string, WebKitUserContentFilter *> active_dnr_filters;
+std::map<std::string, guint64> dnr_ext_generations;
+guint64 dnr_reload_generation = 0;
+std::map<std::string, ActionState> action_states;
+GtkWidget *toolbar_popover = nullptr;
+GtkWidget *popup_popover = nullptr;
+WebKitUserContentManager *popup_manager = nullptr;
 
 // ---------------------------------------------------------------------------
 // JSON helpers
@@ -203,7 +233,59 @@ std::string json_error(JSCContext *context) {
     return result;
 }
 
-bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector<ContentScriptSpec> &scripts) {
+std::string parse_icon_entry(JSCValue *value) {
+    if (!value)
+        return "";
+    if (jsc_value_is_string(value)) {
+        g_autofree gchar *text = jsc_value_to_string(value);
+        return text ? text : "";
+    }
+    if (!jsc_value_is_object(value))
+        return "";
+    gchar **keys = jsc_value_object_enumerate_properties(value);
+    if (!keys)
+        return "";
+    int best_size = -1;
+    std::string best_path;
+    for (gchar **k = keys; *k; k++) {
+        JSCValue *item = jsc_value_object_get_property(value, *k);
+        if (item && jsc_value_is_string(item)) {
+            g_autofree gchar *text = jsc_value_to_string(item);
+            if (text && *text) {
+                int size = std::atoi(*k);
+                if (best_path.empty() || size > best_size) {
+                    best_size = size;
+                    best_path = text;
+                }
+            }
+        }
+        if (item)
+            g_object_unref(item);
+    }
+    g_strfreev(keys);
+    return best_path;
+}
+
+void parse_action_object(JSCValue *root, const char *key, ExtensionInfo &info) {
+    JSCValue *action = jsc_value_object_get_property(root, key);
+    if (action && jsc_value_is_object(action)) {
+        if (info.popup_page.empty())
+            info.popup_page = json_string(action, "default_popup");
+        if (info.popup_title.empty())
+            info.popup_title = json_string(action, "default_title");
+        if (info.icon_path.empty()) {
+            JSCValue *icon = jsc_value_object_get_property(action, "default_icon");
+            info.icon_path = parse_icon_entry(icon);
+            if (icon)
+                g_object_unref(icon);
+        }
+    }
+    if (action)
+        g_object_unref(action);
+}
+
+bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector<ContentScriptSpec> &scripts,
+                    std::vector<DnrRulesetSpec> &dnr_rulesets) {
     gchar *contents = nullptr;
     gsize length = 0;
     GError *error = nullptr;
@@ -231,6 +313,81 @@ bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector
     info.description = json_string(root, "description");
     info.permissions = json_string_array(root, "permissions");
     info.host_permissions = json_string_array(root, "host_permissions");
+
+    JSCValue *options_ui = jsc_value_object_get_property(root, "options_ui");
+    if (options_ui && jsc_value_is_object(options_ui))
+        info.options_page = json_string(options_ui, "page");
+    if (options_ui)
+        g_object_unref(options_ui);
+    if (info.options_page.empty())
+        info.options_page = json_string(root, "options_page");
+
+    parse_action_object(root, "action", info);
+    parse_action_object(root, "browser_action", info);
+    parse_action_object(root, "page_action", info);
+    if (info.icon_path.empty()) {
+        JSCValue *icons = jsc_value_object_get_property(root, "icons");
+        info.icon_path = parse_icon_entry(icons);
+        if (icons)
+            g_object_unref(icons);
+    }
+
+    JSCValue *commands_obj = jsc_value_object_get_property(root, "commands");
+    if (commands_obj && jsc_value_is_object(commands_obj)) {
+        gchar **names = jsc_value_object_enumerate_properties(commands_obj);
+        if (names) {
+            for (gchar **cmd_name = names; *cmd_name; cmd_name++) {
+                JSCValue *entry = jsc_value_object_get_property(commands_obj, *cmd_name);
+                if (entry && jsc_value_is_object(entry)) {
+                    ExtensionCommand cmd;
+                    cmd.name = *cmd_name;
+                    cmd.description = json_string(entry, "description");
+                    JSCValue *sk = jsc_value_object_get_property(entry, "suggested_key");
+                    if (sk && jsc_value_is_object(sk)) {
+                        cmd.shortcut = json_string(sk, "linux");
+                        if (cmd.shortcut.empty())
+                            cmd.shortcut = json_string(sk, "default");
+                    }
+                    if (sk)
+                        g_object_unref(sk);
+                    info.commands.push_back(std::move(cmd));
+                }
+                if (entry)
+                    g_object_unref(entry);
+            }
+            g_strfreev(names);
+        }
+    }
+    if (commands_obj)
+        g_object_unref(commands_obj);
+
+    JSCValue *dnr_obj = jsc_value_object_get_property(root, "declarative_net_request");
+    if (dnr_obj && jsc_value_is_object(dnr_obj)) {
+        JSCValue *resources = jsc_value_object_get_property(dnr_obj, "rule_resources");
+        if (resources && jsc_value_is_array(resources)) {
+            JSCValue *len_val = jsc_value_object_get_property(resources, "length");
+            int len = len_val ? jsc_value_to_int32(len_val) : 0;
+            if (len_val)
+                g_object_unref(len_val);
+            for (int i = 0; i < len; i++) {
+                JSCValue *entry = jsc_value_object_get_property_at_index(resources, (guint)i);
+                if (entry && jsc_value_is_object(entry)) {
+                    DnrRulesetSpec spec;
+                    spec.id = json_string(entry, "id");
+                    spec.enabled = json_bool(entry, "enabled");
+                    spec.path = json_string(entry, "path");
+                    if (!spec.id.empty() && !spec.path.empty())
+                        dnr_rulesets.push_back(std::move(spec));
+                }
+                if (entry)
+                    g_object_unref(entry);
+            }
+        }
+        if (resources)
+            g_object_unref(resources);
+    }
+    if (dnr_obj)
+        g_object_unref(dnr_obj);
 
     JSCValue *background = jsc_value_object_get_property(root, "background");
     if (background && jsc_value_is_object(background)) {
@@ -375,6 +532,24 @@ std::string storage_file_path(const std::string &id) {
     return result;
 }
 
+std::string dnr_dynamic_file_path(const std::string &id) {
+    gchar *name = g_strdup_printf("%s.dnr.json", id.c_str());
+    gchar *path = g_build_filename(profile_extension_storage_dir(), name, nullptr);
+    std::string result = path;
+    g_free(path);
+    g_free(name);
+    return result;
+}
+
+std::string dnr_rulesets_file_path(const std::string &id) {
+    gchar *name = g_strdup_printf("%s.dnr-rulesets.json", id.c_str());
+    gchar *path = g_build_filename(profile_extension_storage_dir(), name, nullptr);
+    std::string result = path;
+    g_free(path);
+    g_free(name);
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // Manifest content script matching
 
@@ -431,6 +606,7 @@ const char *CHROME_SHIM = R"JS(
   var runtimeListeners = [];
   var installedListeners = [];
   var startupListeners = [];
+  var commandListeners = [];
 
   function handler() {
     return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[HANDLER_NAME];
@@ -514,6 +690,9 @@ const char *CHROME_SHIM = R"JS(
   chrome.runtime.onMessage = eventObject(runtimeListeners);
   chrome.runtime.onInstalled = eventObject(installedListeners);
   chrome.runtime.onStartup = eventObject(startupListeners);
+  chrome.runtime.openOptionsPage = function (callback) {
+    return withCallback(call("runtime.openOptionsPage", {}), callback);
+  };
 
   function storageArea() {
     return {
@@ -622,6 +801,66 @@ const char *CHROME_SHIM = R"JS(
     }
   };
 
+  chrome.declarativeNetRequest = {
+    MAX_NUMBER_OF_DYNAMIC_RULES: 5000,
+    ResourceType: {
+      MAIN_FRAME: "main_frame",
+      SUB_FRAME: "sub_frame",
+      STYLESHEET: "stylesheet",
+      SCRIPT: "script",
+      IMAGE: "image",
+      FONT: "font",
+      OBJECT: "object",
+      XMLHTTPREQUEST: "xmlhttprequest",
+      PING: "ping",
+      CSP_REPORT: "csp_report",
+      MEDIA: "media",
+      WEBSOCKET: "websocket",
+      OTHER: "other"
+    },
+    RuleActionType: {
+      BLOCK: "block",
+      REDIRECT: "redirect",
+      ALLOW: "allow",
+      UPGRADE_SCHEME: "upgradeScheme",
+      MODIFY_HEADERS: "modifyHeaders",
+      ALLOW_ALL_REQUESTS: "allowAllRequests"
+    },
+    updateDynamicRules: function (options, callback) {
+      return withCallback(call("declarativeNetRequest.updateDynamicRules", {options: options || {}}), callback);
+    },
+    getDynamicRules: function (callback) {
+      return withCallback(call("declarativeNetRequest.getDynamicRules", {}), callback);
+    },
+    updateEnabledRulesets: function (options, callback) {
+      return withCallback(call("declarativeNetRequest.updateEnabledRulesets", {options: options || {}}), callback);
+    },
+    getEnabledRulesets: function (callback) {
+      return withCallback(call("declarativeNetRequest.getEnabledRulesets", {}), callback);
+    }
+  };
+
+  chrome.commands = {
+    onCommand: eventObject(commandListeners),
+    getAll: function (callback) {
+      return withCallback(call("commands.getAll", {}), callback);
+    }
+  };
+
+  var actionApi = {
+    setTitle: function (details, callback) {
+      return withCallback(call("action.setTitle", {details: details || {}}), callback);
+    },
+    setBadgeText: function (details, callback) {
+      return withCallback(call("action.setBadgeText", {details: details || {}}), callback);
+    },
+    openPopup: function (callback) {
+      return withCallback(call("action.openPopup", {}), callback);
+    }
+  };
+  chrome.action = actionApi;
+  chrome.browserAction = actionApi;
+
   function respondNoReceiver(requestId) {
     var channel = handler();
     if (!channel) return;
@@ -690,6 +929,7 @@ const char *CHROME_SHIM = R"JS(
   window.kiteExtEmitEvent = function (name, payload) {
     if (name === "runtime.onInstalled") emitEvent(installedListeners, payload);
     else if (name === "runtime.onStartup") emitEvent(startupListeners, payload);
+    else if (name === "commands.onCommand") emitEvent(commandListeners, payload);
   };
 })();
 )JS";
@@ -724,8 +964,21 @@ const ExtensionInfo *find_extension(const std::string &id) {
     return nullptr;
 }
 
+ExtensionInfo *find_extension_mutable(const std::string &id) {
+    for (auto &info : loaded_extensions) {
+        if (info.id == id)
+            return &info;
+    }
+    return nullptr;
+}
+
 bool has_permission(const ExtensionInfo &info, const char *permission) {
     return std::find(info.permissions.begin(), info.permissions.end(), permission) != info.permissions.end();
+}
+
+bool has_dnr_permission(const ExtensionInfo &info) {
+    return has_permission(info, "declarativeNetRequest") ||
+           has_permission(info, "declarativeNetRequestWithHostAccess");
 }
 
 void reply_json(WebKitScriptMessageReply *reply, JSCContext *context, const std::string &json) {
@@ -754,7 +1007,7 @@ void pending_reply_free(gpointer data) {
         pending->timeout_id = 0;
     }
     if (pending->reply)
-        g_object_unref(pending->reply);
+        webkit_script_message_reply_unref(pending->reply);
     if (pending->context)
         g_object_unref(pending->context);
     g_free(pending);
@@ -788,7 +1041,7 @@ PendingReply *track_pending(WebKitScriptMessageReply *reply, JSCContext *context
     if (!pending_replies)
         pending_replies = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, pending_reply_free);
     PendingReply *pending = g_new0(PendingReply, 1);
-    pending->reply = (WebKitScriptMessageReply *)g_object_ref(reply);
+    pending->reply = webkit_script_message_reply_ref(reply);
     pending->context = (JSCContext *)g_object_ref(context);
     pending->extension_id = extension_id;
     pending->timeout_id = g_timeout_add_seconds(8, on_pending_timeout, g_strdup(request_id.c_str()));
@@ -830,6 +1083,27 @@ void flush_background_queue(BackgroundHost *host) {
     for (const auto &request : queued)
         evaluate_in_world(host->web_view,
                           dispatch_script(request.request_id, request.message_json, request.sender_json), "");
+    std::vector<std::pair<std::string, std::string>> events;
+    events.swap(host->queued_events);
+    for (const auto &ev : events) {
+        std::string script = "if (window.kiteExtEmitEvent) { try { window.kiteExtEmitEvent(" +
+                             js_string(ev.first) + "," + ev.second + "); } catch (e) {} }";
+        evaluate_in_world(host->web_view, script, "");
+    }
+}
+
+void emit_event_to_background(const std::string &extension_id, const std::string &event_name,
+                              const std::string &payload_json) {
+    BackgroundHost *host = find_background_host(extension_id);
+    if (!host)
+        return;
+    if (!host->loaded) {
+        host->queued_events.emplace_back(event_name, payload_json);
+        return;
+    }
+    std::string script = "if (window.kiteExtEmitEvent) { try { window.kiteExtEmitEvent(" + js_string(event_name) +
+                         "," + payload_json + "); } catch (e) {} }";
+    evaluate_in_world(host->web_view, script, "");
 }
 
 bool dispatch_to_background(const ExtensionInfo &info, const std::string &request_id,
@@ -1178,6 +1452,426 @@ std::string handle_notifications(const ExtensionInfo &info, const std::string &t
 }
 
 // ---------------------------------------------------------------------------
+// Declarative Net Request
+
+struct DnrCompileContext {
+    std::string extension_id;
+    guint64 reload_gen = 0;
+    guint64 ext_gen = 0;
+    std::string pending_request_id;
+};
+
+void remove_dnr_filter_for(const std::string &id) {
+    auto it = active_dnr_filters.find(id);
+    if (it == active_dnr_filters.end())
+        return;
+    WebKitUserContentManager *manager = adblock_content_manager();
+    if (manager && it->second)
+        webkit_user_content_manager_remove_filter(manager, it->second);
+    if (it->second)
+        webkit_user_content_filter_unref(it->second);
+    active_dnr_filters.erase(it);
+}
+
+void clear_dnr_filters() {
+    dnr_reload_generation++;
+    WebKitUserContentManager *manager = adblock_content_manager();
+    for (auto &pair : active_dnr_filters) {
+        if (manager && pair.second)
+            webkit_user_content_manager_remove_filter(manager, pair.second);
+        if (pair.second)
+            webkit_user_content_filter_unref(pair.second);
+    }
+    active_dnr_filters.clear();
+}
+
+void ensure_dnr_filter_store() {
+    if (dnr_filter_store)
+        return;
+    g_autofree gchar *dir = g_build_filename(profile_cache_dir(), "extension-dnr", nullptr);
+    g_mkdir_with_parents(dir, 0700);
+    dnr_filter_store = webkit_user_content_filter_store_new(dir);
+}
+
+std::set<std::string> enabled_static_rulesets(const std::string &id) {
+    std::set<std::string> enabled;
+    std::string override_path = dnr_rulesets_file_path(id);
+    std::string raw;
+    if (read_text_file(override_path, raw)) {
+        g_autoptr(JSCContext) ctx = jsc_context_new();
+        g_autoptr(JSCValue) arr = jsc_value_new_from_json(ctx, raw.c_str());
+        if (arr && jsc_value_is_array(arr)) {
+            g_autoptr(JSCValue) len_val = jsc_value_object_get_property(arr, "length");
+            int len = len_val ? jsc_value_to_int32(len_val) : 0;
+            for (int i = 0; i < len; i++) {
+                g_autoptr(JSCValue) item = jsc_value_object_get_property_at_index(arr, (guint)i);
+                if (item && jsc_value_is_string(item)) {
+                    g_autofree gchar *text = jsc_value_to_string(item);
+                    if (text && *text)
+                        enabled.insert(text);
+                }
+            }
+            return enabled;
+        }
+    }
+
+    auto it = dnr_rulesets_by_ext.find(id);
+    if (it != dnr_rulesets_by_ext.end()) {
+        for (const auto &spec : it->second) {
+            if (spec.enabled)
+                enabled.insert(spec.id);
+        }
+    }
+    return enabled;
+}
+
+bool save_enabled_static_rulesets(const std::string &id, const std::set<std::string> &enabled) {
+    std::string json = "[";
+    bool first = true;
+    for (const auto &rs_id : enabled) {
+        if (!first)
+            json += ",";
+        first = false;
+        json += js_string(rs_id);
+    }
+    json += "]";
+    std::string path = dnr_rulesets_file_path(id);
+    if (!g_file_set_contents(path.c_str(), json.c_str(), (gssize)json.size(), nullptr))
+        return false;
+    g_chmod(path.c_str(), 0600);
+    return true;
+}
+
+std::string load_dynamic_rules_json(const std::string &id) {
+    std::string raw;
+    if (!read_text_file(dnr_dynamic_file_path(id), raw) || raw.empty())
+        return "[]";
+    return raw;
+}
+
+void on_dnr_filter_saved(GObject *source, GAsyncResult *res, gpointer user_data) {
+    std::unique_ptr<DnrCompileContext> ctx(static_cast<DnrCompileContext *>(user_data));
+    GError *error = nullptr;
+    WebKitUserContentFilter *filter =
+        webkit_user_content_filter_store_save_finish(WEBKIT_USER_CONTENT_FILTER_STORE(source), res, &error);
+
+    if (error) {
+        std::string msg = error->message ? error->message : "Could not compile DNR rules.";
+        g_printerr("[Kite] DNR filter compile error (%s): %s\n", ctx->extension_id.c_str(), msg.c_str());
+        g_error_free(error);
+        if (filter)
+            webkit_user_content_filter_unref(filter);
+        if (!ctx->pending_request_id.empty())
+            complete_pending(ctx->pending_request_id, error_reply(msg));
+        return;
+    }
+
+    bool stale = (ctx->reload_gen != dnr_reload_generation) ||
+                 (dnr_ext_generations[ctx->extension_id] != ctx->ext_gen);
+    const ExtensionInfo *info = find_extension(ctx->extension_id);
+    if (stale || !info || !info->enabled) {
+        if (filter)
+            webkit_user_content_filter_unref(filter);
+        if (!ctx->pending_request_id.empty())
+            complete_pending(ctx->pending_request_id, error_reply("Extension was reloaded."));
+        return;
+    }
+
+    remove_dnr_filter_for(ctx->extension_id);
+    if (filter) {
+        WebKitUserContentManager *manager = adblock_content_manager();
+        if (manager)
+            webkit_user_content_manager_add_filter(manager, filter);
+        active_dnr_filters[ctx->extension_id] = filter;
+    }
+
+    if (!ctx->pending_request_id.empty())
+        complete_pending(ctx->pending_request_id, ok_reply("null"));
+}
+
+void compile_extension_dnr(ExtensionInfo &info, const std::string &pending_request_id = "") {
+    if (!has_dnr_permission(info)) {
+        info.dnr_rule_count = 0;
+        remove_dnr_filter_for(info.id);
+        if (!pending_request_id.empty())
+            complete_pending(pending_request_id, error_reply("The \"declarativeNetRequest\" permission is required."));
+        return;
+    }
+
+    std::vector<std::string> rulesets;
+    auto rs_it = dnr_rulesets_by_ext.find(info.id);
+    if (rs_it != dnr_rulesets_by_ext.end()) {
+        std::set<std::string> enabled = enabled_static_rulesets(info.id);
+        for (const auto &spec : rs_it->second) {
+            if (!enabled.count(spec.id))
+                continue;
+            std::string file_path;
+            std::string contents;
+            if (resolve_extension_file(info.path, spec.path, file_path) && read_text_file(file_path, contents))
+                rulesets.push_back(std::move(contents));
+            else if (info.error.empty())
+                info.error = "Could not read DNR ruleset " + spec.path;
+        }
+    }
+
+    std::string dynamic_json = load_dynamic_rules_json(info.id);
+    if (dynamic_json != "[]")
+        rulesets.push_back(dynamic_json);
+
+    if (rulesets.empty()) {
+        info.dnr_rule_count = 0;
+        remove_dnr_filter_for(info.id);
+        if (!pending_request_id.empty())
+            complete_pending(pending_request_id, ok_reply("null"));
+        return;
+    }
+
+    size_t translated_count = 0;
+    std::string translate_error;
+    std::string webkit_json = dnr_merge_and_translate(rulesets, &translated_count, &translate_error);
+    if (!translate_error.empty()) {
+        info.dnr_rule_count = 0;
+        remove_dnr_filter_for(info.id);
+        if (info.error.empty())
+            info.error = translate_error;
+        if (!pending_request_id.empty())
+            complete_pending(pending_request_id, error_reply(translate_error));
+        return;
+    }
+
+    info.dnr_rule_count = (int)translated_count;
+    if (translated_count == 0) {
+        remove_dnr_filter_for(info.id);
+        if (!pending_request_id.empty())
+            complete_pending(pending_request_id, ok_reply("null"));
+        return;
+    }
+
+    ensure_dnr_filter_store();
+    if (!dnr_filter_store || !adblock_content_manager()) {
+        if (!pending_request_id.empty())
+            complete_pending(pending_request_id, ok_reply("null"));
+        return;
+    }
+
+    auto *ctx = new DnrCompileContext();
+    ctx->extension_id = info.id;
+    ctx->reload_gen = dnr_reload_generation;
+    ctx->ext_gen = ++dnr_ext_generations[info.id];
+    ctx->pending_request_id = pending_request_id;
+
+    std::string filter_id = "ext_" + sanitize_identifier(info.id.c_str());
+    GBytes *bytes = g_bytes_new(webkit_json.data(), webkit_json.size());
+    webkit_user_content_filter_store_save(dnr_filter_store, filter_id.c_str(), bytes, nullptr, on_dnr_filter_saved,
+                                          ctx);
+    g_bytes_unref(bytes);
+}
+
+bool handle_dnr_async(ExtensionInfo &info, const std::string &type, JSCValue *payload, JSCContext *context,
+                      WebKitScriptMessageReply *reply) {
+    if (!has_dnr_permission(info)) {
+        respond_error(reply, context, "The \"declarativeNetRequest\" permission is required.");
+        return true;
+    }
+
+    if (type == "declarativeNetRequest.getDynamicRules") {
+        reply_json(reply, context, ok_reply(load_dynamic_rules_json(info.id)));
+        return true;
+    }
+
+    if (type == "declarativeNetRequest.getEnabledRulesets") {
+        std::set<std::string> enabled = enabled_static_rulesets(info.id);
+        std::string json = "[";
+        bool first = true;
+        for (const auto &rs_id : enabled) {
+            if (!first)
+                json += ",";
+            first = false;
+            json += js_string(rs_id);
+        }
+        json += "]";
+        reply_json(reply, context, ok_reply(json));
+        return true;
+    }
+
+    if (type == "declarativeNetRequest.updateDynamicRules") {
+        g_autoptr(JSCValue) options = jsc_value_object_get_property(payload, "options");
+        std::set<int> remove_ids;
+        if (options && jsc_value_is_object(options)) {
+            g_autoptr(JSCValue) rem = jsc_value_object_get_property(options, "removeRuleIds");
+            if (rem && jsc_value_is_array(rem)) {
+                g_autoptr(JSCValue) len_val = jsc_value_object_get_property(rem, "length");
+                int len = len_val ? jsc_value_to_int32(len_val) : 0;
+                for (int i = 0; i < len; i++) {
+                    g_autoptr(JSCValue) item = jsc_value_object_get_property_at_index(rem, (guint)i);
+                    if (item && jsc_value_is_number(item))
+                        remove_ids.insert(jsc_value_to_int32(item));
+                }
+            }
+        }
+
+        std::vector<std::string> updated_items;
+        std::set<int> add_ids;
+        std::vector<std::string> added_items;
+
+        if (options && jsc_value_is_object(options)) {
+            g_autoptr(JSCValue) add = jsc_value_object_get_property(options, "addRules");
+            if (add && jsc_value_is_array(add)) {
+                g_autoptr(JSCValue) len_val = jsc_value_object_get_property(add, "length");
+                int len = len_val ? jsc_value_to_int32(len_val) : 0;
+                for (int i = 0; i < len; i++) {
+                    g_autoptr(JSCValue) item = jsc_value_object_get_property_at_index(add, (guint)i);
+                    if (item && jsc_value_is_object(item)) {
+                        add_ids.insert(json_int(item, "id"));
+                        added_items.push_back(value_to_json(item));
+                    }
+                }
+            }
+        }
+
+        std::string current_raw = load_dynamic_rules_json(info.id);
+        g_autoptr(JSCValue) current_arr = jsc_value_new_from_json(context, current_raw.c_str());
+        if (current_arr && jsc_value_is_array(current_arr)) {
+            g_autoptr(JSCValue) len_val = jsc_value_object_get_property(current_arr, "length");
+            int len = len_val ? jsc_value_to_int32(len_val) : 0;
+            for (int i = 0; i < len; i++) {
+                g_autoptr(JSCValue) item = jsc_value_object_get_property_at_index(current_arr, (guint)i);
+                if (!item || !jsc_value_is_object(item))
+                    continue;
+                int id = json_int(item, "id");
+                if (remove_ids.count(id) || add_ids.count(id))
+                    continue;
+                updated_items.push_back(value_to_json(item));
+            }
+        }
+
+        updated_items.insert(updated_items.end(), added_items.begin(), added_items.end());
+        std::string new_json = "[";
+        for (size_t i = 0; i < updated_items.size(); i++) {
+            if (i)
+                new_json += ",";
+            new_json += updated_items[i];
+        }
+        new_json += "]";
+
+        std::string check_err;
+        dnr_rules_to_webkit_json(new_json, nullptr, &check_err);
+        if (!check_err.empty()) {
+            respond_error(reply, context, check_err);
+            return true;
+        }
+
+        std::string path = dnr_dynamic_file_path(info.id);
+        if (!g_file_set_contents(path.c_str(), new_json.c_str(), (gssize)new_json.size(), nullptr)) {
+            respond_error(reply, context, "Could not save dynamic DNR rules.");
+            return true;
+        }
+        g_chmod(path.c_str(), 0600);
+
+        std::string request_id = new_request_id();
+        track_pending(reply, context, info.id, request_id);
+        compile_extension_dnr(info, request_id);
+        return true;
+    }
+
+    if (type == "declarativeNetRequest.updateEnabledRulesets") {
+        g_autoptr(JSCValue) options = jsc_value_object_get_property(payload, "options");
+        std::vector<std::string> disable_ids = options ? json_string_array(options, "disableRulesetIds")
+                                                       : std::vector<std::string>{};
+        std::vector<std::string> enable_ids = options ? json_string_array(options, "enableRulesetIds")
+                                                      : std::vector<std::string>{};
+
+        std::set<std::string> known_ids;
+        auto rs_it = dnr_rulesets_by_ext.find(info.id);
+        if (rs_it != dnr_rulesets_by_ext.end()) {
+            for (const auto &spec : rs_it->second)
+                known_ids.insert(spec.id);
+        }
+
+        for (const auto &id : disable_ids) {
+            if (!known_ids.count(id)) {
+                respond_error(reply, context, "Unknown ruleset id: " + id);
+                return true;
+            }
+        }
+        for (const auto &id : enable_ids) {
+            if (!known_ids.count(id)) {
+                respond_error(reply, context, "Unknown ruleset id: " + id);
+                return true;
+            }
+        }
+
+        std::set<std::string> enabled = enabled_static_rulesets(info.id);
+        for (const auto &id : disable_ids)
+            enabled.erase(id);
+        for (const auto &id : enable_ids)
+            enabled.insert(id);
+
+        if (!save_enabled_static_rulesets(info.id, enabled)) {
+            respond_error(reply, context, "Could not save enabled DNR rulesets.");
+            return true;
+        }
+
+        std::string request_id = new_request_id();
+        track_pending(reply, context, info.id, request_id);
+        compile_extension_dnr(info, request_id);
+        return true;
+    }
+
+    respond_error(reply, context, "Unknown declarativeNetRequest operation.");
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Action, Commands & Options
+
+std::string handle_action(const ExtensionInfo &info, const std::string &type, JSCValue *payload) {
+    if (type == "action.setTitle" || type == "browserAction.setTitle") {
+        g_autoptr(JSCValue) details = jsc_value_object_get_property(payload, "details");
+        if (details && jsc_value_is_object(details))
+            action_states[info.id].title = json_string(details, "title");
+        return ok_reply("null");
+    }
+    if (type == "action.setBadgeText" || type == "browserAction.setBadgeText") {
+        g_autoptr(JSCValue) details = jsc_value_object_get_property(payload, "details");
+        if (details && jsc_value_is_object(details))
+            action_states[info.id].badge_text = json_string(details, "text");
+        return ok_reply("null");
+    }
+    if (type == "action.openPopup" || type == "browserAction.openPopup") {
+        if (!info.has_popup())
+            return error_reply("This extension does not have a popup.");
+        if (!extensions_show_popup(info.id.c_str(), browser().btn_extensions))
+            return error_reply("Could not open extension popup.");
+        return ok_reply("null");
+    }
+    return error_reply("Unknown action operation.");
+}
+
+std::string handle_commands(const ExtensionInfo &info, const std::string &type) {
+    if (type != "commands.getAll")
+        return error_reply("Unknown commands operation.");
+    std::string json = "[";
+    for (size_t i = 0; i < info.commands.size(); i++) {
+        if (i)
+            json += ",";
+        const auto &cmd = info.commands[i];
+        json += "{\"name\":" + js_string(cmd.name) + ",\"description\":" + js_string(cmd.description) +
+                ",\"shortcut\":" + js_string(cmd.shortcut) + "}";
+    }
+    json += "]";
+    return ok_reply(json);
+}
+
+std::string handle_open_options(const ExtensionInfo &info) {
+    if (!info.has_options())
+        return error_reply("This extension does not have an options page.");
+    if (!extensions_open_options(info.id.c_str()))
+        return error_reply("Could not open extension options page.");
+    return ok_reply("null");
+}
+
+// ---------------------------------------------------------------------------
 // Script message routing
 
 gboolean on_script_message(WebKitUserContentManager *, JSCValue *value, WebKitScriptMessageReply *reply,
@@ -1256,6 +1950,31 @@ gboolean on_script_message(WebKitUserContentManager *, JSCValue *value, WebKitSc
         std::string request_id = new_request_id();
         track_pending(reply, context, info->id, request_id);
         dispatch_to_tab(*info, tab_id, request_id, message_json, sender_json(info->id, url));
+        return TRUE;
+    }
+
+    if (route == ExtensionApiRoute::DeclarativeNetRequest) {
+        ExtensionInfo *mutable_info = find_extension_mutable(extension_id);
+        if (!mutable_info)
+            return respond_error(reply, context, "That extension is not enabled.");
+        return handle_dnr_async(*mutable_info, type, value, context, reply) ? TRUE : FALSE;
+    }
+
+    if (route == ExtensionApiRoute::Action) {
+        std::string result = handle_action(*info, type, value);
+        reply_json(reply, context, result);
+        return TRUE;
+    }
+
+    if (route == ExtensionApiRoute::Commands) {
+        std::string result = handle_commands(*info, type);
+        reply_json(reply, context, result);
+        return TRUE;
+    }
+
+    if (route == ExtensionApiRoute::RuntimeOpenOptions) {
+        std::string result = handle_open_options(*info);
+        reply_json(reply, context, result);
         return TRUE;
     }
 
@@ -1523,18 +2242,36 @@ void unregister_content_handlers() {
     content_handlers.clear();
 }
 
-void register_content_handler(const ExtensionInfo &info) {
+void register_content_handler(const ExtensionInfo &info, const std::string &world) {
     WebKitUserContentManager *manager = adblock_content_manager();
     if (!manager)
         return;
 
+    std::string name = handler_name_for(info.id);
+    for (const auto &existing : content_handlers) {
+        if (existing.name == name && existing.world == world)
+            return;
+    }
+
+    bool signal_connected = false;
+    for (const auto &existing : content_handlers) {
+        if (existing.name == name && existing.signal_id != 0) {
+            signal_connected = true;
+            break;
+        }
+    }
+
     RegisteredHandler handler;
-    handler.name = handler_name_for(info.id);
-    handler.world = world_name_for(info.id);
-    std::string signal_name = "script-message-with-reply-received::" + handler.name;
-    handler.signal_id = connect_api_handler(manager, signal_name, info.id);
+    handler.name = name;
+    handler.world = world;
+    if (!signal_connected) {
+        std::string signal_name = "script-message-with-reply-received::" + handler.name;
+        handler.signal_id = connect_api_handler(manager, signal_name, info.id);
+    }
+
+    const gchar *world_cstr = world.empty() ? nullptr : world.c_str();
     if (!webkit_user_content_manager_register_script_message_handler_with_reply(
-            manager, handler.name.c_str(), handler.world.c_str())) {
+            manager, handler.name.c_str(), world_cstr)) {
         if (handler.signal_id)
             g_signal_handler_disconnect(manager, handler.signal_id);
         handler.signal_id = 0;
@@ -1542,6 +2279,27 @@ void register_content_handler(const ExtensionInfo &info) {
         return;
     }
     content_handlers.push_back(handler);
+}
+
+void inject_extension_page_bridge(const ExtensionInfo &info) {
+    WebKitUserContentManager *manager = adblock_content_manager();
+    if (!manager)
+        return;
+
+    register_content_handler(info, "");
+
+    std::string shim = build_shim(info, "extension_page");
+    std::vector<std::string> allow = {"kite-ext://" + info.id + "/*"};
+    std::vector<std::string> block = {"http://*/*", "https://*/*", "file:///*", "kite://*"};
+    auto allow_list = cstr_list(allow);
+    auto block_list = cstr_list(block);
+    WebKitUserScript *shim_script = webkit_user_script_new(
+        shim.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+        allow_list.data(), block_list.data());
+    if (shim_script) {
+        webkit_user_content_manager_add_script(manager, shim_script);
+        injected_scripts.push_back(shim_script);
+    }
 }
 
 void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScriptSpec> &scripts) {
@@ -1580,7 +2338,7 @@ void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScript
         // this manifest entry. Overlapping shims are idempotent per world.
         if (!spec.js.empty()) {
             if (!handler_registered) {
-                register_content_handler(info);
+                register_content_handler(info, world);
                 handler_registered = true;
             }
             WebKitUserScript *bridge = webkit_user_script_new_for_world(
@@ -1750,12 +2508,27 @@ void extensions_register_scheme(WebKitWebContext *context) {
     g_object_set_data(G_OBJECT(context), "kite-ext-scheme-registered", GINT_TO_POINTER(1));
 }
 
+void close_extension_popovers() {
+    if (popup_popover) {
+        gtk_widget_destroy(popup_popover);
+        popup_popover = nullptr;
+    }
+    if (toolbar_popover) {
+        gtk_widget_destroy(toolbar_popover);
+        toolbar_popover = nullptr;
+    }
+}
+
 void extensions_reload() {
     if (!pending_replies)
         pending_replies = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, pending_reply_free);
 
+    close_extension_popovers();
     clear_background_hosts();
+    clear_dnr_filters();
     clear_injections();
+    dnr_rulesets_by_ext.clear();
+    action_states.clear();
     loaded_extensions.clear();
 
     const gchar *root = extensions_directory();
@@ -1788,7 +2561,10 @@ void extensions_reload() {
         info.path = path;
 
         std::vector<ContentScriptSpec> scripts;
-        info.valid = parse_manifest(manifest_path, info, scripts);
+        std::vector<DnrRulesetSpec> dnr_rulesets;
+        info.valid = parse_manifest(manifest_path, info, scripts, dnr_rulesets);
+        if (!dnr_rulesets.empty())
+            dnr_rulesets_by_ext[info.id] = std::move(dnr_rulesets);
 
         gchar *disabled_path = g_build_filename(path, "disabled", nullptr);
         bool disabled = g_file_test(disabled_path, G_FILE_TEST_EXISTS);
@@ -1797,8 +2573,11 @@ void extensions_reload() {
 
         if (info.name.empty())
             info.name = name;
-        if (info.enabled)
-            inject_content_scripts(info, scripts);
+        if (info.enabled) {
+            inject_extension_page_bridge(info);
+            if (!scripts.empty())
+                inject_content_scripts(info, scripts);
+        }
 
         loaded_extensions.push_back(info);
         g_free(manifest_path);
@@ -1811,8 +2590,11 @@ void extensions_reload() {
     });
 
     for (auto &info : loaded_extensions) {
-        if (info.enabled && info.has_background())
-            create_background_host(info);
+        if (info.enabled) {
+            compile_extension_dnr(info);
+            if (info.has_background())
+                create_background_host(info);
+        }
     }
 
     g_print("[Kite] Loaded %zu extension(s).\n", loaded_extensions.size());
@@ -1857,7 +2639,8 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error)
 
     ExtensionInfo probe;
     std::vector<ContentScriptSpec> scripts;
-    if (!parse_manifest(manifest_path, probe, scripts)) {
+    std::vector<DnrRulesetSpec> dnr_rulesets;
+    if (!parse_manifest(manifest_path, probe, scripts, dnr_rulesets)) {
         message = probe.error.empty() ? "The extension manifest is invalid." : probe.error;
         g_free(manifest_path);
         g_free(source);
@@ -1898,6 +2681,53 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error)
     return true;
 }
 
+bool extensions_install_from_zip(const gchar *zip_path, std::string *error) {
+    std::string ignored;
+    std::string &message = error ? *error : ignored;
+    message.clear();
+
+    if (!zip_path || !*zip_path) {
+        message = "Choose a .zip file first.";
+        return false;
+    }
+
+    g_autofree gchar *tmp_root = g_dir_make_tmp("kite-ext-zip-XXXXXX", nullptr);
+    if (!tmp_root) {
+        message = "Could not create temporary staging directory.";
+        return false;
+    }
+
+    auto cleanup = [&]() {
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_root, ec);
+    };
+
+    g_autofree gchar *zip_base = g_path_get_basename(zip_path);
+    std::string stem = zip_base ? zip_base : "extension";
+    if (stem.size() > 4 && g_ascii_strcasecmp(stem.c_str() + stem.size() - 4, ".zip") == 0)
+        stem.resize(stem.size() - 4);
+    std::string id = sanitize_identifier(stem.c_str());
+    if (id.empty())
+        id = "extension";
+
+    g_autofree gchar *extract_dir = g_build_filename(tmp_root, id.c_str(), nullptr);
+    if (!extract_extension_zip(zip_path, extract_dir, message)) {
+        cleanup();
+        return false;
+    }
+
+    g_autofree gchar *manifest_path = g_build_filename(extract_dir, "manifest.json", nullptr);
+    if (!g_file_test(manifest_path, G_FILE_TEST_IS_REGULAR)) {
+        message = "The zip archive does not contain a manifest.json file.";
+        cleanup();
+        return false;
+    }
+
+    bool ok = extensions_install_from_folder(extract_dir, &message);
+    cleanup();
+    return ok;
+}
+
 bool extensions_set_enabled(const gchar *id, bool enabled) {
     if (!id || !valid_identifier(id))
         return false;
@@ -1934,7 +2764,235 @@ bool extensions_remove(const gchar *id) {
     g_free(path);
     if (ok) {
         g_remove(storage_file_path(id).c_str());
+        g_remove(dnr_dynamic_file_path(id).c_str());
+        g_remove(dnr_rulesets_file_path(id).c_str());
         extensions_reload();
     }
     return ok;
+}
+
+bool extensions_open_options(const gchar *id) {
+    if (!id || !*id)
+        return false;
+    const ExtensionInfo *info = find_extension(id);
+    if (!info || !info->enabled || !info->has_options())
+        return false;
+
+    std::string relative = info->options_page;
+    while (!relative.empty() && relative.front() == '/')
+        relative.erase(relative.begin());
+    if (relative.empty())
+        return false;
+
+    std::string url = "kite-ext://" + info->id + "/" + relative;
+    for (const auto &tab : tabs_list()) {
+        if (!tab.incognito && tab.url == url) {
+            tab_activate_id(tab.id);
+            return true;
+        }
+    }
+    create_new_tab(url.c_str());
+    return true;
+}
+
+static gboolean on_popup_create(WebKitWebView *, WebKitNavigationAction *action, gpointer) {
+    WebKitURIRequest *req = webkit_navigation_action_get_request(action);
+    const gchar *uri = req ? webkit_uri_request_get_uri(req) : nullptr;
+    if (uri && *uri)
+        create_new_tab(uri);
+    return TRUE;
+}
+
+bool extensions_show_popup(const gchar *id, GtkWidget *relative_to) {
+    if (!id || !*id)
+        return false;
+    const ExtensionInfo *info = find_extension(id);
+    if (!info || !info->enabled || !info->has_popup())
+        return false;
+
+    GtkWidget *anchor = relative_to ? relative_to : browser().btn_extensions;
+    if (!anchor)
+        return false;
+
+    close_extension_popovers();
+
+    std::string relative = info->popup_page;
+    while (!relative.empty() && relative.front() == '/')
+        relative.erase(relative.begin());
+    if (relative.empty())
+        return false;
+
+    if (!web_context)
+        web_context = app_webkit_context();
+    extensions_register_scheme(web_context);
+
+    popup_manager = webkit_user_content_manager_new();
+    std::string shim = build_shim(*info, "popup");
+    std::vector<std::string> allow = {"kite-ext://" + info->id + "/*"};
+    std::vector<std::string> block = {"http://*/*", "https://*/*", "file:///*", "kite://*"};
+    auto allow_list = cstr_list(allow);
+    auto block_list = cstr_list(block);
+    WebKitUserScript *shim_script = webkit_user_script_new(
+        shim.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+        allow_list.data(), block_list.data());
+    if (shim_script) {
+        webkit_user_content_manager_add_script(popup_manager, shim_script);
+        webkit_user_script_unref(shim_script);
+    }
+
+    std::string handler_name = handler_name_for(info->id);
+    std::string signal_name = "script-message-with-reply-received::" + handler_name;
+    connect_api_handler(popup_manager, signal_name, info->id);
+    webkit_user_content_manager_register_script_message_handler_with_reply(
+        popup_manager, handler_name.c_str(), nullptr);
+
+    WebKitWebView *view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", web_context,
+                                                        "user-content-manager", popup_manager, nullptr));
+    g_object_set_data(G_OBJECT(view), "is_incognito", GINT_TO_POINTER(0));
+    gtk_widget_set_size_request(GTK_WIDGET(view), 380, 480);
+
+    popup_popover = gtk_popover_new(anchor);
+    gtk_popover_set_position(GTK_POPOVER(popup_popover), GTK_POS_BOTTOM);
+    gtk_container_add(GTK_CONTAINER(popup_popover), GTK_WIDGET(view));
+
+    g_signal_connect_swapped(view, "close", G_CALLBACK(gtk_widget_destroy), popup_popover);
+    g_signal_connect(view, "create", G_CALLBACK(on_popup_create), nullptr);
+    g_signal_connect(popup_popover, "closed", G_CALLBACK(gtk_widget_destroy), nullptr);
+    g_signal_connect(popup_popover, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer) {
+                         popup_popover = nullptr;
+                         g_clear_object(&popup_manager);
+                     }),
+                     nullptr);
+
+    std::string url = "kite-ext://" + info->id + "/" + relative;
+    webkit_web_view_load_uri(view, url.c_str());
+
+    gtk_widget_show_all(popup_popover);
+    if (gtk_widget_get_realized(anchor))
+        gtk_popover_popup(GTK_POPOVER(popup_popover));
+    return true;
+}
+
+void extensions_show_toolbar_popover(GtkWidget *relative_to) {
+    GtkWidget *anchor = relative_to ? relative_to : browser().btn_extensions;
+    if (!anchor)
+        return;
+
+    close_extension_popovers();
+
+    toolbar_popover = gtk_popover_new(anchor);
+    gtk_popover_set_position(GTK_POPOVER(toolbar_popover), GTK_POS_BOTTOM);
+    g_signal_connect(toolbar_popover, "closed", G_CALLBACK(gtk_widget_destroy), nullptr);
+    g_signal_connect(toolbar_popover, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer) {
+                         toolbar_popover = nullptr;
+                     }),
+                     nullptr);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
+    gtk_widget_set_size_request(box, 280, -1);
+
+    int enabled_count = 0;
+    for (const auto &ext : loaded_extensions) {
+        if (!ext.enabled)
+            continue;
+        enabled_count++;
+
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        std::string label_text = ext.name;
+        auto state_it = action_states.find(ext.id);
+        if (state_it != action_states.end() && !state_it->second.title.empty())
+            label_text = state_it->second.title;
+        else if (!ext.popup_title.empty())
+            label_text = ext.popup_title;
+        if (state_it != action_states.end() && !state_it->second.badge_text.empty())
+            label_text += " [" + state_it->second.badge_text + "]";
+
+        if (ext.has_popup()) {
+            GtkWidget *btn = gtk_button_new_with_label(label_text.c_str());
+            gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
+            gtk_widget_set_hexpand(btn, TRUE);
+            if (GtkWidget *child = gtk_bin_get_child(GTK_BIN(btn)))
+                gtk_widget_set_halign(child, GTK_ALIGN_START);
+            g_object_set_data_full(G_OBJECT(btn), "ext-id", g_strdup(ext.id.c_str()), g_free);
+            g_object_set_data(G_OBJECT(btn), "ext-anchor", anchor);
+            g_signal_connect(btn, "clicked", G_CALLBACK(+[](GtkButton *button, gpointer) {
+                                 std::string ext_id = (const gchar *)g_object_get_data(G_OBJECT(button), "ext-id");
+                                 GtkWidget *target_anchor = (GtkWidget *)g_object_get_data(G_OBJECT(button), "ext-anchor");
+                                 close_extension_popovers();
+                                 extensions_show_popup(ext_id.c_str(), target_anchor);
+                             }),
+                             nullptr);
+            gtk_box_pack_start(GTK_BOX(row), btn, TRUE, TRUE, 0);
+        } else {
+            GtkWidget *lbl = gtk_label_new(label_text.c_str());
+            gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+            gtk_widget_set_hexpand(lbl, TRUE);
+            gtk_box_pack_start(GTK_BOX(row), lbl, TRUE, TRUE, 6);
+        }
+
+        if (ext.has_options()) {
+            GtkWidget *opt_btn = gtk_button_new_with_label("Options");
+            gtk_button_set_relief(GTK_BUTTON(opt_btn), GTK_RELIEF_NONE);
+            g_object_set_data_full(G_OBJECT(opt_btn), "ext-id", g_strdup(ext.id.c_str()), g_free);
+            g_signal_connect(opt_btn, "clicked", G_CALLBACK(+[](GtkButton *button, gpointer) {
+                                 std::string ext_id = (const gchar *)g_object_get_data(G_OBJECT(button), "ext-id");
+                                 close_extension_popovers();
+                                 extensions_open_options(ext_id.c_str());
+                             }),
+                             nullptr);
+            gtk_box_pack_end(GTK_BOX(row), opt_btn, FALSE, FALSE, 0);
+        }
+
+        gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    }
+
+    if (enabled_count == 0) {
+        GtkWidget *empty = gtk_label_new("No extensions enabled.");
+        gtk_widget_set_halign(empty, GTK_ALIGN_START);
+        gtk_box_pack_start(GTK_BOX(box), empty, FALSE, FALSE, 4);
+    }
+
+    gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
+
+    GtkWidget *manage_btn = gtk_button_new_with_label("Manage extensions…");
+    gtk_button_set_relief(GTK_BUTTON(manage_btn), GTK_RELIEF_NONE);
+    g_signal_connect(manage_btn, "clicked", G_CALLBACK(+[](GtkButton *, gpointer) {
+                         close_extension_popovers();
+                         WebKitWebView *web_view = get_active_webview();
+                         if (web_view)
+                             webkit_web_view_load_uri(web_view, KITE_EXTENSIONS_URL);
+                         else
+                             create_new_tab(KITE_EXTENSIONS_URL);
+                     }),
+                     nullptr);
+    gtk_box_pack_start(GTK_BOX(box), manage_btn, FALSE, FALSE, 0);
+
+    gtk_container_add(GTK_CONTAINER(toolbar_popover), box);
+    gtk_widget_show_all(toolbar_popover);
+    if (gtk_widget_get_realized(anchor))
+        gtk_popover_popup(GTK_POPOVER(toolbar_popover));
+}
+
+bool extensions_handle_key_press(guint keyval, GdkModifierType state, GtkWidget *popover_anchor) {
+    guint norm_key = keyval == GDK_KEY_ISO_Left_Tab ? GDK_KEY_Tab : gdk_keyval_to_lower(keyval);
+    unsigned int mods = static_cast<unsigned int>(state);
+
+    for (const auto &ext : loaded_extensions) {
+        if (!ext.enabled)
+            continue;
+        for (const auto &cmd : ext.commands) {
+            ExtensionShortcut parsed = parse_extension_shortcut(cmd.shortcut);
+            if (!parsed.valid || parsed.keyval != norm_key || parsed.modifiers != mods)
+                continue;
+            if (cmd.name == "_execute_action" || cmd.name == "_execute_browser_action") {
+                if (ext.has_popup())
+                    extensions_show_popup(ext.id.c_str(), popover_anchor);
+                return true;
+            }
+            emit_event_to_background(ext.id, "commands.onCommand", js_string(cmd.name));
+            return true;
+        }
+    }
+    return false;
 }

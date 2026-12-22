@@ -20,7 +20,7 @@ debug:
 
 test:
 	cmake -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release
-	cmake --build $(RELEASE_DIR) --target test_extensions test_tracking_params test_url_utils test_settings test_history test_session test_adblock_rules test_profile test_omnibox test_sync test_bridge_logic test_ai_logic test_tab_sleep test_theme_logic --parallel $(JOBS)
+	cmake --build $(RELEASE_DIR) --target test_extensions test_tracking_params test_url_utils test_settings test_history test_session test_adblock_rules test_profile test_omnibox test_sync test_bridge_logic test_extension_dnr test_ai_logic test_tab_sleep test_theme_logic --parallel $(JOBS)
 	ctest --test-dir $(RELEASE_DIR) --output-on-failure
 
 filters:

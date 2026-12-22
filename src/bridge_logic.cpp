@@ -36,5 +36,13 @@ ExtensionApiRoute extension_api_route(const std::string &type) {
         return ExtensionApiRoute::RuntimeMessage;
     if (type == "tabs.sendMessage")
         return ExtensionApiRoute::TabMessage;
+    if (type.rfind("declarativeNetRequest.", 0) == 0)
+        return ExtensionApiRoute::DeclarativeNetRequest;
+    if (type.rfind("action.", 0) == 0 || type.rfind("browserAction.", 0) == 0)
+        return ExtensionApiRoute::Action;
+    if (type.rfind("commands.", 0) == 0)
+        return ExtensionApiRoute::Commands;
+    if (type == "runtime.openOptionsPage")
+        return ExtensionApiRoute::RuntimeOpenOptions;
     return ExtensionApiRoute::Unknown;
 }

@@ -31,6 +31,21 @@ int main() {
     check(extension_api_route("notifications.create") == ExtensionApiRoute::Notifications, "notifications route");
     check(extension_api_route("runtime.sendMessage") == ExtensionApiRoute::RuntimeMessage, "runtime send route");
     check(extension_api_route("tabs.sendMessage") == ExtensionApiRoute::TabMessage, "tab send route");
+    check(extension_api_route("declarativeNetRequest.updateDynamicRules") == ExtensionApiRoute::DeclarativeNetRequest,
+          "dnr updateDynamicRules route");
+    check(extension_api_route("declarativeNetRequest.getDynamicRules") == ExtensionApiRoute::DeclarativeNetRequest,
+          "dnr getDynamicRules route");
+    check(extension_api_route("declarativeNetRequest.updateEnabledRulesets") == ExtensionApiRoute::DeclarativeNetRequest,
+          "dnr updateEnabledRulesets route");
+    check(extension_api_route("declarativeNetRequest.getEnabledRulesets") == ExtensionApiRoute::DeclarativeNetRequest,
+          "dnr getEnabledRulesets route");
+    check(extension_api_route("action.setTitle") == ExtensionApiRoute::Action, "action setTitle route");
+    check(extension_api_route("action.setBadgeText") == ExtensionApiRoute::Action, "action setBadgeText route");
+    check(extension_api_route("action.openPopup") == ExtensionApiRoute::Action, "action openPopup route");
+    check(extension_api_route("browserAction.openPopup") == ExtensionApiRoute::Action, "browserAction openPopup route");
+    check(extension_api_route("commands.getAll") == ExtensionApiRoute::Commands, "commands getAll route");
+    check(extension_api_route("runtime.openOptionsPage") == ExtensionApiRoute::RuntimeOpenOptions,
+          "runtime openOptionsPage route");
     check(extension_api_route("bogus.method") == ExtensionApiRoute::Unknown, "unknown route");
 
     if (failures) {
