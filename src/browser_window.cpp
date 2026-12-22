@@ -1640,81 +1640,27 @@ struct UpdateCheckContext {
     GtkWidget *window = nullptr;
     SoupSession *session = nullptr;
     SoupMessage *message = nullptr;
+    UpdateReleaseInfo release;
+    std::string sha256sums_bytes;
+    std::string sig_bytes;
+    std::string artifact_url;
+    std::string artifact_filename;
+    std::string matched_sha256_hex;
+    std::string download_path;
 };
 
-static void show_update_result_dialog(GtkWidget *parent, const UpdateReleaseInfo *release, const char *err_msg) {
-    KiteInstallKind kind = kite_detect_current_install_kind();
-    const char *kind_label = kite_tr(kite_install_kind_name(kind));
-    std::string heading;
-    std::string details;
-    std::string action_url = KITE_RELEASES_PAGE_URL;
+struct VerifiedUpdatePayload {
+    UpdateReleaseInfo release;
+    std::string sha256sums_bytes;
+    std::string sig_bytes;
+    std::string artifact_url;
+    std::string artifact_filename;
+    std::string matched_sha256_hex;
+};
 
-    if (err_msg || !release || !release->valid) {
-        heading = kite_tr("Could not check for updates");
-        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
-                  kite_tr("Install type") + ": " + kind_label + "\n\n" +
-                  kite_tr("Check releases manually at:") + "\n" + KITE_RELEASES_PAGE_URL;
-        if (err_msg && *err_msg)
-            details += std::string("\n(") + err_msg + ")";
-    } else if (kite_is_update_available(KITE_VERSION, *release)) {
-        heading = std::string(kite_tr("Update available")) + ": " + release->version;
-        action_url = kite_update_download_url(*release, kind);
-        if (action_url.empty())
-            action_url = KITE_RELEASES_PAGE_URL;
-        std::string hint = kite_update_command_hint(kind, *release);
-        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
-                  kite_tr("Install type") + ": " + kind_label + "\n" +
-                  kite_tr("Latest version") + ": " + release->version + "\n\n" +
-                  kite_tr("Update command") + ":\n" + hint + "\n\n" +
-                  kite_tr("Download") + ":\n" + action_url;
-    } else {
-        heading = kite_tr("Kite Browser is up to date");
-        if (!release->release_url.empty())
-            action_url = release->release_url;
-        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
-                  kite_tr("Install type") + ": " + kind_label + "\n" +
-                  kite_tr("Latest version") + ": " + release->version;
-    }
-
-    GtkWidget *dialog = gtk_message_dialog_new(
-        parent ? GTK_WINDOW(parent) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
-        GTK_BUTTONS_NONE, "%s", heading.c_str());
-    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details.c_str());
-    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Open releases page"), GTK_RESPONSE_APPLY);
-    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Close"), GTK_RESPONSE_CLOSE);
-    g_object_set_data_full(G_OBJECT(dialog), "kite-update-url", g_strdup(action_url.c_str()), g_free);
-    g_signal_connect(dialog, "response", G_CALLBACK(+[](GtkDialog *dlg, gint resp, gpointer) {
-        if (resp == GTK_RESPONSE_APPLY) {
-            const char *url = static_cast<const char *>(g_object_get_data(G_OBJECT(dlg), "kite-update-url"));
-            if (url && *url)
-                create_new_tab(url);
-        }
-        gtk_widget_destroy(GTK_WIDGET(dlg));
-    }), nullptr);
-    gtk_widget_show(dialog);
-}
-
-static void on_update_check_done(GObject *source, GAsyncResult *res, gpointer user_data) {
-    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
-    g_autoptr(GError) error = nullptr;
-    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
-    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
-
-    if (ctx->window && owner_of(ctx->window)) {
-        WindowScope scope(ctx->window);
-        if (!body || error || status < 200 || status >= 300) {
-            const char *msg = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
-            show_update_result_dialog(ctx->window, nullptr, msg);
-        } else {
-            gsize len = 0;
-            const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
-            UpdateReleaseInfo release = kite_parse_release_json(std::string(raw ? raw : "", len));
-            show_update_result_dialog(ctx->window, &release, release.valid ? nullptr : "invalid JSON");
-        }
-    }
-
-    if (body)
-        g_bytes_unref(body);
+static void destroy_update_ctx(UpdateCheckContext *ctx) {
+    if (!ctx)
+        return;
     if (ctx->message)
         g_object_unref(ctx->message);
     if (ctx->session)
@@ -1724,11 +1670,379 @@ static void on_update_check_done(GObject *source, GAsyncResult *res, gpointer us
     delete ctx;
 }
 
+static void show_update_result_dialog(GtkWidget *parent, const UpdateReleaseInfo *release, const char *err_msg,
+                                      bool verified = false, const std::string &verify_error = "",
+                                      const std::string &matched_sha256_hex = "",
+                                      const std::string &sha256sums_bytes = "",
+                                      const std::string &sig_bytes = "");
+
+static void show_verified_download_dialog(GtkWidget *parent, const UpdateReleaseInfo &release,
+                                          const std::string &file_path,
+                                          const UpdateVerificationResult &ver_result) {
+    KiteInstallKind kind = kite_detect_current_install_kind();
+    const char *kind_label = kite_tr(kite_install_kind_name(kind));
+    std::string guidance = kite_update_install_guidance(kind, release);
+
+    GtkMessageType msg_type = ver_result.verified ? GTK_MESSAGE_INFO : GTK_MESSAGE_WARNING;
+    std::string heading = ver_result.verified
+                              ? std::string(kite_tr("Update package verified")) + ": " + release.version
+                              : std::string(kite_tr("Update verification failed"));
+    std::string details;
+    if (ver_result.verified) {
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n" +
+                  kite_tr("Latest version") + ": " + release.version + "\n" +
+                  "SHA-256: " + ver_result.matched_sha256_hex + "\n" +
+                  kite_tr("Verified file") + ":\n" + file_path + "\n\n" +
+                  kite_tr("Install guidance") + ":\n" + guidance;
+    } else {
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n" +
+                  kite_tr("Latest version") + ": " + release.version + "\n\n" +
+                  kite_tr("Verification error") + ": " + ver_result.error + "\n" +
+                  kite_tr("Any unverified file was deleted.") + "\n\n" +
+                  kite_tr("Install guidance") + ":\n" + guidance;
+    }
+
+    GtkWidget *dialog = gtk_message_dialog_new(
+        parent ? GTK_WINDOW(parent) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, msg_type,
+        GTK_BUTTONS_CLOSE, "%s", heading.c_str());
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details.c_str());
+    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+    gtk_widget_show(dialog);
+}
+
+static void on_update_artifact_download_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
+    g_autoptr(GError) error = nullptr;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
+
+    if (ctx->window && owner_of(ctx->window)) {
+        WindowScope scope(ctx->window);
+        UpdateVerificationResult result;
+        if (!body || error || status < 200 || status >= 300) {
+            result.error = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+        } else {
+            gsize len = 0;
+            const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+            g_autoptr(GError) io_err = nullptr;
+            if (!g_file_set_contents(ctx->download_path.c_str(), raw ? raw : "", static_cast<gssize>(len), &io_err)) {
+                result.error = io_err ? io_err->message : "Could not write downloaded update file.";
+            } else {
+                result = kite_verify_update_artifact_file(ctx->download_path, ctx->artifact_filename,
+                                                          ctx->sha256sums_bytes, ctx->sig_bytes);
+            }
+        }
+        show_verified_download_dialog(ctx->window, ctx->release, ctx->download_path, result);
+    }
+
+    if (body)
+        g_bytes_unref(body);
+    destroy_update_ctx(ctx);
+}
+
+static void start_verified_artifact_download(GtkWidget *parent, const VerifiedUpdatePayload &payload) {
+    if (!parent || !owner_of(parent) || !kite_is_secure_update_url(payload.artifact_url))
+        return;
+
+    const gchar *dl_dir = settings_download_directory();
+    std::string base_dir = (dl_dir && *dl_dir) ? std::string(dl_dir) : std::string(g_get_tmp_dir());
+    g_mkdir_with_parents(base_dir.c_str(), 0700);
+    g_autofree gchar *dest_path = g_build_filename(base_dir.c_str(), payload.artifact_filename.c_str(), nullptr);
+
+    auto *ctx = new UpdateCheckContext;
+    ctx->window = GTK_WIDGET(g_object_ref(parent));
+    ctx->session = soup_session_new();
+    soup_session_set_timeout(ctx->session, 60);
+    soup_session_set_user_agent(ctx->session, "KiteBrowser/" KITE_VERSION);
+    ctx->release = payload.release;
+    ctx->sha256sums_bytes = payload.sha256sums_bytes;
+    ctx->sig_bytes = payload.sig_bytes;
+    ctx->artifact_url = payload.artifact_url;
+    ctx->artifact_filename = payload.artifact_filename;
+    ctx->matched_sha256_hex = payload.matched_sha256_hex;
+    ctx->download_path = dest_path ? dest_path : "";
+    ctx->message = soup_message_new("GET", payload.artifact_url.c_str());
+    soup_session_send_and_read_async(ctx->session, ctx->message, G_PRIORITY_DEFAULT, nullptr,
+                                     on_update_artifact_download_done, ctx);
+}
+
+static void show_update_result_dialog(GtkWidget *parent, const UpdateReleaseInfo *release, const char *err_msg,
+                                      bool verified, const std::string &verify_error,
+                                      const std::string &matched_sha256_hex,
+                                      const std::string &sha256sums_bytes,
+                                      const std::string &sig_bytes) {
+    KiteInstallKind kind = kite_detect_current_install_kind();
+    const char *kind_label = kite_tr(kite_install_kind_name(kind));
+    std::string heading;
+    std::string details;
+    std::string page_url = KITE_RELEASES_PAGE_URL;
+    GtkMessageType msg_type = GTK_MESSAGE_INFO;
+    bool offer_releases_page = true;
+    bool offer_download_verify = false;
+    VerifiedUpdatePayload payload;
+
+    if (err_msg || !release || !release->valid) {
+        heading = kite_tr("Could not check for updates");
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n\n" +
+                  kite_tr("Check releases manually at:") + "\n" + KITE_RELEASES_PAGE_URL;
+        if (err_msg && *err_msg)
+            details += std::string("\n(") + err_msg + ")";
+    } else if (kite_is_update_available(KITE_VERSION, *release)) {
+        std::string guidance = kite_update_install_guidance(kind, *release);
+        if (!verified) {
+            msg_type = GTK_MESSAGE_WARNING;
+            offer_releases_page = false;
+            heading = kite_tr("Update verification failed");
+            details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                      kite_tr("Install type") + ": " + kind_label + "\n" +
+                      kite_tr("Latest version") + ": " + release->version + "\n\n" +
+                      kite_tr("Verification error") + ": " +
+                      (verify_error.empty() ? std::string("Release signature could not be verified.") : verify_error) +
+                      "\n" + kite_tr("Download and installation blocked for unverified release.") + "\n\n" +
+                      kite_tr("Install guidance") + ":\n" + guidance;
+        } else {
+            heading = std::string(kite_tr("Update available (verified)")) + ": " + release->version;
+            if (!release->release_url.empty())
+                page_url = release->release_url;
+            std::string dl_url = kite_update_download_url(*release, kind);
+            std::string artifact_name = kite_update_asset_filename(dl_url);
+            if (kind != KiteInstallKind::Source && !dl_url.empty() && dl_url != release->release_url &&
+                !artifact_name.empty()) {
+                offer_download_verify = true;
+                payload.release = *release;
+                payload.sha256sums_bytes = sha256sums_bytes;
+                payload.sig_bytes = sig_bytes;
+                payload.artifact_url = dl_url;
+                payload.artifact_filename = artifact_name;
+                payload.matched_sha256_hex = matched_sha256_hex;
+            }
+            details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                      kite_tr("Install type") + ": " + kind_label + "\n" +
+                      kite_tr("Latest version") + ": " + release->version + "\n" +
+                      kite_tr("Ed25519 signature on SHA256SUMS verified.");
+            if (!matched_sha256_hex.empty())
+                details += "\nSHA-256 (" + artifact_name + "): " + matched_sha256_hex;
+            if (!dl_url.empty())
+                details += "\n\n" + std::string(kite_tr("Download")) + ":\n" + dl_url;
+            details += "\n\n" + std::string(kite_tr("Install guidance")) + ":\n" + guidance;
+        }
+    } else {
+        heading = kite_tr("Kite Browser is up to date");
+        if (!release->release_url.empty())
+            page_url = release->release_url;
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n" +
+                  kite_tr("Latest version") + ": " + release->version;
+    }
+
+    GtkWidget *dialog = gtk_message_dialog_new(
+        parent ? GTK_WINDOW(parent) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, msg_type,
+        GTK_BUTTONS_NONE, "%s", heading.c_str());
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details.c_str());
+    if (offer_download_verify) {
+        gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Download & verify"), GTK_RESPONSE_ACCEPT);
+        auto *stored = new VerifiedUpdatePayload(std::move(payload));
+        g_object_set_data_full(G_OBJECT(dialog), "kite-update-payload", stored,
+                               [](gpointer p) { delete static_cast<VerifiedUpdatePayload *>(p); });
+    }
+    if (offer_releases_page) {
+        gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Open releases page"), GTK_RESPONSE_APPLY);
+        g_object_set_data_full(G_OBJECT(dialog), "kite-update-url", g_strdup(page_url.c_str()), g_free);
+    }
+    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Close"), GTK_RESPONSE_CLOSE);
+    if (parent)
+        g_object_set_data_full(G_OBJECT(dialog), "kite-parent-window", g_object_ref(parent), g_object_unref);
+
+    g_signal_connect(dialog, "response", G_CALLBACK(+[](GtkDialog *dlg, gint resp, gpointer) {
+        if (resp == GTK_RESPONSE_ACCEPT) {
+            auto *stored = static_cast<VerifiedUpdatePayload *>(
+                g_object_get_data(G_OBJECT(dlg), "kite-update-payload"));
+            auto *parent_win = static_cast<GtkWidget *>(g_object_get_data(G_OBJECT(dlg), "kite-parent-window"));
+            if (stored)
+                start_verified_artifact_download(parent_win, *stored);
+        } else if (resp == GTK_RESPONSE_APPLY) {
+            const char *url = static_cast<const char *>(g_object_get_data(G_OBJECT(dlg), "kite-update-url"));
+            if (url && *url)
+                create_new_tab(url);
+        }
+        gtk_widget_destroy(GTK_WIDGET(dlg));
+    }), nullptr);
+    gtk_widget_show(dialog);
+}
+
+static void on_update_sig_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
+    g_autoptr(GError) error = nullptr;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
+
+    if (ctx->window && owner_of(ctx->window)) {
+        WindowScope scope(ctx->window);
+        if (!body || error || status < 200 || status >= 300) {
+            std::string err = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+            show_update_result_dialog(ctx->window, &ctx->release, nullptr, false,
+                                      "Could not download SHA256SUMS signature: " + err);
+        } else {
+            gsize len = 0;
+            const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+            ctx->sig_bytes.assign(raw ? raw : "", len);
+
+            std::string verify_err;
+            std::vector<Sha256SumEntry> entries;
+            if (!kite_verify_sha256sums_signature(ctx->sha256sums_bytes, ctx->sig_bytes, &verify_err) ||
+                !kite_parse_sha256sums(ctx->sha256sums_bytes, &entries, &verify_err)) {
+                show_update_result_dialog(ctx->window, &ctx->release, nullptr, false, verify_err);
+            } else {
+                KiteInstallKind kind = kite_detect_current_install_kind();
+                std::string dl_url = kite_update_download_url(ctx->release, kind);
+                std::string matched_sha256;
+                bool asset_ok = true;
+                if (kind != KiteInstallKind::Source && !dl_url.empty() && dl_url != ctx->release.release_url) {
+                    std::string artifact_file = kite_update_asset_filename(dl_url);
+                    for (const auto &entry : entries) {
+                        if (entry.filename == artifact_file) {
+                            matched_sha256 = entry.sha256_hex;
+                            break;
+                        }
+                    }
+                    if (matched_sha256.empty()) {
+                        asset_ok = false;
+                        verify_err = "Package asset '" + artifact_file + "' is missing from signed SHA256SUMS.";
+                    }
+                }
+                if (!asset_ok) {
+                    show_update_result_dialog(ctx->window, &ctx->release, nullptr, false, verify_err);
+                } else {
+                    show_update_result_dialog(ctx->window, &ctx->release, nullptr, true, "", matched_sha256,
+                                              ctx->sha256sums_bytes, ctx->sig_bytes);
+                }
+            }
+        }
+    }
+
+    if (body)
+        g_bytes_unref(body);
+    destroy_update_ctx(ctx);
+}
+
+static void on_update_sha256_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
+    g_autoptr(GError) error = nullptr;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
+
+    if (!ctx->window || !owner_of(ctx->window)) {
+        if (body)
+            g_bytes_unref(body);
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    WindowScope scope(ctx->window);
+    if (!body || error || status < 200 || status >= 300) {
+        std::string err = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+        show_update_result_dialog(ctx->window, &ctx->release, nullptr, false,
+                                  "Could not download SHA256SUMS: " + err);
+        if (body)
+            g_bytes_unref(body);
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    gsize len = 0;
+    const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+    ctx->sha256sums_bytes.assign(raw ? raw : "", len);
+    g_bytes_unref(body);
+
+    if (ctx->message) {
+        g_object_unref(ctx->message);
+        ctx->message = nullptr;
+    }
+    if (!kite_is_secure_update_url(ctx->release.sha256_sig_url)) {
+        show_update_result_dialog(ctx->window, &ctx->release, nullptr, false,
+                                  "Insecure SHA256SUMS signature URL rejected.");
+        destroy_update_ctx(ctx);
+        return;
+    }
+    ctx->message = soup_message_new("GET", ctx->release.sha256_sig_url.c_str());
+    soup_session_send_and_read_async(ctx->session, ctx->message, G_PRIORITY_DEFAULT, nullptr, on_update_sig_done, ctx);
+}
+
+static void on_update_check_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
+    g_autoptr(GError) error = nullptr;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
+
+    if (!ctx->window || !owner_of(ctx->window)) {
+        if (body)
+            g_bytes_unref(body);
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    WindowScope scope(ctx->window);
+    if (!body || error || status < 200 || status >= 300) {
+        const char *msg = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+        show_update_result_dialog(ctx->window, nullptr, msg);
+        if (body)
+            g_bytes_unref(body);
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    gsize len = 0;
+    const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+    ctx->release = kite_parse_release_json(std::string(raw ? raw : "", len));
+    g_bytes_unref(body);
+
+    if (!ctx->release.valid) {
+        show_update_result_dialog(ctx->window, &ctx->release, "invalid JSON");
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    if (!kite_is_update_available(KITE_VERSION, ctx->release)) {
+        show_update_result_dialog(ctx->window, &ctx->release, nullptr);
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    if (ctx->release.sha256_url.empty() || ctx->release.sha256_sig_url.empty()) {
+        show_update_result_dialog(ctx->window, &ctx->release, nullptr, false,
+                                  "Release is missing SHA256SUMS or its Ed25519 signature asset.");
+        destroy_update_ctx(ctx);
+        return;
+    }
+
+    if (ctx->message) {
+        g_object_unref(ctx->message);
+        ctx->message = nullptr;
+    }
+    if (!kite_is_secure_update_url(ctx->release.sha256_url)) {
+        show_update_result_dialog(ctx->window, &ctx->release, nullptr, false,
+                                  "Insecure SHA256SUMS URL rejected.");
+        destroy_update_ctx(ctx);
+        return;
+    }
+    ctx->message = soup_message_new("GET", ctx->release.sha256_url.c_str());
+    soup_session_send_and_read_async(ctx->session, ctx->message, G_PRIORITY_DEFAULT, nullptr, on_update_sha256_done,
+                                     ctx);
+}
+
 static void check_for_updates_dialog() {
     if (!browser().main_window)
         return;
     const char *env_url = g_getenv("KITE_UPDATE_URL");
     const char *api_url = (env_url && *env_url) ? env_url : KITE_RELEASE_API_URL;
+    if (!kite_is_secure_update_url(api_url)) {
+        show_update_result_dialog(browser().main_window, nullptr,
+                                  "Insecure update URL rejected (HTTPS required).");
+        return;
+    }
 
     auto *ctx = new UpdateCheckContext;
     ctx->window = GTK_WIDGET(g_object_ref(browser().main_window));
