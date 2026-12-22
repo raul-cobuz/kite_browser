@@ -9,6 +9,7 @@ struct SessionState {
     std::vector<std::string> urls;
     std::vector<bool> pinned;
     int active_index = 0;
+    std::vector<std::string> groups;
 };
 
 // Reads/writes ~/.config/kite/session.ini.
@@ -29,3 +30,6 @@ struct SavedTabGroup {
 
 std::vector<SavedTabGroup> saved_tab_groups();
 bool save_tab_group(const SavedTabGroup &group, std::string &error);
+
+bool session_save_windows(const std::vector<SavedTabGroup> &windows);
+std::vector<SavedTabGroup> session_load_windows();

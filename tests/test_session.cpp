@@ -104,6 +104,21 @@ int main() {
         check(groups[0].left_index == 0 && groups[0].right_index == 2, "split sides round trip");
         check(groups[1].left_index == -1 && groups[1].right_index == -1, "single-pane group round trips");
     }
+    group.tabs.groups = {"Work", "", "Work"};
+    check(session_save_windows({group, single}), "save two windows");
+    auto windows = session_load_windows();
+    check(windows.size() == 2, "restore both windows");
+    if (windows.size() == 2) {
+        check(windows[0].tabs.groups == group.tabs.groups && windows[0].tabs.pinned == group.tabs.pinned,
+              "preserve live groups and pins");
+        check(windows[0].left_index == 0 && windows[0].right_index == 2 &&
+              windows[0].tabs.active_index == 2, "preserve split and focus");
+        check(windows[1].tabs.urls == single.tabs.urls && windows[1].right_index == -1,
+              "second window has independent tabs and layout");
+    }
+    check(session_save_windows({single}) && session_load_windows().size() == 1,
+          "closed windows stay closed");
+
     group.right_index = 99;
     check(!save_tab_group(group, group_error), "invalid split index is rejected");
     g_autofree gchar *groups_file = g_build_filename(tmp, "kite", "tab-groups.ini", nullptr);

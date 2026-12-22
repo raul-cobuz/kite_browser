@@ -121,3 +121,6 @@ bool settings_lazy_restore();
 void settings_set_lazy_restore(bool enabled);
 int settings_tab_sleep_minutes();
 void settings_set_tab_sleep_minutes(int minutes);
+
+bool settings_bookmark_bar();
+void settings_set_bookmark_bar(bool value);

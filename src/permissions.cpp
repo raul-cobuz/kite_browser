@@ -95,6 +95,7 @@ static void on_permission_dialog_response(GtkDialog *dialog, gint response, gpoi
 }
 
 gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest *request, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     const gchar *key = nullptr;
     gchar *description = permission_description(request, &key);
     if (!description) {
@@ -126,7 +127,7 @@ gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest 
 
     gchar *message = g_strdup_printf("%s wants to %s.", origin, description);
     GtkWidget *dialog = gtk_message_dialog_new(
-        browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr,
+        browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
         (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
         "%s", message);
     g_free(message);

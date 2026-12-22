@@ -3,10 +3,28 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
-// Widgets and transient UI state shared by the browser modules. The window is a
-// single-instance application, so one process-wide state object keeps the
-// refactor close to the original behavior.
+#include <string>
+#include <vector>
+
 struct BrowserState {
+    GtkWidget *privacy_button = nullptr;
+    GtkWidget *global_switch = nullptr;
+    GtkWidget *site_switch = nullptr;
+    GtkWidget *site_dark_switch = nullptr;
+    GtkWidget *site_label = nullptr;
+    GtkWidget *clear_button = nullptr;
+    GtkWidget *status_label = nullptr;
+    GtkWidget *strip_check = nullptr;
+    GtkWidget *clear_on_exit_check = nullptr;
+    bool updating_controls = false;
+    GtkWidget *downloads_button = nullptr;
+    GtkWidget *downloads_box = nullptr;
+    GtkWidget *downloads_empty = nullptr;
+    GtkWidget *downloads_scroller = nullptr;
+    std::vector<std::string> closed_tabs;
+    GtkListStore *completion_store = nullptr;
+    GtkWidget *bookmark_scroll = nullptr;
+    GtkWidget *bookmark_bar = nullptr;
     GtkWidget *main_window = nullptr;
     GtkWidget *notebook = nullptr;
     GtkWidget *url_entry = nullptr;
@@ -21,6 +39,7 @@ struct BrowserState {
     GtkWidget *btn_extensions = nullptr;
     GtkWidget *btn_downloads = nullptr;
     GtkWidget *btn_tools = nullptr;
+    std::string pending_sidebar_action;
     GtkWidget *ai_pane = nullptr;
     GtkWidget *ai_sidebar = nullptr;
     WebKitWebView *ai_webview = nullptr;
@@ -39,7 +58,18 @@ struct BrowserState {
     bool split_focus_secondary = false;
 };
 
-extern BrowserState browser;
+BrowserState &browser();
+const std::vector<BrowserState *> &browser_windows();
+
+// Route callbacks from background views to their owning window.
+class WindowScope {
+    BrowserState *previous;
+public:
+    explicit WindowScope(GtkWidget *widget);
+    ~WindowScope();
+};
+
+void move_tab_to_new_window(WebKitWebView *view);
 
 struct SavedTabGroup;
 SavedTabGroup capture_tab_group();

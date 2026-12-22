@@ -1,3 +1,4 @@
+#include "collections.h"
 #include "browser_window.h"
 
 #include <cairo.h>
@@ -29,14 +30,45 @@
 #include "theme_logic.h"
 #include "url_utils.h"
 
-BrowserState browser;
+static std::vector<BrowserState *> windows;
+static BrowserState *active_window = nullptr;
+static BrowserState *callback_window = nullptr;
+static bool restoring_windows = false;
 
-static GtkListStore *completion_store = nullptr;
+BrowserState &browser() {
+    static BrowserState empty;
+    if (callback_window)
+        return *callback_window;
+    return active_window ? *active_window : empty;
+}
+
+const std::vector<BrowserState *> &browser_windows() {
+    return windows;
+}
+
+static BrowserState *owner_of(GtkWidget *widget) {
+    auto *root = widget ? gtk_widget_get_toplevel(widget) : nullptr;
+    for (auto *window : windows)
+        if (window->main_window == root)
+            return window;
+    return nullptr;
+}
+
+WindowScope::WindowScope(GtkWidget *widget) : previous(callback_window) {
+    if (auto *owner = owner_of(widget))
+        callback_window = owner;
+}
+
+WindowScope::~WindowScope() {
+    callback_window = std::find(windows.begin(), windows.end(), previous) != windows.end() ? previous : nullptr;
+}
+
+
 static GtkCssProvider *theme_css_provider = nullptr;
 
 static void clear_omnibox_completions() {
-    if (completion_store)
-        gtk_list_store_clear(completion_store);
+    if (browser().completion_store)
+        gtk_list_store_clear(browser().completion_store);
 }
 
 static WebKitWebView *notebook_current_view(GtkWidget *notebook_widget) {
@@ -52,35 +84,35 @@ static WebKitWebView *notebook_current_view(GtkWidget *notebook_widget) {
 GtkNotebook *notebook_for_webview(WebKitWebView *web_view) {
     if (!web_view)
         return nullptr;
-    if (browser.notebook &&
-        gtk_notebook_page_num(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(web_view)) >= 0)
-        return GTK_NOTEBOOK(browser.notebook);
-    if (browser.split_notebook &&
-        gtk_notebook_page_num(GTK_NOTEBOOK(browser.split_notebook), GTK_WIDGET(web_view)) >= 0)
-        return GTK_NOTEBOOK(browser.split_notebook);
+    if (browser().notebook &&
+        gtk_notebook_page_num(GTK_NOTEBOOK(browser().notebook), GTK_WIDGET(web_view)) >= 0)
+        return GTK_NOTEBOOK(browser().notebook);
+    if (browser().split_notebook &&
+        gtk_notebook_page_num(GTK_NOTEBOOK(browser().split_notebook), GTK_WIDGET(web_view)) >= 0)
+        return GTK_NOTEBOOK(browser().split_notebook);
     return nullptr;
 }
 
 bool split_view_active() {
-    if (!browser.split_notebook || !gtk_widget_get_visible(browser.split_notebook))
+    if (!browser().split_notebook || !gtk_widget_get_visible(browser().split_notebook))
         return false;
-    return gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser.split_notebook)) > 0;
+    return gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser().split_notebook)) > 0;
 }
 
 WebKitWebView *get_active_webview() {
-    if (!browser.notebook)
+    if (!browser().notebook)
         return nullptr;
 
-    if (split_view_active() && browser.split_focus_secondary) {
-        WebKitWebView *secondary = notebook_current_view(browser.split_notebook);
+    if (split_view_active() && browser().split_focus_secondary) {
+        WebKitWebView *secondary = notebook_current_view(browser().split_notebook);
         if (secondary)
             return secondary;
     }
 
-    WebKitWebView *primary = notebook_current_view(browser.notebook);
+    WebKitWebView *primary = notebook_current_view(browser().notebook);
     if (primary)
         return primary;
-    return split_view_active() ? notebook_current_view(browser.split_notebook) : nullptr;
+    return split_view_active() ? notebook_current_view(browser().split_notebook) : nullptr;
 }
 
 gboolean webview_is_incognito(WebKitWebView *web_view) {
@@ -90,7 +122,7 @@ gboolean webview_is_incognito(WebKitWebView *web_view) {
 }
 
 static void update_url_entry_icon(const gchar *uri) {
-    if (!browser.url_entry)
+    if (!browser().url_entry)
         return;
 
     const gchar *icon = nullptr;
@@ -109,21 +141,21 @@ static void update_url_entry_icon(const gchar *uri) {
         tooltip = "Kite page";
     }
 
-    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(browser.url_entry), GTK_ENTRY_ICON_PRIMARY, icon);
-    gtk_entry_set_icon_tooltip_text(GTK_ENTRY(browser.url_entry), GTK_ENTRY_ICON_PRIMARY, tooltip);
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(browser().url_entry), GTK_ENTRY_ICON_PRIMARY, icon);
+    gtk_entry_set_icon_tooltip_text(GTK_ENTRY(browser().url_entry), GTK_ENTRY_ICON_PRIMARY, tooltip);
 }
 
 void set_url_entry_text(const gchar *text) {
-    if (!browser.url_entry)
+    if (!browser().url_entry)
         return;
     const gchar *display = text;
     if (display && g_str_has_prefix(display, KITE_NEWTAB_URL))
         display = "";
-    browser.updating_url_entry = true;
-    gtk_entry_set_text(GTK_ENTRY(browser.url_entry), display ? display : "");
-    browser.updating_url_entry = false;
-    browser.url_entry_user_edited = false;
-    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(browser.url_entry), GTK_ENTRY_ICON_SECONDARY, nullptr);
+    browser().updating_url_entry = true;
+    gtk_entry_set_text(GTK_ENTRY(browser().url_entry), display ? display : "");
+    browser().updating_url_entry = false;
+    browser().url_entry_user_edited = false;
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(browser().url_entry), GTK_ENTRY_ICON_SECONDARY, nullptr);
     update_url_entry_icon(text);
     clear_omnibox_completions();
 }
@@ -134,7 +166,7 @@ static bool can_bookmark_uri(const gchar *uri) {
 }
 
 void update_bookmark_button(WebKitWebView *web_view) {
-    if (!browser.btn_bookmark)
+    if (!browser().btn_bookmark)
         return;
     if (web_view && web_view != get_active_webview())
         return;
@@ -144,35 +176,28 @@ void update_bookmark_button(WebKitWebView *web_view) {
     gboolean can_bookmark = can_bookmark_uri(uri) && !incognito;
     gboolean marked = can_bookmark && bookmark_exists(uri);
 
-    browser.updating_bookmark_button = true;
-    gtk_widget_set_sensitive(browser.btn_bookmark, can_bookmark);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_bookmark), marked);
-    browser.updating_bookmark_button = false;
+    browser().updating_bookmark_button = true;
+    gtk_widget_set_sensitive(browser().btn_bookmark, can_bookmark);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_bookmark), marked);
+    browser().updating_bookmark_button = false;
 
-    gtk_button_set_image(GTK_BUTTON(browser.btn_bookmark),
+    gtk_button_set_image(GTK_BUTTON(browser().btn_bookmark),
                          gtk_image_new_from_icon_name(marked ? "starred-symbolic" : "non-starred-symbolic",
                                                       GTK_ICON_SIZE_BUTTON));
     if (incognito)
-        gtk_widget_set_tooltip_text(browser.btn_bookmark, "Bookmarks are not saved in incognito");
+        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmarks are not saved in incognito");
     else if (marked)
-        gtk_widget_set_tooltip_text(browser.btn_bookmark, "Remove bookmark (Ctrl+D)");
+        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Remove bookmark (Ctrl+D)");
     else
-        gtk_widget_set_tooltip_text(browser.btn_bookmark, "Bookmark this page (Ctrl+D)");
+        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmark this page (Ctrl+D)");
 }
 
-static bool is_startup_newtab(WebKitWebView *web_view) {
-    if (!web_view || !g_object_get_data(G_OBJECT(web_view), "kite_startup_tab"))
-        return false;
-    const gchar *uri = webkit_web_view_get_uri(web_view);
-    return uri && g_str_has_prefix(uri, KITE_NEWTAB_URL);
-}
-
-static SavedTabGroup capture_tabs(bool include_startup_tab) {
+SavedTabGroup capture_tab_group() {
     SavedTabGroup group;
     SessionState &state = group.tabs;
     WebKitWebView *active = get_active_webview();
-    WebKitWebView *left = split_view_active() ? notebook_current_view(browser.notebook) : nullptr;
-    WebKitWebView *right = split_view_active() ? notebook_current_view(browser.split_notebook) : nullptr;
+    WebKitWebView *left = split_view_active() ? notebook_current_view(browser().notebook) : nullptr;
+    WebKitWebView *right = split_view_active() ? notebook_current_view(browser().split_notebook) : nullptr;
 
     auto append_notebook = [&](GtkWidget *notebook_widget) {
         if (!notebook_widget)
@@ -183,7 +208,7 @@ static SavedTabGroup capture_tabs(bool include_startup_tab) {
             if (!child || !WEBKIT_IS_WEB_VIEW(child))
                 continue;
             WebKitWebView *web_view = WEBKIT_WEB_VIEW(child);
-            if (webview_is_incognito(web_view) || (!include_startup_tab && is_startup_newtab(web_view)))
+            if (webview_is_incognito(web_view))
                 continue;
 
             int index = static_cast<int>(state.urls.size());
@@ -200,30 +225,36 @@ static SavedTabGroup capture_tabs(bool include_startup_tab) {
             else
                 state.urls.push_back(KITE_NEWTAB_URL);
             state.pinned.push_back(tab_is_pinned(web_view));
+            state.groups.push_back(live_group(web_view));
         }
     };
 
-    append_notebook(browser.notebook);
-    append_notebook(browser.split_notebook);
+    append_notebook(browser().notebook);
+    append_notebook(browser().split_notebook);
 
     if (group.left_index < 0 || group.right_index < 0)
         group.left_index = group.right_index = -1;
     return group;
 }
 
-SavedTabGroup capture_tab_group() {
-    return capture_tabs(true);
-}
-
 void save_browser_session() {
-    if (!browser.notebook || browser.restoring_session || profile_is_guest())
+    if (!browser().notebook || browser().restoring_session || restoring_windows || profile_is_guest())
         return;
 
-    session_snapshot_saved(session_save(capture_tabs(false).tabs));
+    std::vector<SavedTabGroup> snapshots;
+    for (auto *window : windows) {
+        if (window->restoring_session)
+            return;
+        WindowScope scope(window->main_window);
+        auto snapshot = capture_tab_group();
+        if (!snapshot.tabs.urls.empty())
+            snapshots.push_back(std::move(snapshot));
+    }
+    session_snapshot_saved(session_save_windows(snapshots));
 }
 
 void open_tab_group(const SavedTabGroup &group) {
-    browser.restoring_session = true;
+    browser().restoring_session = true;
     if (split_view_active())
         toggle_split_view();
 
@@ -236,6 +267,8 @@ void open_tab_group(const SavedTabGroup &group) {
                            : create_lazy_tab(group.tabs.urls[i].c_str());
         if (group.tabs.pinned[i])
             tab_set_pinned(view, true);
+        if (i < group.tabs.groups.size() && !group.tabs.groups[i].empty())
+            set_live_group(view, group.tabs.groups[i]);
         views.push_back(view);
     }
     if (group.right_index >= 0) {
@@ -243,7 +276,7 @@ void open_tab_group(const SavedTabGroup &group) {
         activate_webview(views[group.left_index]);
     }
     activate_webview(views[group.tabs.active_index]);
-    browser.restoring_session = false;
+    browser().restoring_session = false;
     tab_wake_if_suspended(views[group.tabs.active_index]);
     if (group.left_index >= 0)
         tab_wake_if_suspended(views[group.left_index]);
@@ -282,10 +315,10 @@ static void on_search_notice_response(GtkInfoBar *bar, gint response_id, gpointe
 }
 
 void show_google_fallback_notice(const gchar *query) {
-    if (!browser.search_notice)
+    if (!browser().search_notice)
         return;
 
-    GtkWidget *content = gtk_info_bar_get_content_area(GTK_INFO_BAR(browser.search_notice));
+    GtkWidget *content = gtk_info_bar_get_content_area(GTK_INFO_BAR(browser().search_notice));
     GList *children = gtk_container_get_children(GTK_CONTAINER(content));
     GtkWidget *label = children ? GTK_WIDGET(children->data) : nullptr;
     if (label) {
@@ -296,17 +329,17 @@ void show_google_fallback_notice(const gchar *query) {
     }
     g_list_free(children);
 
-    g_object_set_data_full(G_OBJECT(browser.search_notice), "kite_query", g_strdup(query ? query : ""), g_free);
-    gtk_info_bar_set_message_type(GTK_INFO_BAR(browser.search_notice), GTK_MESSAGE_WARNING);
-    gtk_widget_show_all(browser.search_notice);
+    g_object_set_data_full(G_OBJECT(browser().search_notice), "kite_query", g_strdup(query ? query : ""), g_free);
+    gtk_info_bar_set_message_type(GTK_INFO_BAR(browser().search_notice), GTK_MESSAGE_WARNING);
+    gtk_widget_show_all(browser().search_notice);
 }
 
 void refresh_search_placeholder() {
-    if (!browser.url_entry)
+    if (!browser().url_entry)
         return;
     gchar *placeholder =
         g_strdup_printf("Search with %s or type a URL", search_engine_display_name(settings_search_engine()));
-    gtk_entry_set_placeholder_text(GTK_ENTRY(browser.url_entry), placeholder);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(browser().url_entry), placeholder);
     g_free(placeholder);
 }
 
@@ -328,21 +361,23 @@ static void update_active_view_ui(WebKitWebView *web_view) {
     set_url_entry_text(uri);
     clear_omnibox_completions();
 
-    if (browser.url_entry) {
-        GtkStyleContext *context = gtk_widget_get_style_context(browser.url_entry);
+    if (browser().url_entry) {
+        GtkStyleContext *context = gtk_widget_get_style_context(browser().url_entry);
         if (webview_is_incognito(web_view))
             gtk_style_context_add_class(context, "incognito-mode");
         else
             gtk_style_context_remove_class(context, "incognito-mode");
     }
 
-    for (GtkWidget *pane : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *pane : {browser().notebook, browser().split_notebook}) {
         auto *style = gtk_widget_get_style_context(pane);
         if (split_view_active() && GTK_NOTEBOOK(pane) != notebook_for_webview(web_view))
             gtk_style_context_add_class(style, "inactive-pane");
         else
             gtk_style_context_remove_class(style, "inactive-pane");
     }
+    if (browser().bookmark_scroll)
+        gtk_widget_set_visible(browser().bookmark_scroll, settings_bookmark_bar() && !webview_is_incognito(web_view));
     update_reload_button(web_view);
     update_progress(web_view);
     update_window_title(web_view);
@@ -353,77 +388,81 @@ static void update_active_view_ui(WebKitWebView *web_view) {
 }
 
 static void split_view_sync_button() {
-    if (!browser.btn_split)
+    if (!browser().btn_split)
         return;
 
     bool active = split_view_active();
-    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser.btn_split)) != active) {
-        g_signal_handlers_block_by_func(browser.btn_split, (gpointer)on_split_toggled, nullptr);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_split), active);
-        g_signal_handlers_unblock_by_func(browser.btn_split, (gpointer)on_split_toggled, nullptr);
+    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser().btn_split)) != active) {
+        g_signal_handlers_block_by_func(browser().btn_split, (gpointer)on_split_toggled, nullptr);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_split), active);
+        g_signal_handlers_unblock_by_func(browser().btn_split, (gpointer)on_split_toggled, nullptr);
     }
-    gtk_widget_set_tooltip_text(browser.btn_split,
+    gtk_widget_set_tooltip_text(browser().btn_split,
                                 active ? "Close split view (Ctrl+\\)" : "Split view (Ctrl+\\)");
 }
 
 static gboolean center_split_pane(gpointer data) {
-    (void)data;
-    if (!browser.split_pane || !split_view_active())
+    if (!owner_of(GTK_WIDGET(data)))
         return G_SOURCE_REMOVE;
-    gint width = gtk_widget_get_allocated_width(browser.split_pane);
+    WindowScope scope(GTK_WIDGET(data));
+    if (!browser().split_pane || !split_view_active())
+        return G_SOURCE_REMOVE;
+    gint width = gtk_widget_get_allocated_width(browser().split_pane);
     if (width > 0)
-        gtk_paned_set_position(GTK_PANED(browser.split_pane), width / 2);
+        gtk_paned_set_position(GTK_PANED(browser().split_pane), width / 2);
     return G_SOURCE_REMOVE;
 }
 
 static gboolean position_ai_sidebar(gpointer data) {
-    (void)data;
-    if (!browser.ai_pane || !ai_sidebar_active())
+    if (!owner_of(GTK_WIDGET(data)))
         return G_SOURCE_REMOVE;
-    gint width = gtk_widget_get_allocated_width(browser.ai_pane);
+    WindowScope scope(GTK_WIDGET(data));
+    if (!browser().ai_pane || !ai_sidebar_active())
+        return G_SOURCE_REMOVE;
+    gint width = gtk_widget_get_allocated_width(browser().ai_pane);
     if (width > 0) {
         gint sidebar_width = std::clamp(width / 3, 320, 460);
-        gtk_paned_set_position(GTK_PANED(browser.ai_pane), std::max(240, width - sidebar_width));
+        gtk_paned_set_position(GTK_PANED(browser().ai_pane), std::max(240, width - sidebar_width));
     }
     return G_SOURCE_REMOVE;
 }
 
 bool ai_sidebar_active() {
-    return browser.ai_sidebar && gtk_widget_get_visible(browser.ai_sidebar);
+    return browser().ai_sidebar && gtk_widget_get_visible(browser().ai_sidebar);
 }
 
 static void ai_sidebar_sync_button() {
-    if (!browser.btn_ai)
+    if (!browser().btn_ai)
         return;
     bool active = ai_sidebar_active();
-    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser.btn_ai)) != active) {
-        g_signal_handlers_block_by_func(browser.btn_ai, (gpointer)on_ai_toggled, nullptr);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_ai), active);
-        g_signal_handlers_unblock_by_func(browser.btn_ai, (gpointer)on_ai_toggled, nullptr);
+    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser().btn_ai)) != active) {
+        g_signal_handlers_block_by_func(browser().btn_ai, (gpointer)on_ai_toggled, nullptr);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_ai), active);
+        g_signal_handlers_unblock_by_func(browser().btn_ai, (gpointer)on_ai_toggled, nullptr);
     }
-    gtk_widget_set_tooltip_text(browser.btn_ai,
+    gtk_widget_set_tooltip_text(browser().btn_ai,
                                 active ? "Hide AI sidebar (Ctrl+Shift+L)" : "Open AI sidebar (Ctrl+Shift+L)");
 }
 
 void show_ai_sidebar() {
-    if (!browser.ai_sidebar || !browser.ai_webview)
+    if (!browser().ai_sidebar || !browser().ai_webview)
         return;
-    const gchar *uri = webkit_web_view_get_uri(browser.ai_webview);
+    const gchar *uri = webkit_web_view_get_uri(browser().ai_webview);
     if (!uri || !*uri)
-        webkit_web_view_load_uri(browser.ai_webview, KITE_AI_URL "?sidebar=1");
+        webkit_web_view_load_uri(browser().ai_webview, KITE_AI_URL "?sidebar=1");
     bool was_visible = ai_sidebar_active();
-    gtk_widget_show(browser.ai_sidebar);
-    gtk_widget_show(GTK_WIDGET(browser.ai_webview));
+    gtk_widget_show(browser().ai_sidebar);
+    gtk_widget_show(GTK_WIDGET(browser().ai_webview));
     ai_sidebar_sync_button();
     if (!was_visible)
-        g_idle_add(position_ai_sidebar, nullptr);
+        g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, position_ai_sidebar, g_object_ref(browser().main_window), g_object_unref);
 }
 
 void toggle_ai_sidebar() {
-    if (!browser.ai_sidebar)
+    if (!browser().ai_sidebar)
         return;
     if (ai_sidebar_active()) {
-        gtk_widget_hide(browser.ai_sidebar);
+        gtk_widget_hide(browser().ai_sidebar);
         ai_sidebar_sync_button();
     } else {
         show_ai_sidebar();
@@ -443,7 +482,7 @@ static void on_reader_clicked(GtkButton *button, gpointer user_data) {
     toggle_reader_mode();
 }
 
-void apply_appearance_settings() {
+static void apply_window_appearance() {
     GdkScreen *screen = gdk_screen_get_default();
     if (screen) {
         if (!theme_css_provider) {
@@ -455,10 +494,10 @@ void apply_appearance_settings() {
         gtk_css_provider_load_from_data(theme_css_provider, css.c_str(), -1, nullptr);
     }
 
-    if (browser.notebook) {
+    if (browser().notebook) {
         bool vertical = settings_vertical_tabs();
-        gtk_notebook_set_tab_pos(GTK_NOTEBOOK(browser.notebook), vertical ? GTK_POS_LEFT : GTK_POS_TOP);
-        GtkStyleContext *nb_ctx = gtk_widget_get_style_context(browser.notebook);
+        gtk_notebook_set_tab_pos(GTK_NOTEBOOK(browser().notebook), vertical ? GTK_POS_LEFT : GTK_POS_TOP);
+        GtkStyleContext *nb_ctx = gtk_widget_get_style_context(browser().notebook);
         if (vertical)
             gtk_style_context_add_class(nb_ctx, "vertical-tabs");
         else
@@ -469,13 +508,13 @@ void apply_appearance_settings() {
         if (w)
             gtk_widget_set_visible(w, settings_toolbar_button_visible(name));
     };
-    sync_vis(browser.btn_ai, "ai");
-    sync_vis(browser.btn_split, "split");
-    sync_vis(browser.btn_extensions, "extensions");
-    sync_vis(browser.btn_downloads, "downloads");
-    sync_vis(browser.btn_tools, "tools");
-    sync_vis(browser.btn_dark, "dark");
-    sync_vis(browser.btn_reader, "reader");
+    sync_vis(browser().btn_ai, "ai");
+    sync_vis(browser().btn_split, "split");
+    sync_vis(browser().btn_extensions, "extensions");
+    sync_vis(browser().btn_downloads, "downloads");
+    sync_vis(browser().btn_tools, "tools");
+    sync_vis(browser().btn_dark, "dark");
+    sync_vis(browser().btn_reader, "reader");
 
     // Push live accent color update to kite://ai views without wiping chat state.
     ThemeAccentPreset preset = theme_accent_preset(settings_accent_color());
@@ -485,11 +524,11 @@ void apply_appearance_settings() {
         "\",lightSoft:\"" + preset.light_soft + "\",lightGlow:\"" + preset.light_glow +
         "\",dark:\"" + preset.dark_accent + "\",darkStrong:\"" + preset.dark_strong +
         "\",darkSoft:\"" + preset.dark_soft + "\",darkGlow:\"" + preset.dark_glow + "\"});";
-    if (browser.ai_webview) {
-        webkit_web_view_evaluate_javascript(browser.ai_webview, accent_js.c_str(), -1, nullptr, nullptr, nullptr,
+    if (browser().ai_webview) {
+        webkit_web_view_evaluate_javascript(browser().ai_webview, accent_js.c_str(), -1, nullptr, nullptr, nullptr,
                                             nullptr, nullptr);
     }
-    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
         if (!nb)
             continue;
         gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
@@ -509,6 +548,13 @@ void apply_appearance_settings() {
     }
 }
 
+void apply_appearance_settings() {
+    for (auto *window : windows) {
+        WindowScope scope(window->main_window);
+        apply_window_appearance();
+    }
+}
+
 void toggle_vertical_tabs() {
     settings_set_vertical_tabs(!settings_vertical_tabs());
     save_settings();
@@ -523,6 +569,7 @@ static void move_notebook_page(GtkNotebook *from, GtkNotebook *to, WebKitWebView
                                bool select) {
     if (!from || !to || !web_view)
         return;
+    expand_group(web_view);
     GtkWidget *child = GTK_WIDGET(web_view);
     gint page = gtk_notebook_page_num(from, child);
     if (page < 0)
@@ -536,7 +583,7 @@ static void move_notebook_page(GtkNotebook *from, GtkNotebook *to, WebKitWebView
     gtk_notebook_remove_page(from, page);
     gint index = position < 0 ? gtk_notebook_append_page(to, child, tab_label)
                               : gtk_notebook_insert_page(to, child, tab_label, position);
-    gtk_notebook_set_tab_reorderable(to, child, to == GTK_NOTEBOOK(browser.notebook));
+    gtk_notebook_set_tab_reorderable(to, child, to == GTK_NOTEBOOK(browser().notebook) && !tab_is_pinned(web_view));
     if (select)
         gtk_notebook_set_current_page(to, index);
 
@@ -546,18 +593,18 @@ static void move_notebook_page(GtkNotebook *from, GtkNotebook *to, WebKitWebView
 }
 
 static void deactivate_split_view() {
-    if (!browser.split_notebook)
+    if (!browser().split_notebook)
         return;
-    gtk_widget_hide(browser.split_notebook);
-    browser.split_focus_secondary = false;
+    gtk_widget_hide(browser().split_notebook);
+    browser().split_focus_secondary = false;
     split_view_sync_button();
 }
 
 static void move_all_split_pages_to_main(gint insert_at) {
-    if (!browser.notebook || !browser.split_notebook)
+    if (!browser().notebook || !browser().split_notebook)
         return;
-    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser.notebook);
-    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser.split_notebook);
+    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser().notebook);
+    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser().split_notebook);
     if (insert_at < 0)
         insert_at = gtk_notebook_get_n_pages(main_notebook);
 
@@ -572,11 +619,11 @@ static void move_all_split_pages_to_main(gint insert_at) {
 }
 
 void toggle_split_view() {
-    if (!browser.notebook || !browser.split_notebook)
+    if (!browser().notebook || !browser().split_notebook)
         return;
 
     if (split_view_active()) {
-        GtkNotebook *main_notebook = GTK_NOTEBOOK(browser.notebook);
+        GtkNotebook *main_notebook = GTK_NOTEBOOK(browser().notebook);
         gint insert_at = gtk_notebook_get_current_page(main_notebook) + 1;
 
         // Hide first so the toolbar button and get_active_webview() already see
@@ -589,7 +636,7 @@ void toggle_split_view() {
         return;
     }
 
-    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser.notebook);
+    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser().notebook);
     if (gtk_notebook_get_n_pages(main_notebook) == 0)
         create_new_tab(KITE_NEWTAB_URL);
 
@@ -610,33 +657,33 @@ void toggle_split_view() {
         return;
     }
 
-    move_notebook_page(main_notebook, GTK_NOTEBOOK(browser.split_notebook), secondary, -1, true);
+    move_notebook_page(main_notebook, GTK_NOTEBOOK(browser().split_notebook), secondary, -1, true);
     tab_wake_if_suspended(secondary);
-    gtk_widget_show(browser.split_notebook);
-    gtk_widget_show(browser.split_pane);
-    g_idle_add(center_split_pane, nullptr);
+    gtk_widget_show(browser().split_notebook);
+    gtk_widget_show(browser().split_pane);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, center_split_pane, g_object_ref(browser().main_window), g_object_unref);
 
     // The tab the user came from keeps focus and the address bar.
-    browser.split_focus_secondary = false;
+    browser().split_focus_secondary = false;
     split_view_sync_button();
     update_active_view_ui(get_active_webview());
     save_browser_session();
 }
 
 void move_tab_to_split(WebKitWebView *web_view) {
-    if (!web_view || !browser.notebook || !browser.split_notebook)
+    if (!web_view || !browser().notebook || !browser().split_notebook)
         return;
     GtkNotebook *notebook = notebook_for_webview(web_view);
     if (!notebook)
         return;
 
-    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser.notebook);
-    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser.split_notebook);
+    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser().notebook);
+    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser().split_notebook);
 
     if (notebook == split_notebook) {
         gint insert_at = gtk_notebook_get_current_page(main_notebook) + 1;
         move_notebook_page(split_notebook, main_notebook, web_view, insert_at, true);
-        browser.split_focus_secondary = false;
+        browser().split_focus_secondary = false;
         if (gtk_notebook_get_n_pages(split_notebook) == 0)
             deactivate_split_view();
         activate_webview(web_view);
@@ -649,13 +696,13 @@ void move_tab_to_split(WebKitWebView *web_view) {
     if (gtk_notebook_get_n_pages(main_notebook) < 2)
         create_new_tab(KITE_NEWTAB_URL);
 
-    gtk_widget_show(browser.split_notebook);
-    gtk_widget_show(browser.split_pane);
+    gtk_widget_show(browser().split_notebook);
+    gtk_widget_show(browser().split_pane);
     move_notebook_page(main_notebook, split_notebook, web_view, -1, true);
-    if (!browser.restoring_session)
+    if (!browser().restoring_session)
         tab_wake_if_suspended(web_view);
-    g_idle_add(center_split_pane, nullptr);
-    browser.split_focus_secondary = true;
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, center_split_pane, g_object_ref(browser().main_window), g_object_unref);
+    browser().split_focus_secondary = true;
     split_view_sync_button();
     update_active_view_ui(web_view);
     save_browser_session();
@@ -670,6 +717,8 @@ static void on_split_toggled(GtkToggleButton *button, gpointer user_data) {
 }
 
 bool activate_webview(WebKitWebView *web_view) {
+    if (web_view && !gtk_widget_get_visible(GTK_WIDGET(web_view)))
+        expand_group(web_view);
     GtkNotebook *notebook = notebook_for_webview(web_view);
     if (!notebook)
         return false;
@@ -679,9 +728,9 @@ bool activate_webview(WebKitWebView *web_view) {
         return false;
 
     gtk_notebook_set_current_page(notebook, page);
-    browser.split_focus_secondary =
-        split_view_active() && notebook == GTK_NOTEBOOK(browser.split_notebook);
-    if (!browser.restoring_session)
+    browser().split_focus_secondary =
+        split_view_active() && notebook == GTK_NOTEBOOK(browser().split_notebook);
+    if (!browser().restoring_session)
         tab_wake_if_suspended(web_view);
     update_active_view_ui(web_view);
     gtk_widget_grab_focus(GTK_WIDGET(web_view));
@@ -694,16 +743,16 @@ void split_view_note_focus(WebKitWebView *web_view) {
     GtkNotebook *notebook = notebook_for_webview(web_view);
     if (!notebook)
         return;
-    browser.split_focus_secondary = notebook == GTK_NOTEBOOK(browser.split_notebook);
+    browser().split_focus_secondary = notebook == GTK_NOTEBOOK(browser().split_notebook);
     update_active_view_ui(web_view);
 }
 
 void split_view_after_tab_removed(GtkNotebook *notebook) {
-    if (!browser.notebook || !browser.split_notebook)
+    if (!browser().notebook || !browser().split_notebook)
         return;
 
-    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser.notebook);
-    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser.split_notebook);
+    GtkNotebook *main_notebook = GTK_NOTEBOOK(browser().notebook);
+    GtkNotebook *split_notebook = GTK_NOTEBOOK(browser().split_notebook);
 
     if (notebook == split_notebook) {
         if (gtk_notebook_get_n_pages(split_notebook) == 0) {
@@ -734,9 +783,9 @@ static void cycle_active_tab(bool backward) {
                 views.push_back(WEBKIT_WEB_VIEW(child));
         }
     };
-    collect(browser.notebook);
+    collect(browser().notebook);
     if (split_view_active())
-        collect(browser.split_notebook);
+        collect(browser().split_notebook);
     if (views.empty())
         return;
 
@@ -766,21 +815,21 @@ static const char *suggestion_icon(OmniboxKind kind) {
 }
 
 static void on_url_entry_changed(GtkEditable *editable, gpointer user_data) {
-    if (browser.updating_url_entry)
+    if (browser().updating_url_entry)
         return;
 
-    browser.url_entry_user_edited = true;
+    browser().url_entry_user_edited = true;
     auto *entry = GTK_ENTRY(editable);
     bool has_text = gtk_entry_get_text_length(entry) > 0;
     gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_SECONDARY,
                                       has_text ? "go-next-symbolic" : nullptr);
     if (has_text)
         gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, "Go (Enter)");
-    if (!completion_store)
+    if (!browser().completion_store)
         return;
 
-    const gchar *text = gtk_entry_get_text(GTK_ENTRY(browser.url_entry));
-    gtk_list_store_clear(completion_store);
+    const gchar *text = gtk_entry_get_text(GTK_ENTRY(browser().url_entry));
+    gtk_list_store_clear(browser().completion_store);
     if (!text || !*text)
         return;
 
@@ -795,7 +844,7 @@ static void on_url_entry_changed(GtkEditable *editable, gpointer user_data) {
 
         // Keep the destination separate from the compact suggestion label.
         GtkTreeIter iter;
-        gtk_list_store_insert_with_values(completion_store, &iter, -1, 0, display.c_str(),
+        gtk_list_store_insert_with_values(browser().completion_store, &iter, -1, 0, display.c_str(),
                                           1, match.url.c_str(), 2, suggestion_icon(match.kind), -1);
     }
 }
@@ -836,9 +885,9 @@ static gboolean completion_match_always(GtkEntryCompletion *completion, const gc
 }
 
 static void setup_omnibox_completion() {
-    completion_store = gtk_list_store_new(3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+    browser().completion_store = gtk_list_store_new(3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
     GtkEntryCompletion *completion = gtk_entry_completion_new();
-    gtk_entry_completion_set_model(completion, GTK_TREE_MODEL(completion_store));
+    gtk_entry_completion_set_model(completion, GTK_TREE_MODEL(browser().completion_store));
     gtk_entry_completion_set_text_column(completion, 0);
     GtkCellLayout *layout = GTK_CELL_LAYOUT(completion);
     gtk_cell_layout_clear(layout);
@@ -858,23 +907,25 @@ static void setup_omnibox_completion() {
     gtk_entry_completion_set_minimum_key_length(completion, 1);
     gtk_entry_completion_set_match_func(completion, completion_match_always, nullptr, nullptr);
     g_signal_connect(completion, "match-selected", G_CALLBACK(on_completion_match), nullptr);
-    gtk_entry_set_completion(GTK_ENTRY(browser.url_entry), completion);
+    gtk_entry_set_completion(GTK_ENTRY(browser().url_entry), completion);
+    g_object_unref(completion);
+    g_object_unref(browser().completion_store);
 }
 
 void update_reload_button(WebKitWebView *web_view) {
-    if (!browser.btn_reload || !web_view)
+    if (!browser().btn_reload || !web_view)
         return;
-    gtk_widget_set_sensitive(browser.btn_back, webkit_web_view_can_go_back(web_view));
-    gtk_widget_set_sensitive(browser.btn_forward, webkit_web_view_can_go_forward(web_view));
+    gtk_widget_set_sensitive(browser().btn_back, webkit_web_view_can_go_back(web_view));
+    gtk_widget_set_sensitive(browser().btn_forward, webkit_web_view_can_go_forward(web_view));
     gboolean loading = webkit_web_view_is_loading(web_view);
     GtkWidget *image = gtk_image_new_from_icon_name(loading ? "process-stop-symbolic" : "view-refresh-symbolic",
                                                    GTK_ICON_SIZE_BUTTON);
-    gtk_button_set_image(GTK_BUTTON(browser.btn_reload), image);
-    gtk_widget_set_tooltip_text(browser.btn_reload, loading ? "Stop loading" : "Reload");
+    gtk_button_set_image(GTK_BUTTON(browser().btn_reload), image);
+    gtk_widget_set_tooltip_text(browser().btn_reload, loading ? "Stop loading" : "Reload");
 }
 
 void update_window_title(WebKitWebView *web_view) {
-    if (!browser.main_window)
+    if (!browser().main_window)
         return;
 
     auto title_for = [](WebKitWebView *view) -> std::string {
@@ -888,8 +939,8 @@ void update_window_title(WebKitWebView *web_view) {
 
     std::string title;
     if (split_view_active()) {
-        std::string left = title_for(notebook_current_view(browser.notebook));
-        std::string right = title_for(notebook_current_view(browser.split_notebook));
+        std::string left = title_for(notebook_current_view(browser().notebook));
+        std::string right = title_for(notebook_current_view(browser().split_notebook));
         if (!left.empty() && !right.empty())
             title = left + "  |  " + right;
         else
@@ -898,34 +949,35 @@ void update_window_title(WebKitWebView *web_view) {
         title = title_for(web_view ? web_view : get_active_webview());
     }
 
-    gtk_window_set_title(GTK_WINDOW(browser.main_window), title.empty() ? "Kite Browser" : title.c_str());
+    gtk_window_set_title(GTK_WINDOW(browser().main_window), title.empty() ? "Kite Browser" : title.c_str());
 }
 
 void update_progress(WebKitWebView *web_view) {
-    if (!browser.progress_bar || !web_view)
+    if (!browser().progress_bar || !web_view)
         return;
 
     gboolean loading = webkit_web_view_is_loading(web_view);
-    gtk_widget_set_visible(browser.progress_bar, loading);
+    gtk_widget_set_visible(browser().progress_bar, loading);
     if (loading)
-        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(browser.progress_bar),
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(browser().progress_bar),
                                       webkit_web_view_get_estimated_load_progress(web_view));
 }
 
 void on_progress_changed(GObject *object, GParamSpec *pspec, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(object));
     WebKitWebView *web_view = WEBKIT_WEB_VIEW(object);
     if (web_view != get_active_webview())
         return;
-    if (browser.progress_bar && webkit_web_view_is_loading(web_view))
-        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(browser.progress_bar),
+    if (browser().progress_bar && webkit_web_view_is_loading(web_view))
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(browser().progress_bar),
                                       webkit_web_view_get_estimated_load_progress(web_view));
 }
 
 void focus_url_bar() {
-    if (!browser.url_entry)
+    if (!browser().url_entry)
         return;
-    gtk_widget_grab_focus(browser.url_entry);
-    gtk_editable_select_region(GTK_EDITABLE(browser.url_entry), 0, -1);
+    gtk_widget_grab_focus(browser().url_entry);
+    gtk_editable_select_region(GTK_EDITABLE(browser().url_entry), 0, -1);
 }
 
 void close_current_tab() {
@@ -984,7 +1036,7 @@ static void on_profile_clicked(GtkButton *btn, gpointer user_data) {
 }
 
 static void on_bookmark_toggled(GtkToggleButton *button, gpointer user_data) {
-    if (browser.updating_bookmark_button)
+    if (browser().updating_bookmark_button)
         return;
 
     WebKitWebView *web_view = get_active_webview();
@@ -999,6 +1051,7 @@ static void on_bookmark_toggled(GtkToggleButton *button, gpointer user_data) {
         bookmark_add(uri, title ? title : "");
     else
         bookmark_remove(uri);
+    refresh_bookmark_bars();
     update_bookmark_button(web_view);
 }
 
@@ -1210,36 +1263,74 @@ static void on_accel_screenshot_full(GtkAccelGroup *group, GObject *object, guin
 }
 
 static gboolean on_window_delete(GtkWidget *widget, GdkEvent *event, gpointer user_data) {
-    save_browser_session();
+    if (windows.size() == 1)
+        save_browser_session();
     return FALSE;
+}
+
+static void on_window_destroy(GtkWidget *widget, gpointer) {
+    auto *state = owner_of(widget);
+    if (!state)
+        return;
+    windows.erase(std::find(windows.begin(), windows.end(), state));
+    release_incognito_context_if_unused();
+    if (active_window == state)
+        active_window = windows.empty() ? nullptr : windows.back();
+    if (callback_window == state)
+        callback_window = nullptr;
+    if (windows.empty()) {
+        if (gtk_main_level())
+            gtk_main_quit();
+    } else {
+        save_browser_session();
+    }
 }
 
 static void on_page_reordered(GtkNotebook *notebook, GtkWidget *child, guint new_page_num, gpointer user_data) {
     (void)child;
     (void)new_page_num;
     (void)user_data;
+    WindowScope scope(GTK_WIDGET(notebook));
     tabs_enforce_pinned_order(notebook);
     save_browser_session();
 }
 
 static void on_tab_switched(GtkNotebook *nb, GtkWidget *page, guint page_num, gpointer user_data) {
-    (void)nb;
+    WindowScope scope(GTK_WIDGET(nb));
     (void)page_num;
     if (!page || !WEBKIT_IS_WEB_VIEW(page))
         return;
     WebKitWebView *web_view = WEBKIT_WEB_VIEW(page);
 
     bool secondary = GPOINTER_TO_INT(user_data) == 1;
-    browser.split_focus_secondary = split_view_active() && secondary;
-    if (!browser.restoring_session)
+    browser().split_focus_secondary = split_view_active() && secondary;
+    if (!browser().restoring_session)
         tab_wake_if_suspended(web_view);
-    if (browser.search_notice)
-        gtk_widget_hide(browser.search_notice);
+    if (browser().search_notice)
+        gtk_widget_hide(browser().search_notice);
     update_active_view_ui(web_view);
     save_browser_session();
 }
 
 static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
+    active_window = owner_of(widget);
+    if ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_MOD1_MASK) && event->keyval == GDK_KEY_r) {
+        edit_reading_item();
+        return TRUE;
+    }
+    if ((event->state & GDK_CONTROL_MASK) && event->keyval == GDK_KEY_q) {
+        save_browser_session();
+        gtk_main_quit();
+        return TRUE;
+    }
+    if ((event->state & GDK_CONTROL_MASK) && event->keyval == GDK_KEY_n) {
+        create_browser_window();
+        return TRUE;
+    }
+    if ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_MOD1_MASK) && event->keyval == GDK_KEY_b) {
+        toggle_bookmark_bar();
+        return TRUE;
+    }
     // F12 sau Ctrl+Shift+I pentru Web Inspector
     if (event->keyval == GDK_KEY_F12 ||
         ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_SHIFT_MASK) &&
@@ -1251,7 +1342,7 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer use
     }
 
     // Escape pentru ascunderea barei de Ctrl+F
-    if (event->keyval == GDK_KEY_Escape && browser.find_box && gtk_widget_get_visible(browser.find_box)) {
+    if (event->keyval == GDK_KEY_Escape && browser().find_box && gtk_widget_get_visible(browser().find_box)) {
         close_find_bar();
         return TRUE;
     }
@@ -1352,11 +1443,11 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer use
             case GDK_KEY_f:
             case GDK_KEY_F:
                 sync_find_bar(get_active_webview());
-                gtk_widget_show(browser.find_box);
-                gtk_widget_grab_focus(browser.find_entry);
-                gtk_editable_select_region(GTK_EDITABLE(browser.find_entry), 0, -1);
-                if (*gtk_entry_get_text(GTK_ENTRY(browser.find_entry)) && get_active_webview())
-                    run_find(get_active_webview(), gtk_entry_get_text(GTK_ENTRY(browser.find_entry)));
+                gtk_widget_show(browser().find_box);
+                gtk_widget_grab_focus(browser().find_entry);
+                gtk_editable_select_region(GTK_EDITABLE(browser().find_entry), 0, -1);
+                if (*gtk_entry_get_text(GTK_ENTRY(browser().find_entry)) && get_active_webview())
+                    run_find(get_active_webview(), gtk_entry_get_text(GTK_ENTRY(browser().find_entry)));
                 return TRUE;
             case GDK_KEY_t:
                 create_new_tab(KITE_NEWTAB_URL);
@@ -1369,8 +1460,8 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer use
                 return TRUE;
             case GDK_KEY_d:
             case GDK_KEY_D:
-                if (browser.btn_bookmark && gtk_widget_get_sensitive(browser.btn_bookmark))
-                    gtk_button_clicked(GTK_BUTTON(browser.btn_bookmark));
+                if (browser().btn_bookmark && gtk_widget_get_sensitive(browser().btn_bookmark))
+                    gtk_button_clicked(GTK_BUTTON(browser().btn_bookmark));
                 return TRUE;
             case GDK_KEY_w:
                 close_current_tab();
@@ -1406,18 +1497,31 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer use
     return FALSE;
 }
 
-void create_browser_window(const gchar *startup_url) {
-    browser.main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+static void build_window(const gchar *startup_url, const SavedTabGroup *restore, WebKitWebView *moving) {
+    if (moving)
+        expand_group(moving);
+    auto *source = moving ? notebook_for_webview(moving) : nullptr;
+    auto *state = new BrowserState;
+    state->main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    windows.push_back(state);
+    active_window = state;
+    WindowScope scope(state->main_window);
+    g_object_set_data_full(G_OBJECT(state->main_window), "kite-window-state", state,
+                           [](gpointer data) { delete static_cast<BrowserState *>(data); });
+    g_signal_connect(state->main_window, "focus-in-event", G_CALLBACK(+[](GtkWidget *widget, GdkEvent *, gpointer) {
+        active_window = owner_of(widget);
+        return FALSE;
+    }), nullptr);
     // Keep the WM_CLASS in sync with StartupWMClass in kite.desktop.
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    gtk_window_set_wmclass(GTK_WINDOW(browser.main_window), "kite", "Kite");
+    gtk_window_set_wmclass(GTK_WINDOW(browser().main_window), "kite", "Kite");
     G_GNUC_END_IGNORE_DEPRECATIONS
-    setup_kite_window_icon(GTK_WINDOW(browser.main_window));
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.main_window), "kite-window");
+    setup_kite_window_icon(GTK_WINDOW(browser().main_window));
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().main_window), "kite-window");
     if (settings_dark_mode())
-        gtk_style_context_add_class(gtk_widget_get_style_context(browser.main_window), "kite-dark");
-    g_signal_connect(browser.main_window, "key-press-event", G_CALLBACK(on_key_press), NULL);
-    g_signal_connect(browser.main_window, "delete-event", G_CALLBACK(on_window_delete), NULL);
+        gtk_style_context_add_class(gtk_widget_get_style_context(browser().main_window), "kite-dark");
+    g_signal_connect(browser().main_window, "key-press-event", G_CALLBACK(on_key_press), NULL);
+    g_signal_connect(browser().main_window, "delete-event", G_CALLBACK(on_window_delete), NULL);
 
     GtkAccelGroup *accels = gtk_accel_group_new();
     gtk_accel_group_connect(accels, GDK_KEY_k, GDK_CONTROL_MASK, (GtkAccelFlags)0,
@@ -1433,32 +1537,32 @@ void create_browser_window(const gchar *startup_url) {
     gtk_accel_group_connect(accels, GDK_KEY_E, (GdkModifierType)(GDK_CONTROL_MASK | GDK_SHIFT_MASK),
                             (GtkAccelFlags)0,
                             g_cclosure_new(G_CALLBACK(on_accel_screenshot_full), nullptr, nullptr));
-    gtk_window_add_accel_group(GTK_WINDOW(browser.main_window), accels);
-    gtk_window_set_default_size(GTK_WINDOW(browser.main_window), 1200, 800);
-    gtk_window_set_title(GTK_WINDOW(browser.main_window), "Kite Browser");
-    g_signal_connect(browser.main_window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    gtk_window_add_accel_group(GTK_WINDOW(browser().main_window), accels);
+    gtk_window_set_default_size(GTK_WINDOW(browser().main_window), 1200, 800);
+    gtk_window_set_title(GTK_WINDOW(browser().main_window), "Kite Browser");
+    g_signal_connect(browser().main_window, "destroy", G_CALLBACK(on_window_destroy), NULL);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_container_add(GTK_CONTAINER(browser.main_window), vbox);
+    gtk_container_add(GTK_CONTAINER(browser().main_window), vbox);
 
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "kite-toolbar");
     gtk_box_pack_start(GTK_BOX(vbox), toolbar, FALSE, FALSE, 0);
 
-    browser.btn_back = gtk_button_new_from_icon_name("go-previous-symbolic", GTK_ICON_SIZE_BUTTON);
-    browser.btn_forward = gtk_button_new_from_icon_name("go-next-symbolic", GTK_ICON_SIZE_BUTTON);
-    browser.btn_reload = gtk_button_new_from_icon_name("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
-    gtk_button_set_always_show_image(GTK_BUTTON(browser.btn_reload), TRUE);
+    browser().btn_back = gtk_button_new_from_icon_name("go-previous-symbolic", GTK_ICON_SIZE_BUTTON);
+    browser().btn_forward = gtk_button_new_from_icon_name("go-next-symbolic", GTK_ICON_SIZE_BUTTON);
+    browser().btn_reload = gtk_button_new_from_icon_name("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
+    gtk_button_set_always_show_image(GTK_BUTTON(browser().btn_reload), TRUE);
     GtkWidget *btn_home = gtk_button_new_from_icon_name("go-home-symbolic", GTK_ICON_SIZE_BUTTON);
     GtkWidget *btn_new_tab = gtk_button_new_from_icon_name("list-add-symbolic", GTK_ICON_SIZE_BUTTON);
-    browser.btn_split = gtk_toggle_button_new();
-    gtk_button_set_image(GTK_BUTTON(browser.btn_split),
+    browser().btn_split = gtk_toggle_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().btn_split),
                          gtk_image_new_from_icon_name("view-dual-symbolic", GTK_ICON_SIZE_BUTTON));
-    browser.btn_ai = gtk_toggle_button_new();
-    gtk_button_set_image(GTK_BUTTON(browser.btn_ai),
+    browser().btn_ai = gtk_toggle_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().btn_ai),
                          gtk_image_new_from_icon_name("chat-message-new-symbolic", GTK_ICON_SIZE_BUTTON));
-    browser.btn_reader = gtk_button_new_from_icon_name("format-text-rich-symbolic", GTK_ICON_SIZE_BUTTON);
-    browser.btn_extensions =
+    browser().btn_reader = gtk_button_new_from_icon_name("format-text-rich-symbolic", GTK_ICON_SIZE_BUTTON);
+    browser().btn_extensions =
         gtk_button_new_from_icon_name("applications-other-symbolic", GTK_ICON_SIZE_BUTTON);
     GtkWidget *btn_palette = gtk_button_new_from_icon_name("system-search-symbolic", GTK_ICON_SIZE_BUTTON);
 
@@ -1469,9 +1573,9 @@ void create_browser_window(const gchar *startup_url) {
                                 avatar_color_class(profile_current_id()).c_str());
     gtk_container_add(GTK_CONTAINER(btn_profile), profile_avatar);
 
-    browser.btn_tools = gtk_menu_button_new();
-    gtk_button_set_image(GTK_BUTTON(browser.btn_tools),
-                         gtk_image_new_from_icon_name("camera-photo-symbolic", GTK_ICON_SIZE_BUTTON));
+    browser().btn_tools = gtk_menu_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().btn_tools),
+                         gtk_image_new_from_icon_name("open-menu-symbolic", GTK_ICON_SIZE_BUTTON));
     GtkWidget *tools_menu = gtk_menu_new();
     GtkWidget *shot_visible = gtk_menu_item_new_with_label("Screenshot visible area");
     GtkWidget *shot_full = gtk_menu_item_new_with_label("Screenshot full page");
@@ -1483,214 +1587,247 @@ void create_browser_window(const gchar *startup_url) {
     gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), shot_full);
     gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), gtk_separator_menu_item_new());
     gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), print_item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), gtk_separator_menu_item_new());
+    auto add_tool = [&](const char *label, void (*action)()) {
+        auto *item = gtk_menu_item_new_with_label(label);
+        g_signal_connect_swapped(item, "activate", G_CALLBACK(action), nullptr);
+        gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), item);
+    };
+    add_tool("New window", [] { create_browser_window(); });
+    add_tool("Toggle bookmark bar", toggle_bookmark_bar);
+    add_tool("Save to reading list…", edit_reading_item);
+    add_tool("Reading list", [] {
+        if (webview_is_incognito(get_active_webview()))
+            create_incognito_tab(KITE_READING_URL);
+        else
+            create_new_tab(KITE_READING_URL);
+    });
+    add_tool("Manage passwords…", manage_password);
     gtk_widget_show_all(tools_menu);
-    gtk_menu_button_set_popup(GTK_MENU_BUTTON(browser.btn_tools), tools_menu);
+    gtk_menu_button_set_popup(GTK_MENU_BUTTON(browser().btn_tools), tools_menu);
 
-    browser.btn_bookmark = gtk_toggle_button_new();
-    gtk_button_set_image(GTK_BUTTON(browser.btn_bookmark),
+    browser().btn_bookmark = gtk_toggle_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().btn_bookmark),
                          gtk_image_new_from_icon_name("non-starred-symbolic", GTK_ICON_SIZE_BUTTON));
-    browser.btn_dark = gtk_toggle_button_new();
-    gtk_button_set_image(GTK_BUTTON(browser.btn_dark),
+    browser().btn_dark = gtk_toggle_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().btn_dark),
                          gtk_image_new_from_icon_name("weather-clear-night-symbolic", GTK_ICON_SIZE_BUTTON));
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_dark), settings_dark_mode());
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_dark), settings_dark_mode());
 
-    gtk_widget_set_tooltip_text(browser.btn_back, "Back");
-    gtk_widget_set_tooltip_text(browser.btn_forward, "Forward");
-    gtk_widget_set_tooltip_text(browser.btn_reload, "Reload");
+    gtk_widget_set_tooltip_text(browser().btn_back, "Back");
+    gtk_widget_set_tooltip_text(browser().btn_forward, "Forward");
+    gtk_widget_set_tooltip_text(browser().btn_reload, "Reload");
     gtk_widget_set_tooltip_text(btn_home, "Home");
     gtk_widget_set_tooltip_text(btn_new_tab, "New tab (Ctrl+T)");
-    gtk_widget_set_tooltip_text(browser.btn_split, "Split view (Ctrl+\\)");
-    gtk_widget_set_tooltip_text(browser.btn_ai, "Open AI sidebar (Ctrl+Shift+L)");
-    gtk_widget_set_tooltip_text(browser.btn_reader, "Toggle Reader Mode (F8)");
-    gtk_widget_set_tooltip_text(browser.btn_extensions, "Extensions");
+    gtk_widget_set_tooltip_text(browser().btn_split, "Split view (Ctrl+\\)");
+    gtk_widget_set_tooltip_text(browser().btn_ai, "Open AI sidebar (Ctrl+Shift+L)");
+    gtk_widget_set_tooltip_text(browser().btn_reader, "Toggle Reader Mode (F8)");
+    gtk_widget_set_tooltip_text(browser().btn_extensions, "Extensions");
     gtk_widget_set_tooltip_text(btn_palette, "Search tabs and commands (Ctrl+K)");
     gtk_widget_set_tooltip_text(btn_profile, (std::string("Profiles — ") + profile_current_name()).c_str());
-    gtk_widget_set_tooltip_text(browser.btn_tools, "Screenshot and print");
-    gtk_widget_set_tooltip_text(browser.btn_bookmark, "Bookmark this page (Ctrl+D)");
-    gtk_widget_set_tooltip_text(browser.btn_dark, "Toggle Dark Mode (F9 / Ctrl+Shift+D)");
+    gtk_widget_set_tooltip_text(browser().btn_tools, "Browser tools");
+    gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmark this page (Ctrl+D)");
+    gtk_widget_set_tooltip_text(browser().btn_dark, "Toggle Dark Mode (F9 / Ctrl+Shift+D)");
 
-    g_signal_connect(browser.btn_back, "clicked", G_CALLBACK(on_back_clicked), NULL);
-    g_signal_connect(browser.btn_forward, "clicked", G_CALLBACK(on_forward_clicked), NULL);
-    g_signal_connect(browser.btn_reload, "clicked", G_CALLBACK(on_reload_clicked), NULL);
+    g_signal_connect(browser().btn_back, "clicked", G_CALLBACK(on_back_clicked), NULL);
+    g_signal_connect(browser().btn_forward, "clicked", G_CALLBACK(on_forward_clicked), NULL);
+    g_signal_connect(browser().btn_reload, "clicked", G_CALLBACK(on_reload_clicked), NULL);
     g_signal_connect(btn_home, "clicked", G_CALLBACK(on_home_clicked), NULL);
     g_signal_connect(btn_new_tab, "clicked", G_CALLBACK(on_new_tab_clicked), NULL);
-    g_signal_connect(browser.btn_split, "toggled", G_CALLBACK(on_split_toggled), NULL);
-    g_signal_connect(browser.btn_ai, "toggled", G_CALLBACK(on_ai_toggled), NULL);
-    g_signal_connect(browser.btn_reader, "clicked", G_CALLBACK(on_reader_clicked), NULL);
-    g_signal_connect(browser.btn_extensions, "clicked", G_CALLBACK(on_extensions_clicked), NULL);
+    g_signal_connect(browser().btn_split, "toggled", G_CALLBACK(on_split_toggled), NULL);
+    g_signal_connect(browser().btn_ai, "toggled", G_CALLBACK(on_ai_toggled), NULL);
+    g_signal_connect(browser().btn_reader, "clicked", G_CALLBACK(on_reader_clicked), NULL);
+    g_signal_connect(browser().btn_extensions, "clicked", G_CALLBACK(on_extensions_clicked), NULL);
     g_signal_connect(btn_palette, "clicked", G_CALLBACK(on_palette_clicked), NULL);
     g_signal_connect(btn_profile, "clicked", G_CALLBACK(on_profile_clicked), NULL);
-    g_signal_connect(browser.btn_bookmark, "toggled", G_CALLBACK(on_bookmark_toggled), NULL);
-    g_signal_connect(browser.btn_dark, "toggled", G_CALLBACK(on_dark_mode_toggled), NULL);
+    g_signal_connect(browser().btn_bookmark, "toggled", G_CALLBACK(on_bookmark_toggled), NULL);
+    g_signal_connect(browser().btn_dark, "toggled", G_CALLBACK(on_dark_mode_toggled), NULL);
 
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_back, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_forward, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_reload, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_back, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_forward, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_reload, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), btn_home, FALSE, FALSE, 0);
-    browser.url_entry = gtk_entry_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.url_entry), "kite-omnibox");
+    browser().url_entry = gtk_entry_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().url_entry), "kite-omnibox");
     refresh_search_placeholder();
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.url_entry, TRUE, TRUE, 2);
-    g_signal_connect(browser.url_entry, "activate", G_CALLBACK(on_url_activate), NULL);
-    g_signal_connect(browser.url_entry, "changed", G_CALLBACK(on_url_entry_changed), NULL);
-    g_signal_connect(browser.url_entry, "icon-release",
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().url_entry, TRUE, TRUE, 2);
+    g_signal_connect(browser().url_entry, "activate", G_CALLBACK(on_url_activate), NULL);
+    g_signal_connect(browser().url_entry, "changed", G_CALLBACK(on_url_entry_changed), NULL);
+    g_signal_connect(browser().url_entry, "icon-release",
                      G_CALLBACK(+[](GtkEntry *entry, GtkEntryIconPosition position, GdkEvent *, gpointer) {
                          if (position == GTK_ENTRY_ICON_SECONDARY)
                              gtk_widget_activate(GTK_WIDGET(entry));
                      }), nullptr);
     setup_omnibox_completion();
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_reader, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_bookmark, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_reader, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_bookmark, FALSE, FALSE, 0);
 
     GtkWidget *btn_privacy = create_privacy_button();
     if (btn_privacy)
         gtk_box_pack_start(GTK_BOX(toolbar), btn_privacy, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(toolbar), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE, 4);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_ai, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_split, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_extensions, FALSE, FALSE, 0);
-    browser.btn_downloads = create_downloads_button();
-    if (browser.btn_downloads)
-        gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_downloads, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_tools, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(toolbar), browser.btn_dark, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_ai, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_split, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_extensions, FALSE, FALSE, 0);
+    browser().btn_downloads = create_downloads_button();
+    if (browser().btn_downloads)
+        gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_downloads, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_tools, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_dark, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(toolbar), btn_profile, FALSE, FALSE, 0);
 
-    browser.search_notice = gtk_info_bar_new();
-    gtk_info_bar_set_message_type(GTK_INFO_BAR(browser.search_notice), GTK_MESSAGE_WARNING);
-    GtkWidget *notice_content = gtk_info_bar_get_content_area(GTK_INFO_BAR(browser.search_notice));
+    browser().bookmark_scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(browser().bookmark_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    browser().bookmark_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().bookmark_bar), "kite-toolbar");
+    gtk_container_add(GTK_CONTAINER(browser().bookmark_scroll), browser().bookmark_bar);
+    gtk_box_pack_start(GTK_BOX(vbox), browser().bookmark_scroll, FALSE, FALSE, 0);
+    browser().search_notice = gtk_info_bar_new();
+    gtk_info_bar_set_message_type(GTK_INFO_BAR(browser().search_notice), GTK_MESSAGE_WARNING);
+    GtkWidget *notice_content = gtk_info_bar_get_content_area(GTK_INFO_BAR(browser().search_notice));
     GtkWidget *notice_label = gtk_label_new("");
     gtk_label_set_line_wrap(GTK_LABEL(notice_label), TRUE);
     gtk_label_set_xalign(GTK_LABEL(notice_label), 0.0);
     gtk_container_add(GTK_CONTAINER(notice_content), notice_label);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser.search_notice), "Retry Google", GTK_RESPONSE_APPLY);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser.search_notice), "Always use DuckDuckGo", GTK_RESPONSE_YES);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser.search_notice), "Dismiss", GTK_RESPONSE_CLOSE);
-    g_signal_connect(browser.search_notice, "response", G_CALLBACK(on_search_notice_response), NULL);
-    gtk_box_pack_start(GTK_BOX(vbox), browser.search_notice, FALSE, FALSE, 0);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Retry Google", GTK_RESPONSE_APPLY);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Always use DuckDuckGo", GTK_RESPONSE_YES);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Dismiss", GTK_RESPONSE_CLOSE);
+    g_signal_connect(browser().search_notice, "response", G_CALLBACK(on_search_notice_response), NULL);
+    gtk_box_pack_start(GTK_BOX(vbox), browser().search_notice, FALSE, FALSE, 0);
 
-    browser.progress_bar = gtk_progress_bar_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.progress_bar), "kite-progress");
-    gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(browser.progress_bar), FALSE);
-    gtk_widget_set_size_request(browser.progress_bar, -1, 3);
-    gtk_box_pack_start(GTK_BOX(vbox), browser.progress_bar, FALSE, FALSE, 0);
+    browser().progress_bar = gtk_progress_bar_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().progress_bar), "kite-progress");
+    gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(browser().progress_bar), FALSE);
+    gtk_widget_set_size_request(browser().progress_bar, -1, 3);
+    gtk_box_pack_start(GTK_BOX(vbox), browser().progress_bar, FALSE, FALSE, 0);
 
     ai_chat_init();
 
-    browser.ai_pane = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.ai_pane), "kite-split-pane");
-    gtk_paned_set_wide_handle(GTK_PANED(browser.ai_pane), FALSE);
-    gtk_box_pack_start(GTK_BOX(vbox), browser.ai_pane, TRUE, TRUE, 0);
+    browser().ai_pane = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().ai_pane), "kite-split-pane");
+    gtk_paned_set_wide_handle(GTK_PANED(browser().ai_pane), FALSE);
+    gtk_box_pack_start(GTK_BOX(vbox), browser().ai_pane, TRUE, TRUE, 0);
 
-    browser.split_pane = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.split_pane), "kite-split-pane");
-    gtk_paned_set_wide_handle(GTK_PANED(browser.split_pane), FALSE);
-    gtk_paned_pack1(GTK_PANED(browser.ai_pane), browser.split_pane, TRUE, FALSE);
+    browser().split_pane = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().split_pane), "kite-split-pane");
+    gtk_paned_set_wide_handle(GTK_PANED(browser().split_pane), FALSE);
+    gtk_paned_pack1(GTK_PANED(browser().ai_pane), browser().split_pane, TRUE, FALSE);
 
-    browser.ai_webview = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", app_webkit_context(),
+    browser().ai_webview = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", app_webkit_context(),
                                                       "user-content-manager", adblock_content_manager(), NULL));
-    g_object_set_data(G_OBJECT(browser.ai_webview), "is_incognito", GINT_TO_POINTER(0));
-    g_object_set_data_full(G_OBJECT(browser.ai_webview), "kite_requested_url", g_strdup(KITE_AI_URL "?sidebar=1"),
+    g_object_set_data(G_OBJECT(browser().ai_webview), "is_incognito", GINT_TO_POINTER(0));
+    g_object_set_data_full(G_OBJECT(browser().ai_webview), "kite_requested_url", g_strdup(KITE_AI_URL "?sidebar=1"),
                            g_free);
-    WebKitSettings *ai_settings = webkit_web_view_get_settings(browser.ai_webview);
+    WebKitSettings *ai_settings = webkit_web_view_get_settings(browser().ai_webview);
     webkit_settings_set_enable_smooth_scrolling(ai_settings, TRUE);
-    webkit_web_view_set_settings(browser.ai_webview, ai_settings);
-    browser.ai_sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_size_request(browser.ai_sidebar, 300, -1);
-    gtk_widget_set_no_show_all(browser.ai_sidebar, TRUE);
-    gtk_box_pack_start(GTK_BOX(browser.ai_sidebar), GTK_WIDGET(browser.ai_webview), TRUE, TRUE, 0);
-    gtk_paned_pack2(GTK_PANED(browser.ai_pane), browser.ai_sidebar, FALSE, FALSE);
+    webkit_web_view_set_settings(browser().ai_webview, ai_settings);
+    browser().ai_sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(browser().ai_sidebar, 300, -1);
+    gtk_widget_set_no_show_all(browser().ai_sidebar, TRUE);
+    gtk_box_pack_start(GTK_BOX(browser().ai_sidebar), GTK_WIDGET(browser().ai_webview), TRUE, TRUE, 0);
+    gtk_paned_pack2(GTK_PANED(browser().ai_pane), browser().ai_sidebar, FALSE, FALSE);
 
-    browser.notebook = gtk_notebook_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.notebook), "kite-notebook");
-    gtk_notebook_set_scrollable(GTK_NOTEBOOK(browser.notebook), TRUE);
+    browser().notebook = gtk_notebook_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().notebook), "kite-notebook");
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(browser().notebook), TRUE);
     GtkWidget *tab_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_style_context_add_class(gtk_widget_get_style_context(tab_actions), "tab-actions");
     gtk_button_set_label(GTK_BUTTON(btn_palette), "Ctrl+K");
     gtk_button_set_always_show_image(GTK_BUTTON(btn_palette), TRUE);
     gtk_box_pack_start(GTK_BOX(tab_actions), btn_new_tab, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tab_actions), btn_palette, FALSE, FALSE, 0);
-    gtk_notebook_set_action_widget(GTK_NOTEBOOK(browser.notebook), tab_actions, GTK_PACK_END);
+    gtk_notebook_set_action_widget(GTK_NOTEBOOK(browser().notebook), tab_actions, GTK_PACK_END);
     gtk_widget_show_all(tab_actions);
-    gtk_paned_pack1(GTK_PANED(browser.split_pane), browser.notebook, TRUE, FALSE);
-    g_signal_connect(browser.notebook, "switch-page", G_CALLBACK(on_tab_switched), GINT_TO_POINTER(0));
-    g_signal_connect(browser.notebook, "page-reordered", G_CALLBACK(on_page_reordered), NULL);
-    tabs_install_notebook_context_menu(GTK_NOTEBOOK(browser.notebook));
+    gtk_paned_pack1(GTK_PANED(browser().split_pane), browser().notebook, TRUE, FALSE);
+    g_signal_connect(browser().notebook, "switch-page", G_CALLBACK(on_tab_switched), GINT_TO_POINTER(0));
+    g_signal_connect(browser().notebook, "page-reordered", G_CALLBACK(on_page_reordered), NULL);
+    tabs_install_notebook_context_menu(GTK_NOTEBOOK(browser().notebook));
 
-    browser.split_notebook = gtk_notebook_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.split_notebook), "kite-notebook");
-    gtk_style_context_add_class(gtk_widget_get_style_context(browser.split_notebook), "kite-split-notebook");
-    gtk_notebook_set_scrollable(GTK_NOTEBOOK(browser.split_notebook), TRUE);
-    gtk_widget_set_no_show_all(browser.split_notebook, TRUE);
-    gtk_paned_pack2(GTK_PANED(browser.split_pane), browser.split_notebook, TRUE, FALSE);
-    g_signal_connect(browser.split_notebook, "switch-page", G_CALLBACK(on_tab_switched),
+    browser().split_notebook = gtk_notebook_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().split_notebook), "kite-notebook");
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().split_notebook), "kite-split-notebook");
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(browser().split_notebook), TRUE);
+    gtk_widget_set_no_show_all(browser().split_notebook, TRUE);
+    gtk_paned_pack2(GTK_PANED(browser().split_pane), browser().split_notebook, TRUE, FALSE);
+    g_signal_connect(browser().split_notebook, "switch-page", G_CALLBACK(on_tab_switched),
                      GINT_TO_POINTER(1));
-    g_signal_connect(browser.split_notebook, "page-reordered", G_CALLBACK(on_page_reordered), NULL);
-    tabs_install_notebook_context_menu(GTK_NOTEBOOK(browser.split_notebook));
+    g_signal_connect(browser().split_notebook, "page-reordered", G_CALLBACK(on_page_reordered), NULL);
+    tabs_install_notebook_context_menu(GTK_NOTEBOOK(browser().split_notebook));
 
     GtkWidget *find_box = create_find_bar();
     gtk_box_pack_start(GTK_BOX(vbox), find_box, FALSE, FALSE, 2);
 
-    browser.restoring_session = true;
-    SessionState saved;
-    bool interrupted = !profile_is_guest() && session_begin();
-    bool restored = !profile_is_guest() && (interrupted || settings_restore_session()) && session_load(&saved);
-    if (restored && interrupted) {
-        GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser.main_window),
-            (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION,
-            GTK_BUTTONS_YES_NO, "Kite didn't close cleanly. Restore previous session?");
-        gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_YES);
-        restored = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_YES;
-        gtk_widget_destroy(dialog);
-        if (!restored)
-            session_clear();
-    }
-    if (restored) {
-        bool use_lazy = settings_lazy_restore();
-        for (size_t i = 0; i < saved.urls.size(); i++) {
-            WebKitWebView *restored_view = use_lazy ? create_lazy_tab(saved.urls[i].c_str())
-                                                    : create_new_tab(saved.urls[i].c_str());
-            if (restored_view && i < saved.pinned.size() && saved.pinned[i])
-                tab_set_pinned(restored_view, true);
+    browser().restoring_session = true;
+    if (moving) {
+        auto *old_window = gtk_widget_get_toplevel(GTK_WIDGET(source));
+        move_notebook_page(source, GTK_NOTEBOOK(browser().notebook), moving, -1, true);
+        {
+            WindowScope old_scope(old_window);
+            split_view_after_tab_removed(source);
+            if (!get_active_webview())
+                gtk_widget_destroy(old_window);
         }
+        activate_webview(moving);
+    } else if (restore) {
+        open_tab_group(*restore);
     }
-
-    // Always open the Kite start page. When a session was restored it becomes
-    // the first, active tab, so the browser opens with a proper start page
-    // instead of dropping straight into the last visited site.
-    std::string initial_url = startup_url && *startup_url ? resolve_url_input(startup_url) : KITE_NEWTAB_URL;
-    create_new_tab(initial_url.c_str());
-    WebKitWebView *start_view = get_active_webview();
-    if (start_view) {
-        g_object_set_data(G_OBJECT(start_view), "kite_startup_tab", GINT_TO_POINTER(1));
-        if (restored) {
-            // Keep pinned restored tabs at the far left. The start page becomes
-            // the first normal tab and stays active.
-            gint pinned_count = 0;
-            gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser.notebook));
-            for (gint i = 0; i < pages; i++) {
-                GtkWidget *child = gtk_notebook_get_nth_page(GTK_NOTEBOOK(browser.notebook), i);
-                if (child && WEBKIT_IS_WEB_VIEW(child) && tab_is_pinned(WEBKIT_WEB_VIEW(child)))
-                    pinned_count++;
-            }
-            gint start_page = gtk_notebook_page_num(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(start_view));
-            if (start_page != pinned_count)
-                gtk_notebook_reorder_child(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(start_view), pinned_count);
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(browser.notebook), pinned_count);
-        }
+    if ((!moving && !restore) || startup_url) {
+        std::string url = startup_url && *startup_url ? resolve_url_input(startup_url) : KITE_NEWTAB_URL;
+        create_new_tab(url.c_str());
     }
-    browser.restoring_session = false;
-    save_browser_session();
+    browser().restoring_session = false;
     tabs_start_sleep_timer();
 
-    gtk_widget_show_all(browser.main_window);
-    apply_appearance_settings();
-    gtk_widget_hide(browser.ai_sidebar);
-    gtk_widget_hide(browser.split_notebook);
-    gtk_widget_hide(browser.find_box);
-    gtk_widget_hide(browser.progress_bar);
-    gtk_widget_hide(browser.search_notice);
-    focus_url_bar();
+    gtk_widget_show_all(browser().main_window);
+    refresh_bookmark_bars();
+    apply_window_appearance();
+    gtk_widget_hide(browser().ai_sidebar);
+    if (!split_view_active())
+        gtk_widget_hide(browser().split_notebook);
+    gtk_widget_hide(browser().find_box);
+    gtk_widget_hide(browser().progress_bar);
+    gtk_widget_hide(browser().search_notice);
+    if (moving || (restore && !startup_url)) {
+        if (auto *view = get_active_webview()) {
+            tab_wake_if_suspended(view);
+            gtk_widget_grab_focus(GTK_WIDGET(view));
+        }
+    } else {
+        focus_url_bar();
+    }
+}
+
+void create_browser_window(const gchar *startup_url) {
+    bool first = windows.empty();
+    restoring_windows = true;
+    std::vector<SavedTabGroup> saved;
+    bool interrupted = first && !profile_is_guest() && session_begin();
+    if (first && !profile_is_guest() && (interrupted || settings_restore_session()))
+        saved = session_load_windows();
+    if (interrupted && !saved.empty()) {
+        GtkWidget *dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+            GTK_BUTTONS_YES_NO, "Kite didn't close cleanly. Restore previous session?");
+        if (gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_YES)
+            saved.clear();
+        gtk_widget_destroy(dialog);
+    }
+    if (saved.empty())
+        build_window(startup_url, nullptr, nullptr);
+    else
+        for (auto &snapshot : saved)
+            build_window(&snapshot == &saved.front() ? startup_url : nullptr, &snapshot, nullptr);
+    restoring_windows = false;
+    save_browser_session();
+}
+
+void move_tab_to_new_window(WebKitWebView *view) {
+    WindowScope scope(GTK_WIDGET(view));
+    if (!notebook_for_webview(view))
+        return;
+    restoring_windows = true;
+    build_window(nullptr, nullptr, view);
+    restoring_windows = false;
+    save_browser_session();
 }

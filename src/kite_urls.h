@@ -9,3 +9,4 @@
 #define KITE_SETTINGS_URL "kite://settings"
 #define KITE_AI_URL "kite://ai"
 #define KITE_FLASH_URL "kite://flash"
+#define KITE_READING_URL "kite://reading"

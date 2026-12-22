@@ -323,6 +323,12 @@ int main(int argc, char *argv[]) {
             color: #eadbff;
             border-color: #ab80de;
         }
+        notebook.kite-notebook > header > tabs > tab button.group-blue { background: #2856b8; padding: 2px 6px; }
+        notebook.kite-notebook > header > tabs > tab button.group-green { background: #087353; padding: 2px 6px; }
+        notebook.kite-notebook > header > tabs > tab button.group-orange { background: #a04a09; padding: 2px 6px; }
+        notebook.kite-notebook > header > tabs > tab button.group-purple { background: #7940ac; padding: 2px 6px; }
+        notebook.kite-notebook > header > tabs > tab button.group-red { background: #b43158; padding: 2px 6px; }
+        notebook.kite-notebook > header > tabs > tab button.group-chip label { color: white; }
     )CSS") + kAvatarCss;
 
     GtkCssProvider *css_provider = gtk_css_provider_new();

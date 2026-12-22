@@ -6,6 +6,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(PkgConfig REQUIRED)
+find_path(SECRET_INCLUDE_DIR libsecret/secret.h PATH_SUFFIXES libsecret-1 REQUIRED)
+find_library(SECRET_LIBRARY NAMES secret-1 libsecret-1.so.0 REQUIRED)
+add_library(kite_secret INTERFACE)
+target_include_directories(kite_secret INTERFACE "${SECRET_INCLUDE_DIR}")
+target_link_libraries(kite_secret INTERFACE "${SECRET_LIBRARY}")
+
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
 pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
@@ -62,6 +68,7 @@ set(KITE_UI_SOURCES
     src/ai_chat.cpp
     src/app_context.cpp
     src/browser_window.cpp
+    src/collections.cpp
     src/command_palette.cpp
     src/dark_mode.cpp
     src/downloads.cpp
@@ -70,6 +77,7 @@ set(KITE_UI_SOURCES
     src/find_bar.cpp
     src/kite_pages.cpp
     src/page_tools.cpp
+    src/passwords.cpp
     src/permissions.cpp
     src/privacy.cpp
     src/tabs.cpp
@@ -79,7 +87,7 @@ set(KITE_UI_SOURCES
 
 function(kite_add_browser target)
     add_executable(${target} src/main.cpp ${KITE_UI_SOURCES})
-    target_link_libraries(${target} PRIVATE kite_core PkgConfig::GTK3 PkgConfig::WEBKIT2 PkgConfig::JSC)
+    target_link_libraries(${target} PRIVATE kite_core kite_secret PkgConfig::GTK3 PkgConfig::WEBKIT2 PkgConfig::JSC)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -96,7 +104,7 @@ target_compile_options(mybrowser-debug PRIVATE -g -O0 -UNDEBUG)
 include(CTest)
 if(BUILD_TESTING)
     add_executable(test_extensions tests/test_extensions.cpp ${KITE_UI_SOURCES})
-    target_link_libraries(test_extensions PRIVATE kite_core PkgConfig::GTK3 PkgConfig::WEBKIT2)
+    target_link_libraries(test_extensions PRIVATE kite_core kite_secret PkgConfig::GTK3 PkgConfig::WEBKIT2)
     target_compile_options(test_extensions PRIVATE -Wall -Wextra -Wno-unused-parameter)
     add_test(NAME extensions COMMAND test_extensions)
     set_tests_properties(extensions PROPERTIES SKIP_RETURN_CODE 77)

@@ -139,6 +139,9 @@ bool history_init(const gchar *database_path) {
                   ") WITHOUT ROWID;") ||
         !exec_sql("CREATE INDEX IF NOT EXISTS history_last_visit ON history(last_visit DESC);") ||
         !exec_sql("CREATE INDEX IF NOT EXISTS history_host_visit ON history(host,last_visit DESC);") ||
+        !exec_sql("CREATE TABLE IF NOT EXISTS reading_list("
+                  "url TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL,"
+                  "highlights TEXT NOT NULL, updated INTEGER NOT NULL);") ||
         !exec_sql("CREATE TABLE IF NOT EXISTS bookmarks("
                   "url TEXT PRIMARY KEY,"
                   "title TEXT NOT NULL DEFAULT '',"
@@ -878,4 +881,61 @@ void sync_apply_deletion(const gchar *kind, const gchar *url, gint64 deleted_at)
             return;
         delete_matching("DELETE FROM history WHERE url=?1", url);
     }
+}
+
+bool reading_save(const ReadingItem &item) {
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = "INSERT OR REPLACE INTO reading_list(url,title,note,highlights,updated) VALUES(?,?,?,?,?)";
+    if (!db || item.url.empty() || sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    GVariantBuilder quotes;
+    g_variant_builder_init(&quotes, G_VARIANT_TYPE_STRING_ARRAY);
+    for (const auto &quote : item.highlights)
+        g_variant_builder_add(&quotes, "s", quote.c_str());
+    g_autoptr(GVariant) list = g_variant_ref_sink(g_variant_builder_end(&quotes));
+    g_autofree char *serialized = g_variant_print(list, FALSE);
+    sqlite3_bind_text(stmt, 1, item.url.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, item.title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, item.note.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, serialized, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, g_get_real_time());
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+std::vector<ReadingItem> reading_list(const char *url) {
+    std::vector<ReadingItem> result;
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = url ? "SELECT url,title,note,highlights FROM reading_list WHERE url=?"
+                          : "SELECT url,title,note,highlights FROM reading_list ORDER BY updated DESC";
+    if (!db || sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return result;
+    if (url)
+        sqlite3_bind_text(stmt, 1, url, -1, SQLITE_TRANSIENT);
+    auto text = [&](int column) { return reinterpret_cast<const char *>(sqlite3_column_text(stmt, column)); };
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ReadingItem item{text(0), text(1), text(2), {}};
+        g_autoptr(GVariant) quotes = g_variant_parse(G_VARIANT_TYPE_STRING_ARRAY, text(3), nullptr, nullptr, nullptr);
+        if (quotes) {
+            GVariantIter iter;
+            g_variant_iter_init(&iter, quotes);
+            const char *value;
+            while (g_variant_iter_next(&iter, "&s", &value))
+                item.highlights.emplace_back(value);
+        }
+        result.push_back(std::move(item));
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
+bool reading_remove(const std::string &url) {
+    sqlite3_stmt *stmt = nullptr;
+    if (!db || sqlite3_prepare_v2(db, "DELETE FROM reading_list WHERE url=?", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, url.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
 }

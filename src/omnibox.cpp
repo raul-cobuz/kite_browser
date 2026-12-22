@@ -17,6 +17,7 @@ std::vector<OmniboxSuggestion> builtin_pages() {
         {OmniboxKind::Page, "Kite start page", KITE_NEWTAB_URL, "New tab"},
         {OmniboxKind::Page, "AI Chat", KITE_AI_URL, "Kite AI assistant"},
         {OmniboxKind::Page, "Flash games", KITE_FLASH_URL, "Ruffle SWF player"},
+        {OmniboxKind::Page, "Reading list", KITE_READING_URL, "Notes and highlights"},
         {OmniboxKind::Page, "History", KITE_HISTORY_URL, "Kite page"},
         {OmniboxKind::Page, "Bookmarks", KITE_BOOKMARKS_URL, "Kite page"},
         {OmniboxKind::Page, "Extensions", KITE_EXTENSIONS_URL, "Kite page"},

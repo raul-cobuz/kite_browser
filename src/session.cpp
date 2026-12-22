@@ -28,83 +28,87 @@ void session_end() {
         g_printerr("[Kite] Could not mark session closed: %s\n", g_strerror(errno));
 }
 
+std::vector<SavedTabGroup> session_load_windows() {
+    g_autofree gchar *path = session_path();
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    std::vector<SavedTabGroup> windows;
+    if (!g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, nullptr))
+        return windows;
+    g_auto(GStrv) sections = g_key_file_get_groups(file, nullptr);
+    for (auto section = sections; *section; ++section) {
+        if (!g_str_equal(*section, "session") && !g_str_has_prefix(*section, "window-"))
+            continue;
+        SavedTabGroup window;
+        auto &tabs = window.tabs;
+        int count = g_key_file_get_integer(file, *section, "count", nullptr);
+        gsize key_count = 0;
+        g_auto(GStrv) keys = g_key_file_get_keys(file, *section, &key_count, nullptr);
+        if (count < 1 || static_cast<gsize>(count) > key_count)
+            continue;
+        for (int i = 0; i < count; ++i) {
+            auto suffix = std::to_string(i);
+            g_autofree gchar *url = g_key_file_get_string(file, *section, ("url" + suffix).c_str(), nullptr);
+            if (!url || !*url)
+                continue;
+            tabs.urls.emplace_back(url);
+            tabs.pinned.push_back(g_key_file_get_boolean(file, *section, ("pinned" + suffix).c_str(), nullptr));
+            g_autofree gchar *group = g_key_file_get_string(file, *section, ("group" + suffix).c_str(), nullptr);
+            tabs.groups.emplace_back(group ? group : "");
+        }
+        if (tabs.urls.empty())
+            continue;
+        int active = g_key_file_get_integer(file, *section, "active", nullptr);
+        tabs.active_index = CLAMP(active, 0, static_cast<int>(tabs.urls.size()) - 1);
+        int left = g_key_file_get_integer(file, *section, "left", nullptr);
+        int right = g_key_file_get_integer(file, *section, "right", nullptr);
+        if (left != right && left >= 0 && right >= 0 && left < count && right < count &&
+            tabs.urls.size() == static_cast<size_t>(count)) {
+            window.left_index = left;
+            window.right_index = right;
+        }
+        windows.push_back(std::move(window));
+    }
+    return windows;
+}
+
 bool session_load(SessionState *state) {
     if (!state)
         return false;
-    state->urls.clear();
-    state->pinned.clear();
-    state->active_index = 0;
-
-    gchar *path = session_path();
-    GKeyFile *file = g_key_file_new();
-    GError *error = nullptr;
-    bool loaded = g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, &error);
-    if (!loaded) {
-        g_clear_error(&error);
-        g_key_file_free(file);
-        g_free(path);
-        return false;
-    }
-
-    gint count = g_key_file_get_integer(file, "session", "count", &error);
-    if (error || count <= 0) {
-        g_clear_error(&error);
-        g_key_file_free(file);
-        g_free(path);
-        return false;
-    }
-
-    for (gint i = 0; i < count; i++) {
-        gchar *key = g_strdup_printf("url%d", i);
-        gchar *url = g_key_file_get_string(file, "session", key, nullptr);
-        g_free(key);
-        if (url && *url)
-            state->urls.push_back(url);
-        g_free(url);
-
-        gchar *pinned_key = g_strdup_printf("pinned%d", i);
-        state->pinned.push_back(g_key_file_get_boolean(file, "session", pinned_key, nullptr) != FALSE);
-        g_free(pinned_key);
-    }
-    while (state->pinned.size() < state->urls.size())
-        state->pinned.push_back(false);
-
-    if (state->urls.empty()) {
-        g_key_file_free(file);
-        g_free(path);
-        return false;
-    }
-
-    gint active = g_key_file_get_integer(file, "session", "active", &error);
-    if (error) {
-        g_clear_error(&error);
-        active = 0;
-    }
-    state->active_index = CLAMP(active, 0, (gint)state->urls.size() - 1);
-
-    g_key_file_free(file);
-    g_free(path);
-    return true;
+    auto windows = session_load_windows();
+    *state = windows.empty() ? SessionState{} : std::move(windows.front().tabs);
+    return !state->urls.empty();
 }
 
 bool session_save(const SessionState &state) {
-    if (state.urls.empty())
-        return session_clear();
+    return session_save_windows({SavedTabGroup{"", state}});
+}
 
+bool session_save_windows(const std::vector<SavedTabGroup> &windows) {
     GKeyFile *file = g_key_file_new();
-    g_key_file_set_integer(file, "session", "count", (gint)state.urls.size());
-    g_key_file_set_integer(file, "session", "active",
-                           CLAMP(state.active_index, 0, (gint)state.urls.size() - 1));
-    for (size_t i = 0; i < state.urls.size(); i++) {
-        gchar *key = g_strdup_printf("url%zu", i);
-        g_key_file_set_string(file, "session", key, state.urls[i].c_str());
-        g_free(key);
-        gchar *pinned_key = g_strdup_printf("pinned%zu", i);
-        bool pinned = i < state.pinned.size() && state.pinned[i];
-        g_key_file_set_boolean(file, "session", pinned_key, pinned);
-        g_free(pinned_key);
+    int index = 0;
+    for (const auto &window : windows) {
+        const auto &state = window.tabs;
+        if (state.urls.empty())
+            continue;
+        std::string name = index == 0 ? "session" : "window-" + std::to_string(index);
+        ++index;
+        const char *section = name.c_str();
+        g_key_file_set_integer(file, section, "count", state.urls.size());
+        g_key_file_set_integer(file, section, "active", state.active_index);
+        g_key_file_set_integer(file, section, "left", window.left_index);
+        g_key_file_set_integer(file, section, "right", window.right_index);
+        for (size_t i = 0; i < state.urls.size(); ++i) {
+            auto suffix = std::to_string(i);
+            g_key_file_set_string(file, section, ("url" + suffix).c_str(), state.urls[i].c_str());
+            g_key_file_set_boolean(file, section, ("pinned" + suffix).c_str(), i < state.pinned.size() && state.pinned[i]);
+            if (i < state.groups.size() && !state.groups[i].empty())
+                g_key_file_set_string(file, section, ("group" + suffix).c_str(), state.groups[i].c_str());
+        }
     }
-
+    if (!index) {
+        g_key_file_free(file);
+        return session_clear();
+    }
     gchar *path = session_path();
     gchar *dir = g_path_get_dirname(path);
     g_mkdir_with_parents(dir, 0700);

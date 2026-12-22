@@ -5,7 +5,7 @@ A lightweight Linux browser built with GTK3 and WebKitGTK.
 ## Dependencies (Ubuntu / Debian)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
+sudo apt install build-essential cmake pkg-config libgtk-3-dev libsecret-1-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
 ```
 
 ## Build
@@ -145,19 +145,27 @@ link0_url=https://example.com/docs
 - `homepage` is used by the Home button (default `kite://newtab`).
 - `engine` is `google` (default), `duckduckgo`, `startpage`, or `brave`.
 - `google_fallback` rewrites Google `/sorry/` verification pages to DuckDuckGo results instead of showing the robot check.
-- `restore` restores the previous session on startup alongside a fresh start page, which opens after any pinned restored tabs and stays active.
+- `restore` reopens each saved window with its focused tab, pinned tabs, live group names and split view.
 - `directory` is the folder the save dialog starts in; every download shows a file chooser.
 - `[sync]` controls the shared folder, startup syncing, and whether settings are merged along with bookmarks, pins, and history.
 - `[zoom]` stores per-host zoom levels, written automatically by Ctrl++ / Ctrl+-.
 - `[newtab]` stores start-page customization: background image URL/path, clock and weather toggles, weather city/units, compact layout, and up to twelve custom quick links. These are separate from the pinned links on the start page.
 - `[permissions]` is written from the permission prompts; delete keys to ask again.
 
-History, bookmarks, and pinned start-page links live in
+History, bookmarks, reading notes, highlights, and pinned start-page links live in
 `~/.local/share/kite/kite.db` (SQLite). The current session is saved to
 `~/.config/kite/session.ini` (mode `0600`) and is only restored when session
 restore is enabled. Incognito tabs do not write history, bookmarks, pinned links,
 session state, permission decisions, or per-site zoom, and they do not see your
 regular history or bookmarks.
+
+## Windows and everyday tools
+
+- Press Ctrl+N for another window or right-click a tab and choose **Move tab to new window**. Ctrl+Q saves all open regular windows together. Closing one window removes it from the next session while others remain open.
+- Right-click a tab and use **Tab group** to create or join a group. Click its colored label to collapse or expand the group in that pane. Groups reopen expanded.
+- Ctrl+Alt+B toggles the bookmark bar. Folder menus preserve nested bookmarks.
+- Press Ctrl+Alt+R to save an article or edit its notes. Select text first to include a highlight. Kite searches for the quote when you revisit the same URL. Open `kite://reading` for saved links, notes and quotes.
+- On a regular HTTPS login page, press Ctrl+K and choose **Manage passwords**. Enter your credentials before choosing Save. On a later visit choose Fill, then submit the form yourself. Forget removes the login. Kite uses the desktop Secret Service keyring and keeps one login per profile and site origin. This requires an available keyring such as GNOME Keyring. Guest and incognito tabs, embedded forms and forms with multiple visible password fields are excluded.
 
 ## Flash games
 
@@ -269,6 +277,10 @@ such as `<all_urls>` expand to `http://` and `https://` only.
 
 | Shortcut | Action |
 |----------|--------|
+| Ctrl+N | New window |
+| Ctrl+Q | Quit all windows |
+| Ctrl+Alt+B | Toggle bookmark bar |
+| Ctrl+Alt+R | Save to reading list or edit notes |
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |

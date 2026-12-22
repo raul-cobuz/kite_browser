@@ -1,3 +1,5 @@
+#include "page_tools.h"
+#include "collections.h"
 #include "tabs.h"
 
 #include <string>
@@ -21,7 +23,6 @@
 #include "url_utils.h"
 
 static WebKitWebContext *incognito_context = nullptr;
-static std::vector<std::string> closed_tabs;
 static const size_t max_closed_tabs = 10;
 static int next_tab_id = 1;
 static gboolean session_dirty = FALSE;
@@ -64,7 +65,7 @@ static bool tab_is_visible_in_window(WebKitWebView *web_view) {
         return false;
     if (web_view == get_active_webview())
         return true;
-    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
         if (!nb || !gtk_widget_get_visible(nb))
             continue;
         gint current = gtk_notebook_get_current_page(GTK_NOTEBOOK(nb));
@@ -169,16 +170,15 @@ bool tab_wake_if_suspended(WebKitWebView *web_view) {
     return true;
 }
 
-static gboolean on_tab_sleep_timer(gpointer user_data) {
-    (void)user_data;
+static void sleep_window_tabs() {
     int minutes = settings_tab_sleep_minutes();
     if (minutes <= 0)
-        return G_SOURCE_CONTINUE;
+        return;
 
     const gint64 now_us = g_get_monotonic_time();
     const gint64 timeout_us = static_cast<gint64>(minutes) * 60LL * G_USEC_PER_SEC;
 
-    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
         if (!nb)
             continue;
         gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
@@ -203,12 +203,19 @@ static gboolean on_tab_sleep_timer(gpointer user_data) {
                 tab_suspend(view);
         }
     }
+}
+
+static gboolean on_tab_sleep_timer(gpointer) {
+    for (auto *window : browser_windows()) {
+        WindowScope scope(window->main_window);
+        sleep_window_tabs();
+    }
     return G_SOURCE_CONTINUE;
 }
 
 int tabs_sleep_inactive() {
     int count = 0;
-    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
         if (!nb)
             continue;
         gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
@@ -264,10 +271,13 @@ static bool incognito_view_open() {
         }
         return false;
     };
-    return notebook_has_incognito(browser.notebook) || notebook_has_incognito(browser.split_notebook);
+    for (auto *window : browser_windows())
+        if (notebook_has_incognito(window->notebook) || notebook_has_incognito(window->split_notebook))
+            return true;
+    return false;
 }
 
-static void release_incognito_context_if_unused() {
+void release_incognito_context_if_unused() {
     if (incognito_context && !incognito_view_open()) {
         g_object_unref(incognito_context);
         incognito_context = nullptr;
@@ -285,10 +295,16 @@ static void apply_webview_settings(WebKitWebView *web_view) {
         "Version/18.3 Safari/605.1.15";
     webkit_settings_set_user_agent(web_settings, KITE_USER_AGENT);
     webkit_settings_set_enable_developer_extras(web_settings, TRUE);
-    webkit_settings_set_hardware_acceleration_policy(web_settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND);
+    // Keep GPU compositing active across scroll/video transitions instead of
+    // toggling layers on demand, which causes frame glitches on heavy pages.
+    webkit_settings_set_hardware_acceleration_policy(web_settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS);
     webkit_settings_set_enable_webgl(web_settings, TRUE);
     webkit_settings_set_enable_fullscreen(web_settings, TRUE);
     webkit_settings_set_enable_smooth_scrolling(web_settings, TRUE);
+    webkit_settings_set_media_playback_requires_user_gesture(web_settings, FALSE);
+    webkit_settings_set_media_playback_allows_inline(web_settings, TRUE);
+    webkit_settings_set_enable_mediasource(web_settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(web_settings, TRUE);
     webkit_web_view_set_settings(web_view, web_settings);
 }
 
@@ -342,6 +358,10 @@ static void update_tab_visuals(WebKitWebView *web_view) {
         return true;
     };
 
+    if (label)
+        gtk_widget_set_no_show_all(label, pinned);
+    if (close_btn)
+        gtk_widget_set_no_show_all(close_btn, pinned);
     if (pinned) {
         if (label)
             gtk_widget_hide(label);
@@ -418,16 +438,16 @@ static void remember_closed_tab(WebKitWebView *web_view) {
     if (!uri || !*uri || g_str_has_prefix(uri, "kite://newtab") || g_str_has_prefix(uri, "about:"))
         return;
 
-    closed_tabs.push_back(uri);
-    if (closed_tabs.size() > max_closed_tabs)
-        closed_tabs.erase(closed_tabs.begin());
+    browser().closed_tabs.push_back(uri);
+    if (browser().closed_tabs.size() > max_closed_tabs)
+        browser().closed_tabs.erase(browser().closed_tabs.begin());
 }
 
 void reopen_last_closed_tab() {
-    if (closed_tabs.empty())
+    if (browser().closed_tabs.empty())
         return;
-    std::string url = closed_tabs.back();
-    closed_tabs.pop_back();
+    std::string url = browser().closed_tabs.back();
+    browser().closed_tabs.pop_back();
     create_new_tab(url.c_str());
 }
 
@@ -473,7 +493,7 @@ static gboolean offer_google_fallback(gpointer data) {
         retry_google_search(view, uri);
         return G_SOURCE_REMOVE;
     }
-    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser.main_window),
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window),
         (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION,
         GTK_BUTTONS_NONE, "Google blocked automated searches. Retry with DuckDuckGo?");
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "Search: %s",
@@ -490,6 +510,7 @@ static gboolean offer_google_fallback(gpointer data) {
 }
 
 static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     const gchar *uri = webkit_web_view_get_uri(web_view);
     // Observe top-level navigation, including server redirects. Leaving the
     // challenge navigation intact makes Stay on Google and dismissal identical.
@@ -523,6 +544,7 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
     }
 
     if (load_event == WEBKIT_LOAD_FINISHED) {
+        restore_highlights(web_view);
         const gchar *title = webkit_web_view_get_title(web_view);
         if (!title || !*title)
             title = webkit_web_view_get_uri(web_view);
@@ -549,13 +571,13 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
     if (web_view != get_active_webview())
         return;
 
-    if (load_event == WEBKIT_LOAD_COMMITTED && browser.url_entry) {
+    if (load_event == WEBKIT_LOAD_COMMITTED && browser().url_entry) {
         const gchar *uri = webkit_web_view_get_uri(web_view);
-        gboolean entry_focused = gtk_widget_has_focus(browser.url_entry);
-        if (!browser.url_entry_user_edited) {
+        gboolean entry_focused = gtk_widget_has_focus(browser().url_entry);
+        if (!browser().url_entry_user_edited) {
             set_url_entry_text(uri);
             if (entry_focused)
-                gtk_editable_select_region(GTK_EDITABLE(browser.url_entry), 0, -1);
+                gtk_editable_select_region(GTK_EDITABLE(browser().url_entry), 0, -1);
         } else if (!entry_focused) {
             // A user-typed navigation committed: from here on the URL bar
             // can follow redirects and subsequent loads again.
@@ -563,12 +585,12 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
         }
     }
 
-    if (load_event == WEBKIT_LOAD_FINISHED && browser.find_box && gtk_widget_get_visible(browser.find_box)) {
+    if (load_event == WEBKIT_LOAD_FINISHED && browser().find_box && gtk_widget_get_visible(browser().find_box)) {
         const gchar *query = (const gchar *)g_object_get_data(G_OBJECT(web_view), "find_query");
         if (query && *query) {
             run_find(web_view, query);
-        } else if (browser.find_status) {
-            gtk_label_set_text(GTK_LABEL(browser.find_status), "");
+        } else if (browser().find_status) {
+            gtk_label_set_text(GTK_LABEL(browser().find_status), "");
         }
     }
 
@@ -585,6 +607,7 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
 }
 
 static void on_title_changed(WebKitWebView *web_view, GParamSpec *pspec, GtkWidget *label) {
+    WindowScope scope(GTK_WIDGET(web_view));
     const gchar *title = webkit_web_view_get_title(web_view);
     if (!title)
         return;
@@ -609,6 +632,7 @@ static void on_title_changed(WebKitWebView *web_view, GParamSpec *pspec, GtkWidg
 }
 
 static gboolean on_webview_focus_in(GtkWidget *widget, GdkEventFocus *event, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(widget));
     (void)event;
     (void)user_data;
     split_view_note_focus(WEBKIT_WEB_VIEW(widget));
@@ -677,15 +701,19 @@ static GtkWidget *add_menu_item(GtkWidget *menu, const char *label, GCallback ca
 }
 
 static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event) {
+    WindowScope scope(GTK_WIDGET(web_view));
     if (!web_view)
         return;
 
     GtkWidget *menu = gtk_menu_new();
     bool pinned = tab_is_pinned(web_view);
     bool muted = webkit_web_view_get_is_muted(web_view) != FALSE;
-    bool in_split = browser.split_notebook &&
-                    gtk_notebook_page_num(GTK_NOTEBOOK(browser.split_notebook), GTK_WIDGET(web_view)) >= 0;
+    bool in_split = browser().split_notebook &&
+                    gtk_notebook_page_num(GTK_NOTEBOOK(browser().split_notebook), GTK_WIDGET(web_view)) >= 0;
 
+    append_group_menu(menu, web_view);
+    add_menu_item(menu, "Move tab to new window",
+                  G_CALLBACK(+[](GtkMenuItem *, WebKitWebView *view) { move_tab_to_new_window(view); }), web_view);
     add_menu_item(menu, "Duplicate", G_CALLBACK(on_menu_duplicate), web_view);
     add_menu_item(menu, "Copy URL", G_CALLBACK(on_menu_copy_url), web_view);
     add_menu_item(menu, muted ? "Unmute tab" : "Mute tab", G_CALLBACK(on_menu_mute), web_view);
@@ -796,6 +824,7 @@ static void on_tab_close_clicked(GtkButton *btn, GtkWidget *child_page) {
 }
 
 static GtkWidget *on_create_tab(WebKitWebView *web_view, WebKitNavigationAction *action, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     WebKitURIRequest *req = webkit_navigation_action_get_request(action);
     const gchar *uri = req ? webkit_uri_request_get_uri(req) : nullptr;
 
@@ -817,12 +846,19 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     WebKitWebView *web_view;
     if (related) {
         web_view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_related_view(related));
-    } else if (incognito) {
-        web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", get_incognito_context(),
-                                                "user-content-manager", adblock_private_content_manager(), NULL));
     } else {
-        web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", app_webkit_context(),
-                                                "user-content-manager", adblock_content_manager(), NULL));
+        WebKitWebsitePolicies *policies =
+            webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_ALLOW, nullptr);
+        if (incognito) {
+            web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", get_incognito_context(),
+                                                    "user-content-manager", adblock_private_content_manager(),
+                                                    "website-policies", policies, NULL));
+        } else {
+            web_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", app_webkit_context(),
+                                                    "user-content-manager", adblock_content_manager(),
+                                                    "website-policies", policies, NULL));
+        }
+        g_object_unref(policies);
     }
     g_object_set_data(G_OBJECT(web_view), "is_incognito", GINT_TO_POINTER(incognito ? 1 : 0));
     g_object_set_data(G_OBJECT(web_view), "kite_tab_id", GINT_TO_POINTER(next_tab_id++));
@@ -831,6 +867,7 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_signal_connect(web_view, "destroy", G_CALLBACK(on_tab_destroyed), nullptr);
 
     apply_webview_settings(web_view);
+    dark_mode_apply_webview_background(web_view);
 
     GtkWidget *tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget *tab_favicon = gtk_image_new_from_icon_name("web-browser-symbolic", GTK_ICON_SIZE_MENU);
@@ -889,10 +926,10 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     gtk_widget_show_all(tab_box);
     gtk_widget_show(GTK_WIDGET(web_view));
 
-    gint index = gtk_notebook_append_page(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(web_view), tab_box);
-    gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(web_view), TRUE);
+    gint index = gtk_notebook_append_page(GTK_NOTEBOOK(browser().notebook), GTK_WIDGET(web_view), tab_box);
+    gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(browser().notebook), GTK_WIDGET(web_view), TRUE);
     if (select_tab)
-        gtk_notebook_set_current_page(GTK_NOTEBOOK(browser.notebook), index);
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(browser().notebook), index);
     if (load_url)
         webkit_web_view_load_uri(web_view, url);
     return web_view;
@@ -956,7 +993,7 @@ void tab_set_pinned(WebKitWebView *web_view, bool pinned) {
     GtkNotebook *notebook = notebook_for_webview(web_view);
     if (notebook) {
         gtk_notebook_set_tab_reorderable(notebook, GTK_WIDGET(web_view),
-                                         !pinned && notebook == GTK_NOTEBOOK(browser.notebook));
+                                         !pinned && notebook == GTK_NOTEBOOK(browser().notebook));
         if (pinned) {
             gint target = 0;
             gint pages = gtk_notebook_get_n_pages(notebook);
@@ -1068,6 +1105,7 @@ void tab_close_to_right(WebKitWebView *web_view) {
 }
 
 void close_tab(WebKitWebView *web_view) {
+    WindowScope scope(GTK_WIDGET(web_view));
     if (!web_view)
         return;
 
@@ -1075,6 +1113,7 @@ void close_tab(WebKitWebView *web_view) {
     if (!notebook)
         return;
 
+    expand_group(web_view);
     remember_closed_tab(web_view);
 
     gint page_num = gtk_notebook_page_num(notebook, GTK_WIDGET(web_view));
@@ -1089,12 +1128,12 @@ void close_tab(WebKitWebView *web_view) {
     save_browser_session();
 
     gint remaining = 0;
-    if (browser.notebook)
-        remaining += gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser.notebook));
-    if (browser.split_notebook)
-        remaining += gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser.split_notebook));
-    if (removed && remaining == 0 && browser.main_window)
-        gtk_widget_destroy(browser.main_window);
+    if (browser().notebook)
+        remaining += gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser().notebook));
+    if (browser().split_notebook)
+        remaining += gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser().split_notebook));
+    if (removed && remaining == 0 && browser().main_window)
+        gtk_widget_destroy(browser().main_window);
 }
 
 int tab_id_for_webview(WebKitWebView *web_view) {
@@ -1104,7 +1143,7 @@ int tab_id_for_webview(WebKitWebView *web_view) {
 }
 
 WebKitWebView *tab_webview_for_id(int id) {
-    if (!browser.notebook || id <= 0)
+    if (!browser().notebook || id <= 0)
         return nullptr;
 
     auto find_in = [&](GtkWidget *notebook_widget) -> WebKitWebView * {
@@ -1119,14 +1158,14 @@ WebKitWebView *tab_webview_for_id(int id) {
         return nullptr;
     };
 
-    if (WebKitWebView *view = find_in(browser.notebook))
+    if (WebKitWebView *view = find_in(browser().notebook))
         return view;
-    return find_in(browser.split_notebook);
+    return find_in(browser().split_notebook);
 }
 
 std::vector<KiteTabInfo> tabs_list() {
     std::vector<KiteTabInfo> tabs;
-    if (!browser.notebook)
+    if (!browser().notebook)
         return tabs;
 
     WebKitWebView *active = get_active_webview();
@@ -1157,8 +1196,8 @@ std::vector<KiteTabInfo> tabs_list() {
         }
     };
 
-    append_notebook(browser.notebook);
-    append_notebook(browser.split_notebook);
+    append_notebook(browser().notebook);
+    append_notebook(browser().split_notebook);
     return tabs;
 }
 

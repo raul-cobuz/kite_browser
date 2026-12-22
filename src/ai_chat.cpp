@@ -58,7 +58,6 @@ std::unordered_set<WebKitUserContentManager *> registered_managers;
 std::unordered_map<std::string, RegisteredView *> views_by_token;
 std::unordered_map<WebKitWebView *, std::string> token_by_view;
 WebKitWebView *last_content_view = nullptr;
-std::string pending_sidebar_action;
 std::string last_warmup_key;
 gint64 last_warmup_time_us = 0;
 
@@ -282,7 +281,8 @@ void on_last_content_view_destroyed(gpointer data, GObject *where_the_object_was
 bool is_extractable_page_view(WebKitWebView *view, WebKitWebView *requester) {
     if (!view || view == requester || !WEBKIT_IS_WEB_VIEW(view))
         return false;
-    if (view == browser.ai_webview || tab_is_suspended(view))
+    if (gtk_widget_get_toplevel(GTK_WIDGET(view)) != browser().main_window ||
+        view == browser().ai_webview || tab_is_suspended(view))
         return false;
     const gchar *uri = webkit_web_view_get_uri(view);
     if (!uri || !*uri)
@@ -298,7 +298,7 @@ WebKitWebView *find_context_webview(WebKitWebView *requester) {
         return active;
 
     if (split_view_active()) {
-        for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+        for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
             if (!nb)
                 continue;
             gint page = gtk_notebook_get_current_page(GTK_NOTEBOOK(nb));
@@ -315,7 +315,7 @@ WebKitWebView *find_context_webview(WebKitWebView *requester) {
     if (is_extractable_page_view(last_content_view, requester))
         return last_content_view;
 
-    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+    for (GtkWidget *nb : {browser().notebook, browser().split_notebook}) {
         if (!nb)
             continue;
         gint count = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
@@ -871,11 +871,12 @@ void on_kite_ai_message(WebKitUserContentManager *, WebKitJavascriptResult *js_r
     if (!rec)
         return;
 
+    WindowScope scope(GTK_WIDGET(rec->view));
     if (action == "ready") {
         maybe_warmup_ollama();
-        if (rec->view == browser.ai_webview && !pending_sidebar_action.empty()) {
-            bool auto_summarize = pending_sidebar_action == "summarize";
-            pending_sidebar_action.clear();
+        if (rec->view == browser().ai_webview && !browser().pending_sidebar_action.empty()) {
+            bool auto_summarize = browser().pending_sidebar_action == "summarize";
+            browser().pending_sidebar_action.clear();
             start_page_context_extraction(token, auto_summarize);
         }
         return;
@@ -1010,15 +1011,15 @@ void attach_manager(WebKitUserContentManager *manager) {
 
 void trigger_sidebar_page_action(bool auto_summarize) {
     show_ai_sidebar();
-    if (!browser.ai_webview)
+    if (!browser().ai_webview)
         return;
 
-    auto it = token_by_view.find(browser.ai_webview);
-    if (it != token_by_view.end() && !webkit_web_view_is_loading(browser.ai_webview)) {
-        pending_sidebar_action.clear();
+    auto it = token_by_view.find(browser().ai_webview);
+    if (it != token_by_view.end() && !webkit_web_view_is_loading(browser().ai_webview)) {
+        browser().pending_sidebar_action.clear();
         start_page_context_extraction(it->second, auto_summarize);
     } else {
-        pending_sidebar_action = auto_summarize ? "summarize" : "ask";
+        browser().pending_sidebar_action = auto_summarize ? "summarize" : "ask";
     }
 }
 

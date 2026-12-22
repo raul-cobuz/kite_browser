@@ -95,3 +95,14 @@ void ai_chat_db_clear();
 bool pinned_link_add(const gchar *url, const gchar *title, gint64 added_at = 0);
 bool pinned_link_remove(const gchar *url);
 bool pinned_link_exists(const gchar *url);
+
+struct ReadingItem {
+    std::string url;
+    std::string title;
+    std::string note;
+    std::vector<std::string> highlights;
+};
+
+bool reading_save(const ReadingItem &item);
+bool reading_remove(const std::string &url);
+std::vector<ReadingItem> reading_list(const char *url = nullptr);

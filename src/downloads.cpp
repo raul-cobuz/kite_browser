@@ -25,10 +25,6 @@ typedef struct {
     gboolean succeeded;
 } DownloadItem;
 
-static GtkWidget *downloads_button = nullptr;
-static GtkWidget *downloads_box = nullptr;
-static GtkWidget *downloads_empty = nullptr;
-static GtkWidget *downloads_scroller = nullptr;
 
 static void download_item_free(gpointer data) {
     DownloadItem *item = (DownloadItem *)data;
@@ -51,13 +47,13 @@ static void download_item_free(gpointer data) {
 }
 
 static void update_downloads_empty_state() {
-    if (!downloads_box || !downloads_empty || !downloads_scroller)
+    if (!browser().downloads_box || !browser().downloads_empty || !browser().downloads_scroller)
         return;
-    GList *children = gtk_container_get_children(GTK_CONTAINER(downloads_box));
+    GList *children = gtk_container_get_children(GTK_CONTAINER(browser().downloads_box));
     gboolean empty = children == nullptr;
     g_list_free(children);
-    gtk_widget_set_visible(downloads_empty, empty);
-    gtk_widget_set_visible(downloads_scroller, !empty);
+    gtk_widget_set_visible(browser().downloads_empty, empty);
+    gtk_widget_set_visible(browser().downloads_scroller, !empty);
 }
 
 static gchar *download_suggested_filename(WebKitDownload *download) {
@@ -111,7 +107,7 @@ static void on_open_clicked(GtkButton *button, gpointer user_data) {
     }
 
     GError *error = nullptr;
-    gtk_show_uri_on_window(browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr, uri, GDK_CURRENT_TIME,
+    gtk_show_uri_on_window(browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr, uri, GDK_CURRENT_TIME,
                            &error);
     if (error) {
         g_printerr("[Kite] Could not open download: %s\n", error->message);
@@ -223,7 +219,7 @@ static DownloadItem *create_download_row(WebKitDownload *download, const gchar *
     item->finished_id = g_signal_connect(download, "finished", G_CALLBACK(on_download_finished), item);
     item->failed_id = g_signal_connect(download, "failed", G_CALLBACK(on_download_failed), item);
 
-    gtk_box_pack_start(GTK_BOX(downloads_box), row, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(browser().downloads_box), row, FALSE, FALSE, 0);
     gtk_widget_show_all(row);
     gtk_widget_set_visible(item->open_button, FALSE);
     update_downloads_empty_state();
@@ -251,7 +247,7 @@ static gboolean on_decide_destination(WebKitDownload *download, const gchar *sug
     // Every download asks for a destination. The configured download
     // directory is only the folder the chooser starts in.
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-        "Save file", browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr,
+        "Save file", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
         GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), filename);
@@ -284,8 +280,9 @@ void on_download_started(WebKitWebContext *context, WebKitDownload *download, gp
     if (!download)
         return;
 
+    WindowScope scope(GTK_WIDGET(webkit_download_get_web_view(download)));
     gchar *filename = download_suggested_filename(download);
-    DownloadItem *item = downloads_box ? create_download_row(download, filename) : nullptr;
+    DownloadItem *item = browser().downloads_box ? create_download_row(download, filename) : nullptr;
     gulong decide_id = g_signal_connect(download, "decide-destination", G_CALLBACK(on_decide_destination), item);
     if (item)
         item->decide_id = decide_id;
@@ -293,9 +290,9 @@ void on_download_started(WebKitWebContext *context, WebKitDownload *download, gp
 }
 
 static void on_clear_clicked(GtkButton *button, gpointer user_data) {
-    if (!downloads_box)
+    if (!browser().downloads_box)
         return;
-    GList *children = gtk_container_get_children(GTK_CONTAINER(downloads_box));
+    GList *children = gtk_container_get_children(GTK_CONTAINER(browser().downloads_box));
     for (GList *l = children; l; l = l->next) {
         GtkWidget *row = GTK_WIDGET(l->data);
         DownloadItem *item = (DownloadItem *)g_object_get_data(G_OBJECT(row), "kite-download-item");
@@ -307,17 +304,17 @@ static void on_clear_clicked(GtkButton *button, gpointer user_data) {
 }
 
 GtkWidget *create_downloads_button() {
-    if (downloads_button)
-        return downloads_button;
+    if (browser().downloads_button)
+        return browser().downloads_button;
 
-    downloads_button = gtk_menu_button_new();
-    gtk_button_set_image(GTK_BUTTON(downloads_button),
+    browser().downloads_button = gtk_menu_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().downloads_button),
                          gtk_image_new_from_icon_name("folder-download-symbolic", GTK_ICON_SIZE_BUTTON));
-    gtk_button_set_always_show_image(GTK_BUTTON(downloads_button), TRUE);
-    gtk_widget_set_tooltip_text(downloads_button, "Downloads");
+    gtk_button_set_always_show_image(GTK_BUTTON(browser().downloads_button), TRUE);
+    gtk_widget_set_tooltip_text(browser().downloads_button, "Downloads");
 
-    GtkWidget *popover = gtk_popover_new(downloads_button);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(downloads_button), popover);
+    GtkWidget *popover = gtk_popover_new(browser().downloads_button);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(browser().downloads_button), popover);
 
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_set_margin_start(content, 8);
@@ -337,22 +334,22 @@ GtkWidget *create_downloads_button() {
     gtk_box_pack_start(GTK_BOX(header), clear, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), header, FALSE, FALSE, 0);
 
-    downloads_empty = gtk_label_new("No downloads yet");
-    gtk_style_context_add_class(gtk_widget_get_style_context(downloads_empty), "dim-label");
-    gtk_widget_set_margin_top(downloads_empty, 16);
-    gtk_widget_set_margin_bottom(downloads_empty, 16);
-    gtk_box_pack_start(GTK_BOX(content), downloads_empty, FALSE, FALSE, 0);
+    browser().downloads_empty = gtk_label_new("No downloads yet");
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().downloads_empty), "dim-label");
+    gtk_widget_set_margin_top(browser().downloads_empty, 16);
+    gtk_widget_set_margin_bottom(browser().downloads_empty, 16);
+    gtk_box_pack_start(GTK_BOX(content), browser().downloads_empty, FALSE, FALSE, 0);
 
-    downloads_scroller = gtk_scrolled_window_new(nullptr, nullptr);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(downloads_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_size_request(downloads_scroller, 400, 260);
-    downloads_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_container_add(GTK_CONTAINER(downloads_scroller), downloads_box);
-    gtk_box_pack_start(GTK_BOX(content), downloads_scroller, TRUE, TRUE, 0);
+    browser().downloads_scroller = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(browser().downloads_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_size_request(browser().downloads_scroller, 400, 260);
+    browser().downloads_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(browser().downloads_scroller), browser().downloads_box);
+    gtk_box_pack_start(GTK_BOX(content), browser().downloads_scroller, TRUE, TRUE, 0);
 
     gtk_widget_show_all(content);
     update_downloads_empty_state();
-    return downloads_button;
+    return browser().downloads_button;
 }
 
 void init_downloads(WebKitWebContext *context) {

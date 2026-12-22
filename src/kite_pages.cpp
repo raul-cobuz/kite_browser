@@ -1,3 +1,4 @@
+#include "collections.h"
 #include "avatar_colors_gen.h"
 #include "kite_pages.h"
 
@@ -113,9 +114,9 @@ static std::string seal_internal_html(const std::string &html) {
 }
 
 static bool confirm_destructive_action(const char *title, const char *message) {
-    if (!browser.main_window)
+    if (!browser().main_window)
         return false;
-    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser.main_window), GTK_DIALOG_MODAL,
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window), GTK_DIALOG_MODAL,
                                                GTK_MESSAGE_WARNING, GTK_BUTTONS_CANCEL, "%s", title);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", message);
     gtk_dialog_add_button(GTK_DIALOG(dialog), "_Continue", GTK_RESPONSE_ACCEPT);
@@ -1783,6 +1784,7 @@ static std::string topbar(bool incognito) {
         html += "<nav class=\"topnav\"><a href=\"kite://ai\">AI Chat</a>"
                 "<a href=\"kite://history\">History</a>"
                 "<a href=\"kite://bookmarks\">Bookmarks</a>"
+                "<a href=\"kite://reading\">Reading list</a>"
                 "<a href=\"kite://extensions\">Extensions</a>"
                 "<a href=\"kite://profiles\">Profiles</a>"
                 "<a href=\"kite://sync\">Sync</a>"
@@ -2312,7 +2314,7 @@ static void append_bookmark_preview(GtkTreeStore *rows, GtkTreeIter *parent,
 
 static bool confirm_bookmark_import(const BookmarkImport &preview) {
     GtkWidget *dialog = gtk_dialog_new_with_buttons(
-        "Preview bookmark import", GTK_WINDOW(browser.main_window),
+        "Preview bookmark import", GTK_WINDOW(browser().main_window),
         static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
         "_Cancel", GTK_RESPONSE_CANCEL, "_Import", GTK_RESPONSE_ACCEPT, nullptr);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 760, 420);
@@ -2356,7 +2358,7 @@ static bool confirm_bookmark_import(const BookmarkImport &preview) {
 
 static std::string bookmark_transfer(bool importing) {
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-        importing ? "Import bookmarks" : "Export bookmarks", GTK_WINDOW(browser.main_window),
+        importing ? "Import bookmarks" : "Export bookmarks", GTK_WINDOW(browser().main_window),
         importing ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SAVE,
         "_Cancel", GTK_RESPONSE_CANCEL, importing ? "_Preview" : "_Save", GTK_RESPONSE_ACCEPT, nullptr);
     if (importing) {
@@ -2384,13 +2386,14 @@ static std::string bookmark_transfer(bool importing) {
             if (bookmark_html_preview(filename, preview, error) && confirm_bookmark_import(preview) &&
                 bookmark_html_import(preview, added, error))
                 url += "?imported=" + std::to_string(added);
+            refresh_bookmark_bars();
         } else if (bookmark_html_export(filename, error)) {
             url += "?exported=1";
         }
 
         if (!error.empty()) {
             GtkWidget *message = gtk_message_dialog_new(
-                GTK_WINDOW(browser.main_window), static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+                GTK_WINDOW(browser().main_window), static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
                 GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s",
                 importing ? "Could not import bookmarks" : "Could not export bookmarks");
             gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(message), "%s", error.c_str());
@@ -2426,6 +2429,30 @@ static std::string bookmark_tree_rows(const std::vector<BookmarkNode> &nodes, bo
     return html + "</ul>";
 }
 
+static std::string reading_page(bool incognito, const std::string &path, const char *query) {
+    std::string body = topbar(incognito) + "<main class=\"content\"><h1>Reading list</h1>";
+    if (incognito)
+        return page_shell("Reading list", body + "<p>Open your reading list in a regular tab.</p></main>",
+                          "content-page incognito-page", true);
+    if (path == "/remove" && confirm_destructive_action("Remove from reading list?",
+                                                        "This removes the saved notes and highlights too."))
+        reading_remove(query_param(query, "url"));
+    auto items = reading_list();
+    if (items.empty())
+        body += "<p>Press Ctrl+Alt+R on an article to save it with notes or selected text.</p>";
+    for (const auto &item : items) {
+        body += "<section class=\"settings-card\"><h2><a href=\"" + html_escape(item.url) + "\">" +
+                html_escape(item.title) + "</a></h2>";
+        for (const auto &quote : item.highlights)
+            body += "<blockquote style=\"white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #e8ad29;"
+                    "padding-left:12px\">" + html_escape(quote) + "</blockquote>";
+        body += "<p style=\"white-space:pre-wrap;overflow-wrap:anywhere\">" + html_escape(item.note) +
+                "</p><a class=\"btn danger\" href=\"" + html_escape(remove_href("reading", item.url)) +
+                "\">Remove</a></section>";
+    }
+    return page_shell("Reading list", body + "</main>", "content-page", false);
+}
+
 static std::string bookmarks_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
@@ -2453,6 +2480,8 @@ static std::string bookmarks_page(bool incognito, const std::string &path, const
             notice = "<div class=\"notice\">Bookmarks exported.</div>";
     }
 
+    if (path == "/remove")
+        refresh_bookmark_bars();
     auto nodes = bookmark_tree();
     size_t count = 0;
     std::string rows = nodes.empty() ? "" : bookmark_tree_rows(nodes, dark, count);
@@ -2546,7 +2575,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         bool installed = false;
         bool chose_folder = false;
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose an extension folder", browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr,
+            "Choose an extension folder", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
             GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Cancel", GTK_RESPONSE_CANCEL, "Install", GTK_RESPONSE_ACCEPT,
             nullptr);
         gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
@@ -2797,8 +2826,8 @@ static std::string settings_page(bool incognito, const std::string &path, const 
         settings_set_ai_model(query_param(query, "model").c_str());
         settings_set_ai_api_key(query_param(query, "api_key").c_str());
         save_settings();
-        if (browser.ai_webview && webkit_web_view_get_uri(browser.ai_webview))
-            webkit_web_view_reload(browser.ai_webview);
+        if (browser().ai_webview && webkit_web_view_get_uri(browser().ai_webview))
+            webkit_web_view_reload(browser().ai_webview);
         return settings_redirect_page("ai");
     }
 
@@ -2814,7 +2843,7 @@ static std::string settings_page(bool incognito, const std::string &path, const 
 
     if (path == "/newtab-bg-choose") {
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose a start-page background", browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr,
+            "Choose a start-page background", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
             GTK_FILE_CHOOSER_ACTION_OPEN, "Cancel", GTK_RESPONSE_CANCEL, "Use image", GTK_RESPONSE_ACCEPT,
             nullptr);
         GtkFileFilter *filter = gtk_file_filter_new();
@@ -3318,7 +3347,7 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
         notice = "<div class=\"notice\">Sync settings saved.</div>";
     } else if (path == "/choose") {
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose a sync folder", browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr,
+            "Choose a sync folder", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
             GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Cancel", GTK_RESPONSE_CANCEL, "Use folder", GTK_RESPONSE_ACCEPT,
             nullptr);
         const gchar *current = settings_sync_folder();
@@ -3344,6 +3373,7 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
             SyncResult result;
             std::string error;
             if (sync_run(folder, settings_sync_settings(), &result, &error)) {
+                refresh_bookmark_bars();
                 notice = "<div class=\"notice\">Synced with <code>" + html_escape(folder) + "</code>: " +
                          std::to_string(result.bookmarks_added) + " bookmark(s), " +
                          std::to_string(result.pins_added) + " pin(s), " +
@@ -4173,6 +4203,7 @@ static std::string not_found_page() {
 }
 
 static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(webkit_uri_scheme_request_get_web_view(request)));
     const gchar *uri = webkit_uri_scheme_request_get_uri(request);
     WebKitWebView *web_view = webkit_uri_scheme_request_get_web_view(request);
     gboolean incognito = web_view ? webview_is_incognito(web_view) : FALSE;
@@ -4229,7 +4260,11 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
         html = newtab_page(incognito, path_name, query);
     else if (host_name == "flash")
         html = page_shell("Flash games", topbar(incognito) + flash_player_content(), "content-page", incognito);
-    else if (host_name == "history")
+    else if (host_name == "reading") {
+        // Keep escaped separators in the article URL until query_param decodes it.
+        const char *raw = g_strstr_len(uri, -1, "?");
+        html = reading_page(incognito, path_name, raw ? raw + 1 : "");
+    } else if (host_name == "history")
         html = history_page(incognito, path_name, query);
     else if (host_name == "bookmarks")
         html = bookmarks_page(incognito, path_name, query);

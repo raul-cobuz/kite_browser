@@ -16,8 +16,10 @@ static void configure_memory_pressure() {
     // sessions stay light, without forcefully killing active tabs (kill = 0).
     WebKitMemoryPressureSettings *mp = webkit_memory_pressure_settings_new();
     webkit_memory_pressure_settings_set_memory_limit(mp, 1024);
-    webkit_memory_pressure_settings_set_conservative_threshold(mp, 0.5);
+    // Set strict threshold before conservative: WebKit defaults strict to 0.5
+    // and asserts conservative < strict on each setter call.
     webkit_memory_pressure_settings_set_strict_threshold(mp, 0.75);
+    webkit_memory_pressure_settings_set_conservative_threshold(mp, 0.5);
     webkit_memory_pressure_settings_set_kill_threshold(mp, 0.0);
     webkit_memory_pressure_settings_set_poll_interval(mp, 30.0);
     webkit_website_data_manager_set_memory_pressure_settings(mp);

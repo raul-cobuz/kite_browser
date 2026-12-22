@@ -4,7 +4,9 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
+#include <algorithm>
 #include <string>
+#include "history.h"
 
 #include "browser_window.h"
 #include "settings.h"
@@ -40,7 +42,7 @@ std::string safe_filename(const gchar *title) {
 
 void show_result_dialog(GtkMessageType type, const gchar *message) {
     GtkWidget *dialog = gtk_message_dialog_new(
-        browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, type,
+        browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, type,
         GTK_BUTTONS_OK, "%s", message);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
@@ -90,7 +92,7 @@ void print_active_page() {
     WebKitPrintOperation *operation = webkit_print_operation_new(web_view);
     if (!operation)
         return;
-    webkit_print_operation_run_dialog(operation, browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr);
+    webkit_print_operation_run_dialog(operation, browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr);
     g_object_unref(operation);
 }
 
@@ -113,7 +115,7 @@ void screenshot_active_page(bool full_page) {
 
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
         full_page ? "Save full-page screenshot" : "Save screenshot",
-        browser.main_window ? GTK_WINDOW(browser.main_window) : nullptr, GTK_FILE_CHOOSER_ACTION_SAVE, "Cancel",
+        browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr, GTK_FILE_CHOOSER_ACTION_SAVE, "Cancel",
         GTK_RESPONSE_CANCEL, "Save", GTK_RESPONSE_ACCEPT, nullptr);
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
     std::string directory = screenshot_directory();
@@ -332,5 +334,141 @@ void toggle_reader_mode() {
 })JS" + ")(\"" + default_theme + "\");";
 
     webkit_web_view_evaluate_javascript(web_view, script.c_str(), static_cast<gssize>(script.size()), nullptr, nullptr,
-                                        nullptr, nullptr, nullptr);
+                                        nullptr, +[](GObject *object, GAsyncResult *result, gpointer) {
+                                            auto *view = WEBKIT_WEB_VIEW(object);
+                                            g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(view, result, nullptr);
+                                            restore_highlights(view);
+                                        }, nullptr);
+}
+
+static bool readable_page(WebKitWebView *view) {
+    if (!view || webview_is_incognito(view) || tab_is_suspended(view))
+        return false;
+    const char *url = webkit_web_view_get_uri(view);
+    return url && (g_str_has_prefix(url, "https://") || g_str_has_prefix(url, "http://") ||
+                   g_str_has_prefix(url, "file://"));
+}
+
+void restore_highlights(WebKitWebView *view) {
+    if (!readable_page(view))
+        return;
+    auto items = reading_list(webkit_web_view_get_uri(view));
+    if (items.empty() || items.front().highlights.empty())
+        return;
+
+    // CSS highlights leave the article's text nodes and event handlers intact.
+    const char *script = R"JS(
+        if (location.href !== page || !CSS.highlights || !window.Highlight) return;
+        const shadow = document.getElementById('__kite_reader_overlay')?.shadowRoot;
+        const root = shadow?.querySelector('article') || document.body;
+        if (!root) return;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        let text = '';
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (node.parentElement?.closest('style,script,noscript,textarea')) continue;
+            nodes.push({node, offset:text.length});
+            text += node.data;
+        }
+        const marks = new Highlight();
+        for (const quote of Object.values(quotes)) {
+            const start = text.indexOf(quote);
+            if (start < 0) continue;
+            const end = start + quote.length;
+            const first = nodes.find(n => n.offset + n.node.length > start);
+            const last = nodes.find(n => n.offset + n.node.length >= end);
+            if (!first || !last) continue;
+            const range = new Range();
+            range.setStart(first.node, start-first.offset);
+            range.setEnd(last.node, end-last.offset);
+            marks.add(range);
+        }
+        const container = shadow || document.head;
+        if (container && !container.querySelector('style[data-kite-highlight]')) {
+            const style = document.createElement('style');
+            style.dataset.kiteHighlight = '';
+            style.textContent = '::highlight(kite-reading) { background:#ffdf75; color:#241d09; }';
+            container.append(style);
+        }
+        CSS.highlights.set('kite-reading',marks);
+    )JS";
+    GVariantDict args;
+    g_variant_dict_init(&args, nullptr);
+    g_variant_dict_insert(&args, "page", "s", items.front().url.c_str());
+    GVariantDict quotes;
+    g_variant_dict_init(&quotes, nullptr);
+    size_t index = 0;
+    for (const auto &quote : items.front().highlights)
+        g_variant_dict_insert(&quotes, std::to_string(index++).c_str(), "s", quote.c_str());
+    g_variant_dict_insert_value(&args, "quotes", g_variant_dict_end(&quotes));
+    webkit_web_view_call_async_javascript_function(view, script, -1, g_variant_dict_end(&args),
+                                                   "kite-reading", nullptr, nullptr, nullptr, nullptr);
+}
+
+static void selection_ready(GObject *source, GAsyncResult *result, gpointer data) {
+    g_autofree char *url = static_cast<char *>(data);
+    auto *view = WEBKIT_WEB_VIEW(source);
+    WindowScope scope(GTK_WIDGET(view));
+    g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(view, result, nullptr);
+    if (!readable_page(view) || view != get_active_webview() || g_strcmp0(webkit_web_view_get_uri(view), url))
+        return;
+    auto items = reading_list(url);
+    ReadingItem item = items.empty() ? ReadingItem{} : items.front();
+    item.url = url;
+    const char *title = webkit_web_view_get_title(view);
+    item.title = title && *title ? title : url;
+    g_autofree char *quote = value && jsc_value_is_string(value) ? jsc_value_to_string(value) : nullptr;
+    auto *dialog = gtk_dialog_new_with_buttons("Reading list and notes", GTK_WINDOW(browser().main_window),
+        GTK_DIALOG_MODAL, "Cancel", GTK_RESPONSE_CANCEL, "Save", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 14);
+    gtk_box_set_spacing(box, 10);
+    auto *label = gtk_label_new(item.title.c_str());
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 56);
+    gtk_box_pack_start(box, label, FALSE, FALSE, 0);
+    GtkWidget *include = nullptr;
+    if (quote && *quote) {
+        include = gtk_check_button_new_with_label("Highlight selected text");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(include), TRUE);
+        gtk_box_pack_start(box, include, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(box, gtk_label_new("Page notes"), FALSE, FALSE, 0);
+    auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_widget_set_size_request(scroll, 430, 160);
+    auto *edit = GTK_TEXT_VIEW(gtk_text_view_new());
+    gtk_text_view_set_wrap_mode(edit, GTK_WRAP_WORD_CHAR);
+    auto *buffer = gtk_text_view_get_buffer(edit);
+    gtk_text_buffer_set_text(buffer, item.note.c_str(), -1);
+    gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(edit));
+    gtk_box_pack_start(box, scroll, TRUE, TRUE, 0);
+    gtk_widget_show_all(GTK_WIDGET(box));
+    gtk_widget_grab_focus(GTK_WIDGET(edit));
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        GtkTextIter start, end;
+        gtk_text_buffer_get_bounds(buffer, &start, &end);
+        g_autofree char *text = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+        item.note = text;
+        if (include && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(include)) &&
+            std::find(item.highlights.begin(), item.highlights.end(), quote) == item.highlights.end())
+            item.highlights.emplace_back(quote);
+        if (reading_save(item))
+            restore_highlights(view);
+        else
+            show_result_dialog(GTK_MESSAGE_ERROR, "Could not save reading list entry");
+    }
+    gtk_widget_destroy(dialog);
+}
+
+void edit_reading_item() {
+    auto *view = get_active_webview();
+    if (!readable_page(view)) {
+        show_result_dialog(GTK_MESSAGE_ERROR, "Open an article in a regular tab first.");
+        return;
+    }
+    const char *script = R"JS((document.getElementById('__kite_reader_overlay')?.shadowRoot?.getSelection?.()
+                                  || window.getSelection()).toString().trim())JS";
+    webkit_web_view_evaluate_javascript(view, script, -1, "kite-reading", nullptr, nullptr, selection_ready,
+                                        g_strdup(webkit_web_view_get_uri(view)));
 }

@@ -13,16 +13,6 @@
 #include "tracking_protection.h"
 #include "url_utils.h"
 
-static GtkWidget *privacy_button = nullptr;
-static GtkWidget *global_switch = nullptr;
-static GtkWidget *site_switch = nullptr;
-static GtkWidget *site_dark_switch = nullptr;
-static GtkWidget *site_label = nullptr;
-static GtkWidget *clear_button = nullptr;
-static GtkWidget *status_label = nullptr;
-static GtkWidget *strip_check = nullptr;
-static GtkWidget *clear_on_exit_check = nullptr;
-static bool updating_controls = false;
 static std::string shown_host;
 
 typedef struct {
@@ -40,8 +30,8 @@ static std::string view_host(WebKitWebView *web_view) {
 }
 
 static void set_status(const gchar *text) {
-    if (status_label)
-        gtk_label_set_text(GTK_LABEL(status_label), text ? text : "");
+    if (browser().status_label)
+        gtk_label_set_text(GTK_LABEL(browser().status_label), text ? text : "");
 }
 
 static void free_website_data(gpointer data) {
@@ -200,7 +190,7 @@ static void on_clear_site_data_clicked(GtkButton *button, gpointer user_data) {
     if (host.empty())
         return;
 
-    GtkWidget *parent = browser.main_window ? browser.main_window : nullptr;
+    GtkWidget *parent = browser().main_window ? browser().main_window : nullptr;
     GtkWidget *dialog = gtk_message_dialog_new(
         parent ? GTK_WINDOW(parent) : nullptr,
         (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
@@ -229,7 +219,7 @@ static void on_clear_site_data_clicked(GtkButton *button, gpointer user_data) {
 }
 
 void update_privacy_button(WebKitWebView *web_view) {
-    if (!privacy_button || !global_switch || !site_switch)
+    if (!browser().privacy_button || !browser().global_switch || !browser().site_switch)
         return;
 
     WebKitWebView *view = web_view ? web_view : get_active_webview();
@@ -245,49 +235,49 @@ void update_privacy_button(WebKitWebView *web_view) {
     gboolean site_allowed = !host.empty() && settings_site_adblock_enabled(host.c_str());
     gboolean site_dark = !host.empty() && settings_site_dark_mode_enabled(host.c_str());
 
-    updating_controls = true;
-    gtk_switch_set_active(GTK_SWITCH(global_switch), global);
+    browser().updating_controls = true;
+    gtk_switch_set_active(GTK_SWITCH(browser().global_switch), global);
     if (incognito)
-        gtk_switch_set_active(GTK_SWITCH(site_switch), global);
+        gtk_switch_set_active(GTK_SWITCH(browser().site_switch), global);
     else
-        gtk_switch_set_active(GTK_SWITCH(site_switch), site_allowed);
-    if (site_dark_switch)
-        gtk_switch_set_active(GTK_SWITCH(site_dark_switch), incognito ? settings_dark_mode() : site_dark);
-    if (strip_check)
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(strip_check), settings_strip_tracking_params());
-    if (clear_on_exit_check)
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(clear_on_exit_check), settings_clear_on_exit());
-    updating_controls = false;
+        gtk_switch_set_active(GTK_SWITCH(browser().site_switch), site_allowed);
+    if (browser().site_dark_switch)
+        gtk_switch_set_active(GTK_SWITCH(browser().site_dark_switch), incognito ? settings_dark_mode() : site_dark);
+    if (browser().strip_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().strip_check), settings_strip_tracking_params());
+    if (browser().clear_on_exit_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().clear_on_exit_check), settings_clear_on_exit());
+    browser().updating_controls = false;
 
     if (incognito) {
-        gtk_label_set_text(GTK_LABEL(site_label), "Incognito tab");
-        gtk_widget_set_sensitive(site_switch, FALSE);
-        gtk_widget_set_tooltip_text(site_switch, "Site controls are not saved in incognito");
-        if (site_dark_switch)
-            gtk_widget_set_sensitive(site_dark_switch, FALSE);
+        gtk_label_set_text(GTK_LABEL(browser().site_label), "Incognito tab");
+        gtk_widget_set_sensitive(browser().site_switch, FALSE);
+        gtk_widget_set_tooltip_text(browser().site_switch, "Site controls are not saved in incognito");
+        if (browser().site_dark_switch)
+            gtk_widget_set_sensitive(browser().site_dark_switch, FALSE);
     } else if (host.empty()) {
-        gtk_label_set_text(GTK_LABEL(site_label), "This page");
-        gtk_widget_set_sensitive(site_switch, FALSE);
-        gtk_widget_set_tooltip_text(site_switch, "Open an http or https page to control ads");
-        if (site_dark_switch)
-            gtk_widget_set_sensitive(site_dark_switch, FALSE);
+        gtk_label_set_text(GTK_LABEL(browser().site_label), "This page");
+        gtk_widget_set_sensitive(browser().site_switch, FALSE);
+        gtk_widget_set_tooltip_text(browser().site_switch, "Open an http or https page to control ads");
+        if (browser().site_dark_switch)
+            gtk_widget_set_sensitive(browser().site_dark_switch, FALSE);
     } else {
-        gtk_label_set_text(GTK_LABEL(site_label), host.c_str());
-        gtk_widget_set_sensitive(site_switch, global);
-        gtk_widget_set_tooltip_text(site_switch, NULL);
-        if (site_dark_switch) {
-            gtk_widget_set_sensitive(site_dark_switch, settings_dark_mode());
-            gtk_widget_set_tooltip_text(site_dark_switch,
+        gtk_label_set_text(GTK_LABEL(browser().site_label), host.c_str());
+        gtk_widget_set_sensitive(browser().site_switch, global);
+        gtk_widget_set_tooltip_text(browser().site_switch, NULL);
+        if (browser().site_dark_switch) {
+            gtk_widget_set_sensitive(browser().site_dark_switch, settings_dark_mode());
+            gtk_widget_set_tooltip_text(browser().site_dark_switch,
                                         settings_dark_mode() ? "Allow Kite's forced dark mode on this site"
                                                              : "Enable global Dark Mode first");
         }
     }
 
-    gtk_widget_set_sensitive(clear_button, !host.empty() && !incognito);
+    gtk_widget_set_sensitive(browser().clear_button, !host.empty() && !incognito);
 }
 
 static void on_global_switch_notify(GObject *object, GParamSpec *pspec, gpointer user_data) {
-    if (updating_controls)
+    if (browser().updating_controls)
         return;
 
     gboolean enabled = gtk_switch_get_active(GTK_SWITCH(object));
@@ -300,7 +290,7 @@ static void on_global_switch_notify(GObject *object, GParamSpec *pspec, gpointer
 }
 
 static void on_site_switch_notify(GObject *object, GParamSpec *pspec, gpointer user_data) {
-    if (updating_controls)
+    if (browser().updating_controls)
         return;
 
     WebKitWebView *web_view = get_active_webview();
@@ -321,7 +311,7 @@ static void on_site_switch_notify(GObject *object, GParamSpec *pspec, gpointer u
 static void on_site_dark_switch_notify(GObject *object, GParamSpec *pspec, gpointer user_data) {
     (void)pspec;
     (void)user_data;
-    if (updating_controls)
+    if (browser().updating_controls)
         return;
 
     WebKitWebView *web_view = get_active_webview();
@@ -340,7 +330,7 @@ static void on_site_dark_switch_notify(GObject *object, GParamSpec *pspec, gpoin
 }
 
 static void on_strip_check_toggled(GtkToggleButton *button, gpointer user_data) {
-    if (updating_controls)
+    if (browser().updating_controls)
         return;
     bool enabled = gtk_toggle_button_get_active(button);
     settings_set_strip_tracking_params(enabled);
@@ -351,7 +341,7 @@ static void on_strip_check_toggled(GtkToggleButton *button, gpointer user_data) 
 }
 
 static void on_clear_on_exit_toggled(GtkToggleButton *button, gpointer user_data) {
-    if (updating_controls)
+    if (browser().updating_controls)
         return;
     bool enabled = gtk_toggle_button_get_active(button);
     settings_set_clear_on_exit(enabled);
@@ -378,17 +368,17 @@ static GtkWidget *make_switch_row(const gchar *text, GtkWidget **out_switch, Gtk
 }
 
 GtkWidget *create_privacy_button() {
-    if (privacy_button)
-        return privacy_button;
+    if (browser().privacy_button)
+        return browser().privacy_button;
 
-    privacy_button = gtk_menu_button_new();
-    gtk_button_set_image(GTK_BUTTON(privacy_button),
+    browser().privacy_button = gtk_menu_button_new();
+    gtk_button_set_image(GTK_BUTTON(browser().privacy_button),
                          gtk_image_new_from_icon_name("security-high-symbolic", GTK_ICON_SIZE_BUTTON));
-    gtk_button_set_always_show_image(GTK_BUTTON(privacy_button), TRUE);
-    gtk_widget_set_tooltip_text(privacy_button, "Privacy controls");
+    gtk_button_set_always_show_image(GTK_BUTTON(browser().privacy_button), TRUE);
+    gtk_widget_set_tooltip_text(browser().privacy_button, "Privacy controls");
 
-    GtkWidget *popover = gtk_popover_new(privacy_button);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(privacy_button), popover);
+    GtkWidget *popover = gtk_popover_new(browser().privacy_button);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(browser().privacy_button), popover);
 
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_size_request(content, 330, -1);
@@ -403,37 +393,37 @@ GtkWidget *create_privacy_button() {
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
     gtk_box_pack_start(GTK_BOX(content), title, FALSE, FALSE, 0);
 
-    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads and trackers", &global_switch, nullptr), FALSE,
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads and trackers", &browser().global_switch, nullptr), FALSE,
                        FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
 
-    site_label = gtk_label_new("This page");
-    gtk_label_set_xalign(GTK_LABEL(site_label), 0.0f);
-    gtk_label_set_ellipsize(GTK_LABEL(site_label), PANGO_ELLIPSIZE_END);
-    gtk_label_set_max_width_chars(GTK_LABEL(site_label), 38);
-    gtk_style_context_add_class(gtk_widget_get_style_context(site_label), "dim-label");
-    gtk_box_pack_start(GTK_BOX(content), site_label, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads on this site", &site_switch, nullptr), FALSE,
+    browser().site_label = gtk_label_new("This page");
+    gtk_label_set_xalign(GTK_LABEL(browser().site_label), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(browser().site_label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(browser().site_label), 38);
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().site_label), "dim-label");
+    gtk_box_pack_start(GTK_BOX(content), browser().site_label, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads on this site", &browser().site_switch, nullptr), FALSE,
                        FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Dark mode on this site", &site_dark_switch, nullptr), FALSE,
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Dark mode on this site", &browser().site_dark_switch, nullptr), FALSE,
                        FALSE, 0);
 
-    clear_button = gtk_button_new_with_label("Clear cookies and site data");
-    gtk_style_context_add_class(gtk_widget_get_style_context(clear_button), "destructive-action");
-    gtk_box_pack_start(GTK_BOX(content), clear_button, FALSE, FALSE, 0);
+    browser().clear_button = gtk_button_new_with_label("Clear cookies and site data");
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().clear_button), "destructive-action");
+    gtk_box_pack_start(GTK_BOX(content), browser().clear_button, FALSE, FALSE, 0);
 
-    status_label = gtk_label_new("");
-    gtk_label_set_xalign(GTK_LABEL(status_label), 0.0f);
-    gtk_label_set_line_wrap(GTK_LABEL(status_label), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(status_label), 40);
-    gtk_style_context_add_class(gtk_widget_get_style_context(status_label), "dim-label");
-    gtk_box_pack_start(GTK_BOX(content), status_label, FALSE, FALSE, 0);
+    browser().status_label = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(browser().status_label), 0.0f);
+    gtk_label_set_line_wrap(GTK_LABEL(browser().status_label), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(browser().status_label), 40);
+    gtk_style_context_add_class(gtk_widget_get_style_context(browser().status_label), "dim-label");
+    gtk_box_pack_start(GTK_BOX(content), browser().status_label, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(content), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
-    strip_check = gtk_check_button_new_with_label("Strip tracking parameters from links");
-    gtk_box_pack_start(GTK_BOX(content), strip_check, FALSE, FALSE, 0);
-    clear_on_exit_check = gtk_check_button_new_with_label("Clear cookies and site data on exit");
-    gtk_box_pack_start(GTK_BOX(content), clear_on_exit_check, FALSE, FALSE, 0);
+    browser().strip_check = gtk_check_button_new_with_label("Strip tracking parameters from links");
+    gtk_box_pack_start(GTK_BOX(content), browser().strip_check, FALSE, FALSE, 0);
+    browser().clear_on_exit_check = gtk_check_button_new_with_label("Clear cookies and site data on exit");
+    gtk_box_pack_start(GTK_BOX(content), browser().clear_on_exit_check, FALSE, FALSE, 0);
 
     GtkWidget *note = gtk_label_new("Third-party cookies and cross-site tracking are blocked automatically.");
     gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
@@ -442,14 +432,14 @@ GtkWidget *create_privacy_button() {
     gtk_style_context_add_class(gtk_widget_get_style_context(note), "dim-label");
     gtk_box_pack_start(GTK_BOX(content), note, FALSE, FALSE, 0);
 
-    g_signal_connect(global_switch, "notify::active", G_CALLBACK(on_global_switch_notify), nullptr);
-    g_signal_connect(site_switch, "notify::active", G_CALLBACK(on_site_switch_notify), nullptr);
-    g_signal_connect(site_dark_switch, "notify::active", G_CALLBACK(on_site_dark_switch_notify), nullptr);
-    g_signal_connect(clear_button, "clicked", G_CALLBACK(on_clear_site_data_clicked), nullptr);
-    g_signal_connect(strip_check, "toggled", G_CALLBACK(on_strip_check_toggled), nullptr);
-    g_signal_connect(clear_on_exit_check, "toggled", G_CALLBACK(on_clear_on_exit_toggled), nullptr);
+    g_signal_connect(browser().global_switch, "notify::active", G_CALLBACK(on_global_switch_notify), nullptr);
+    g_signal_connect(browser().site_switch, "notify::active", G_CALLBACK(on_site_switch_notify), nullptr);
+    g_signal_connect(browser().site_dark_switch, "notify::active", G_CALLBACK(on_site_dark_switch_notify), nullptr);
+    g_signal_connect(browser().clear_button, "clicked", G_CALLBACK(on_clear_site_data_clicked), nullptr);
+    g_signal_connect(browser().strip_check, "toggled", G_CALLBACK(on_strip_check_toggled), nullptr);
+    g_signal_connect(browser().clear_on_exit_check, "toggled", G_CALLBACK(on_clear_on_exit_toggled), nullptr);
 
     gtk_widget_show_all(content);
     update_privacy_button(nullptr);
-    return privacy_button;
+    return browser().privacy_button;
 }

@@ -23,6 +23,7 @@ static bool dark_mode = false;
 static gchar *theme_mode = nullptr;
 static gchar *accent_color = nullptr;
 static gchar *ui_density = nullptr;
+static bool bookmark_bar = false;
 static bool vertical_tabs = false;
 static gchar *homepage = nullptr;
 static gchar *search_engine = nullptr;
@@ -207,6 +208,7 @@ void load_settings() {
     theme_mode = g_strdup(KITE_DEFAULT_THEME_MODE);
     accent_color = g_strdup(KITE_DEFAULT_ACCENT);
     ui_density = g_strdup(KITE_DEFAULT_UI_DENSITY);
+    bookmark_bar = false;
     vertical_tabs = false;
     homepage = g_strdup("kite://newtab");
     search_engine = g_strdup("google");
@@ -273,6 +275,7 @@ void load_settings() {
         ui_density = g_strdup(theme_normalize_density(configured_density));
         g_free(configured_density);
     }
+    bookmark_bar = boolean_setting("appearance", "bookmark_bar", false);
     vertical_tabs = boolean_setting("appearance", "vertical_tabs", false);
 
     {
@@ -486,6 +489,7 @@ void save_settings() {
     g_key_file_set_string(settings, "appearance", "theme_mode", settings_theme_mode());
     g_key_file_set_string(settings, "appearance", "accent_color", settings_accent_color());
     g_key_file_set_string(settings, "appearance", "ui_density", settings_ui_density());
+    g_key_file_set_boolean(settings, "appearance", "bookmark_bar", bookmark_bar);
     g_key_file_set_boolean(settings, "appearance", "vertical_tabs", vertical_tabs);
     g_key_file_remove_key(settings, "appearance", "dark_mode_exceptions", nullptr);
     if (dark_mode_exceptions && g_hash_table_size(dark_mode_exceptions) > 0) {
@@ -1154,3 +1158,6 @@ int settings_tab_sleep_minutes() {
 void settings_set_tab_sleep_minutes(int minutes) {
     tab_sleep_minutes = tab_normalize_sleep_minutes(minutes);
 }
+
+bool settings_bookmark_bar() { return bookmark_bar; }
+void settings_set_bookmark_bar(bool value) { bookmark_bar = value; }

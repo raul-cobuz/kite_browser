@@ -215,6 +215,16 @@ int main() {
     history_close();
 
     check(history_init(db_path), "database reopens");
+    ReadingItem article{"https://example.test/?x=1&y=2", "Title", "Draft", {"A ‘quote’", "Two\nlines"}};
+    check(reading_save(article), "save reading item");
+    article.note = "Revised";
+    check(reading_save(article), "update reading item");
+    history_close();
+    check(history_init(db_path), "reopen reading list");
+    auto reading = reading_list();
+    check(reading.size() == 1 && reading[0].note == article.note &&
+          reading[0].highlights == article.highlights, "notes and quotes persist without duplicates");
+    check(reading_remove(article.url) && reading_list(article.url.c_str()).empty(), "remove reading item");
     entries = history_recent(10);
     check(find_entry(entries, "https://persisted.test/") != nullptr, "history survives reopen");
     check(bookmark_exists("https://saved.test/"), "bookmark survives reopen");

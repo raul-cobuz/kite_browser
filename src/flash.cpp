@@ -70,7 +70,13 @@ void flash_init_embeds() {
       const observer = new MutationObserver(records => {
         for (const record of records) {
           for (const node of record.addedNodes) {
-            if (node.nodeType === 1 && (node.matches(selector) || (node.childElementCount && node.querySelector(selector)))) {
+            if (node.nodeType !== 1) continue;
+            const tag = node.tagName;
+            if (tag === 'OBJECT' || tag === 'EMBED') {
+              if (node.matches(selector)) { install(); return; }
+            } else if (node.childElementCount &&
+                       (node.getElementsByTagName('object').length || node.getElementsByTagName('embed').length) &&
+                       node.querySelector(selector)) {
               install();
               return;
             }

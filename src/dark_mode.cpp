@@ -38,6 +38,7 @@ static const char *DARK_MODE_JS = R"JS(
   const imageURL = /\burl\(/i;
   const colorToken = /url\("(?:\\.|[^"\\])*"\)|(?:rgba?|color|oklch|oklab|lch|lab)\([^()]*\)|#[\da-f]{3,8}\b/gi;
   const colors = new Map();
+  const inlineColorKeys = new WeakMap();
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -47,8 +48,21 @@ static const char *DARK_MODE_JS = R"JS(
   let rules = new Map();
   const pending = new Set();
   let frame = null;
+  let timer = null;
   let themeDirty = false;
+  let fullRepaint = false;
   let nativeDark = null;
+  let lastScroll = 0;
+
+  function styleColorKey(element) {
+    const s = element.style;
+    if (!s || !s.length) return '';
+    return `${s.backgroundColor}|${s.backgroundImage}|${s.color}|${s.borderColor}|${s.borderTopColor}|${s.borderRightColor}|${s.borderBottomColor}|${s.borderLeftColor}|${s.outlineColor}|${s.webkitTextFillColor}`;
+  }
+
+  function inVideoPlayer(element) {
+    return Boolean(element.closest && element.closest('.html5-video-player, ytd-player'));
+  }
 
   function parseColor(value) {
     if (!value || value === 'none' || value === 'transparent') return null;
@@ -168,13 +182,40 @@ static const char *DARK_MODE_JS = R"JS(
     return { original, color, background, mappedImage, photo, textClip };
   }
 
-  // Inspect the page with our stylesheet disabled. Large app shells can paint
-  // the viewport while both HTML and BODY are transparent.
+  // Inspect the page with our stylesheet disabled. Check explicit opaque
+  // canvas surfaces (html, body, or a full-viewport app shell) before sampling
+  // viewport points so black video players or dark thumbnails never flip a
+  // light page back to light mode while scrolling.
   function pageIsDark() {
-    const width = document.documentElement.clientWidth;
-    const height = document.documentElement.clientHeight;
-    const schemes = getComputedStyle(root()).colorScheme.split(' ');
+    const html = root();
+    const body = document.body;
+    const width = html.clientWidth;
+    const height = html.clientHeight;
+    const schemes = getComputedStyle(html).colorScheme.split(' ');
     const darkCanvas = schemes.includes('dark') && (scheme.matches || !schemes.includes('light'));
+
+    function opaqueBackground(element) {
+      if (!element) return null;
+      const color = parseColor(getComputedStyle(element).backgroundColor);
+      return color && color[3] >= 0.9 ? color : null;
+    }
+
+    let shellBg = null;
+    if (body && width > 0 && height > 0) {
+      for (const child of body.children) {
+        if (ignored.test(child.localName) || media.test(child.localName)) continue;
+        const bg = opaqueBackground(child);
+        if (bg && child.clientWidth >= width * 0.8 && child.clientHeight >= height * 0.6) {
+          shellBg = bg;
+          break;
+        }
+      }
+    }
+
+    const explicitBg = shellBg || opaqueBackground(body) || opaqueBackground(html);
+    if (explicitBg) return luminance(explicitBg) < 0.12;
+    if (html.hasAttribute('dark') && darkCanvas) return true;
+
     const defaultSurface = { background: darkCanvas ? base : white, photo: false };
     const cache = new WeakMap();
     function originalSurface(element) {
@@ -184,12 +225,14 @@ static const char *DARK_MODE_JS = R"JS(
       return cache.get(element);
     }
 
-    const canvas = originalSurface(document.body || root()).background;
+    const canvas = originalSurface(body || html).background;
     let dark = 0, light = 0;
     for (const x of [0.2, 0.5, 0.8]) {
       for (const y of [0.2, 0.5, 0.8]) {
-        const hit = document.elementFromPoint(width * x, height * y);
-        const painted = originalSurface(hit || document.body || root()).background;
+        let hit = document.elementFromPoint(width * x, height * y);
+        while (hit && (media.test(hit.localName) || inVideoPlayer(hit)))
+          hit = hit.parentElement;
+        const painted = originalSurface(hit || body || html).background;
         if (luminance(painted) < 0.12) ++dark;
         else ++light;
       }
@@ -236,6 +279,8 @@ static const char *DARK_MODE_JS = R"JS(
   function readElement(element, cache) {
     if (!element.isConnected || ignored.test(element.localName) || element.namespaceURI !== 'http://www.w3.org/1999/xhtml')
       return null;
+    if (inVideoPlayer(element)) return null;
+    inlineColorKeys.set(element, styleColorKey(element));
 
     function convertedSurface(node) {
       if (!node) return { background: base, photo: false };
@@ -293,21 +338,32 @@ static const char *DARK_MODE_JS = R"JS(
   }
 
   function enqueue(element) {
-    if (element?.nodeType === Node.ELEMENT_NODE && element.isConnected) pending.add(element);
+    if (element?.nodeType === Node.ELEMENT_NODE && element.isConnected && !inVideoPlayer(element))
+      pending.add(element);
   }
 
   function run() {
     frame = null;
     if (!enabled) return;
+
+    const scrolling = performance.now() - lastScroll < 160;
+    const checkTheme = themeDirty && (nativeDark === null || !scrolling);
+    const hasPending = nativeDark === false && (fullRepaint || pending.size > 0);
+    if (!checkTheme && !hasPending) {
+      if (themeDirty) schedule();
+      return;
+    }
+
     sheet.disabled = true;
     const updates = [];
     try {
-      if (themeDirty) {
+      if (checkTheme) {
         themeDirty = false;
         const dark = pageIsDark();
         if (nativeDark !== dark) {
           clearPaint();
           nativeDark = dark;
+          fullRepaint = false;
           if (!dark) {
             // Supply a canvas color for transparent documents. Authored root
             // backgrounds are transformed by the same rules as other surfaces.
@@ -316,7 +372,11 @@ static const char *DARK_MODE_JS = R"JS(
           }
         }
       }
-      if (!nativeDark) {
+      if (nativeDark === false) {
+        if (fullRepaint) {
+          fullRepaint = false;
+          enqueue(root());
+        }
         const cache = new WeakMap();
         // Take one snapshot of authored styles and paint it atomically. A
         // partial pass can leave dark text on a newly darkened ancestor.
@@ -327,69 +387,130 @@ static const char *DARK_MODE_JS = R"JS(
           if (parent) continue;
           const walker = document.createTreeWalker(subtree, NodeFilter.SHOW_ELEMENT, {
             acceptNode: element => ignored.test(element.localName) || media.test(element.localName) ||
-              element.namespaceURI !== 'http://www.w3.org/1999/xhtml' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+              element.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+              element.classList?.contains('html5-video-player') || element.localName === 'ytd-player'
+              ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
           });
           for (let element = subtree; element; element = walker.nextNode()) {
             updates.push([element, readElement(element, cache)]);
           }
         }
         pending.clear();
+      } else {
+        pending.clear();
+        fullRepaint = false;
       }
     } finally {
       sheet.disabled = nativeDark !== false;
     }
     for (const [element, paint] of updates) writeElement(element, paint);
+    if (themeDirty) schedule();
   }
 
   function schedule() {
-    if (enabled && frame === null) frame = requestAnimationFrame(run);
+    if (!enabled || frame !== null || timer !== null) return;
+    if (nativeDark === null) {
+      frame = requestAnimationFrame(run);
+      return;
+    }
+    const delay = (performance.now() - lastScroll < 160) ? 180 : 80;
+    timer = setTimeout(() => {
+      timer = null;
+      if (enabled && frame === null) frame = requestAnimationFrame(run);
+    }, delay);
   }
 
-  function refresh() {
+  function refresh(repaintAll = false) {
     if (!sheet) return;
     themeDirty = true;
-    if (nativeDark === false) enqueue(root());
+    if (repaintAll && nativeDark === false) fullRepaint = true;
     schedule();
   }
 
+  function onScroll() {
+    lastScroll = performance.now();
+  }
+
   function stylesheetLoaded(event) {
-    if (event.target.matches?.('link[rel~="stylesheet"]')) refresh();
+    if (event.target.matches?.('link[rel~="stylesheet"]')) refresh(true);
+  }
+
+  function isStylesheetNode(node) {
+    return node.nodeType === Node.ELEMENT_NODE &&
+           (node.localName === 'style' || node.matches?.('link[rel~="stylesheet"]'));
   }
 
   const observer = new MutationObserver(mutations => {
-    for (const { type, target, attributeName, addedNodes } of mutations) {
+    for (const { type, target, attributeName, addedNodes, removedNodes } of mutations) {
       if (attributeName === attribute) continue;
       const element = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
       if (!element) continue;
-      if (element.closest('head,style') || element === root() ||
-          (element === document.body && type === 'attributes')) {
-        refresh();
-      } else if (type === 'attributes') {
-        if (!/^(class|id|style|hidden|open|data-)/.test(attributeName)) continue;
-        if (nativeDark === false) enqueue(element);
-        // A theme switch can also be implemented on an outer app wrapper.
-        if (element.parentElement === document.body || element.parentElement?.parentElement === document.body)
-          themeDirty = true;
+
+      if (element.localName === 'style') {
+        refresh(true);
+        continue;
+      }
+      if (element.localName === 'head') {
+        for (const node of addedNodes) {
+          if (isStylesheetNode(node)) { refresh(true); break; }
+        }
+        for (const node of removedNodes) {
+          if (isStylesheetNode(node)) { refresh(true); break; }
+        }
+        continue;
+      }
+      if (element.closest?.('head')) continue;
+
+      if (element === root() || (element === document.body && type === 'attributes')) {
+        if (type === 'attributes') {
+          if (attributeName === 'style') {
+            const key = styleColorKey(element);
+            if (inlineColorKeys.has(element) && inlineColorKeys.get(element) === key) continue;
+            inlineColorKeys.set(element, key);
+          }
+          refresh(false);
+        }
+        continue;
+      }
+
+      if (inVideoPlayer(element)) continue;
+
+      if (type === 'attributes') {
+        if (nativeDark !== false) continue;
+        if (attributeName === 'style') {
+          const key = styleColorKey(element);
+          if (inlineColorKeys.has(element) && inlineColorKeys.get(element) === key) continue;
+          inlineColorKeys.set(element, key);
+        }
+        enqueue(element);
       } else {
         for (const node of addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE && node.matches('style,link[rel~="stylesheet"]')) refresh();
+          if (isStylesheetNode(node)) refresh(true);
           else if (nativeDark === false) enqueue(node);
         }
-        if (element === document.body || element.parentElement === document.body) themeDirty = true;
       }
     }
-    if (themeDirty || pending.size) schedule();
+    if (themeDirty || fullRepaint || pending.size) schedule();
   });
+
+  function onSchemeChange() {
+    refresh(true);
+  }
 
   function start() {
     if (!enabled || !root() || !document.body || document.body.localName !== 'body') return;
     sheet = new CSSStyleSheet();
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-    observer.observe(root(), { subtree: true, childList: true, attributes: true, characterData: true });
+    observer.observe(root(), {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['class', 'id', 'style', 'hidden', 'open', 'dark', 'theme', 'data-theme', 'data-color-mode', 'data-mode']
+    });
     document.addEventListener('load', stylesheetLoaded, true);
-    scheme.addEventListener('change', refresh);
-    window.addEventListener('resize', refresh);
-    refresh();
+    scheme.addEventListener('change', onSchemeChange);
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    refresh(true);
   }
 
   function enable() {
@@ -403,9 +524,11 @@ static const char *DARK_MODE_JS = R"JS(
     enabled = false;
     document.removeEventListener('DOMContentLoaded', start);
     document.removeEventListener('load', stylesheetLoaded, true);
-    scheme.removeEventListener('change', refresh);
-    window.removeEventListener('resize', refresh);
+    scheme.removeEventListener('change', onSchemeChange);
+    window.removeEventListener('scroll', onScroll, true);
     observer.disconnect();
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     if (sheet) {
@@ -415,6 +538,7 @@ static const char *DARK_MODE_JS = R"JS(
     }
     nativeDark = null;
     themeDirty = false;
+    fullRepaint = false;
   }
 
   window.__kiteDarkMode = { enable, disable };
@@ -440,8 +564,18 @@ static bool webview_allows_dark_mode(WebKitWebView *web_view) {
     return settings_site_dark_mode_enabled(host.c_str());
 }
 
+void dark_mode_apply_webview_background(WebKitWebView *web_view) {
+    if (!web_view)
+        return;
+    bool dark = settings_dark_mode() && webview_allows_dark_mode(web_view);
+    GdkRGBA color = dark ? GdkRGBA{25.0 / 255.0, 26.0 / 255.0, 29.0 / 255.0, 1.0}
+                         : GdkRGBA{1.0, 1.0, 1.0, 1.0};
+    webkit_web_view_set_background_color(web_view, &color);
+}
+
 static void set_webview_dark_mode(WebKitWebView *web_view, bool enable) {
     bool effective = enable && webview_allows_dark_mode(web_view);
+    dark_mode_apply_webview_background(web_view);
     webkit_web_view_evaluate_javascript(web_view, effective ? DARK_MODE_JS : DARK_MODE_DISABLE_JS, -1, NULL, NULL,
                                         NULL, NULL, NULL);
 }
@@ -486,6 +620,7 @@ bool dark_mode_detect_system_preference() {
 void dark_mode_sync_webview(WebKitWebView *web_view) {
     if (!web_view || tab_is_suspended(web_view))
         return;
+    dark_mode_apply_webview_background(web_view);
     const gchar *uri = webkit_web_view_get_uri(web_view);
     if (!uri || g_str_has_prefix(uri, "kite:") || g_str_has_prefix(uri, "about:"))
         return;
@@ -517,8 +652,8 @@ static void sync_native_theme(bool enable) {
         g_object_set(gtk_settings, "gtk-application-prefer-dark-theme", enable, NULL);
     }
 
-    if (browser.main_window) {
-        GtkStyleContext *context = gtk_widget_get_style_context(browser.main_window);
+    if (browser().main_window) {
+        GtkStyleContext *context = gtk_widget_get_style_context(browser().main_window);
         if (enable)
             gtk_style_context_add_class(context, "kite-dark");
         else
@@ -530,9 +665,7 @@ static bool uri_is_internal(const gchar *uri) {
     return uri && g_str_has_prefix(uri, "kite:");
 }
 
-void apply_dark_mode(bool enable) {
-    settings_set_dark_mode(enable);
-    set_dark_mode_script(enable);
+static void apply_window_dark_mode(bool enable) {
     sync_native_theme(enable);
 
     auto apply_to_notebook = [&](GtkWidget *notebook_widget) {
@@ -565,12 +698,27 @@ void apply_dark_mode(bool enable) {
             }
         }
     };
-    apply_to_notebook(browser.notebook);
-    apply_to_notebook(browser.split_notebook);
-    if (browser.ai_webview) {
+    apply_to_notebook(browser().notebook);
+    apply_to_notebook(browser().split_notebook);
+    if (browser().ai_webview) {
         const char *theme_js = enable ? "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(true);"
                                       : "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(false);";
-        webkit_web_view_evaluate_javascript(browser.ai_webview, theme_js, -1, NULL, NULL, NULL, NULL, NULL);
+        webkit_web_view_evaluate_javascript(browser().ai_webview, theme_js, -1, NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+void apply_dark_mode(bool enable) {
+    settings_set_dark_mode(enable);
+    set_dark_mode_script(enable);
+    for (auto *window : browser_windows()) {
+        WindowScope scope(window->main_window);
+        auto *button = window->btn_dark;
+        if (button) {
+            g_signal_handlers_block_by_func(button, (gpointer)on_dark_mode_toggled, nullptr);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), enable);
+            g_signal_handlers_unblock_by_func(button, (gpointer)on_dark_mode_toggled, nullptr);
+        }
+        apply_window_dark_mode(enable);
     }
     save_settings();
 }
@@ -584,10 +732,10 @@ void apply_theme_mode(const char *mode) {
     else if (g_strcmp0(normalized, "system") == 0)
         enable_dark = dark_mode_detect_system_preference();
 
-    if (browser.btn_dark && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser.btn_dark)) != enable_dark) {
-        g_signal_handlers_block_by_func(browser.btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_dark), enable_dark);
-        g_signal_handlers_unblock_by_func(browser.btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
+    if (browser().btn_dark && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser().btn_dark)) != enable_dark) {
+        g_signal_handlers_block_by_func(browser().btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_dark), enable_dark);
+        g_signal_handlers_unblock_by_func(browser().btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
     }
     apply_dark_mode(enable_dark);
 }
@@ -614,10 +762,10 @@ void on_dark_mode_toggled(GtkToggleButton *button, gpointer user_data) {
 }
 
 void toggle_dark_mode() {
-    if (!browser.btn_dark) {
+    if (!browser().btn_dark) {
         apply_dark_mode(!settings_dark_mode());
         return;
     }
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_dark),
-                                 !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser.btn_dark)));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_dark),
+                                 !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser().btn_dark)));
 }

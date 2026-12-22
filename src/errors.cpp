@@ -46,6 +46,7 @@ static void set_tab_error_label(WebKitWebView *web_view, const gchar *text, cons
 
 gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_event, const gchar *failing_uri, GError *error,
                         gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     if (error->domain == WEBKIT_NETWORK_ERROR && error->code == WEBKIT_NETWORK_ERROR_CANCELLED)
         return FALSE;
     if (error->domain == WEBKIT_POLICY_ERROR && error->code == WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
@@ -67,7 +68,7 @@ gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_event, con
 
     set_tab_error_label(web_view, "Failed to load", failing_uri);
     if (web_view == get_active_webview()) {
-        gtk_window_set_title(GTK_WINDOW(browser.main_window), "Failed to load");
+        gtk_window_set_title(GTK_WINDOW(browser().main_window), "Failed to load");
         update_reload_button(web_view);
         update_progress(web_view);
     }
@@ -76,13 +77,14 @@ gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_event, con
 
 gboolean on_load_failed_with_tls_errors(WebKitWebView *web_view, const gchar *failing_uri, GTlsCertificate *certificate,
                                         GTlsCertificateFlags errors, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     show_error_page(web_view, failing_uri, "Insecure connection",
                     "The certificate presented by this site could not be verified, "
                     "so the connection was not established.");
 
     set_tab_error_label(web_view, "Insecure connection", failing_uri);
     if (web_view == get_active_webview()) {
-        gtk_window_set_title(GTK_WINDOW(browser.main_window), "Insecure connection");
+        gtk_window_set_title(GTK_WINDOW(browser().main_window), "Insecure connection");
         update_reload_button(web_view);
         update_progress(web_view);
     }
@@ -90,6 +92,7 @@ gboolean on_load_failed_with_tls_errors(WebKitWebView *web_view, const gchar *fa
 }
 
 void on_web_process_terminated(WebKitWebView *web_view, WebKitWebProcessTerminationReason reason, gpointer user_data) {
+    WindowScope scope(GTK_WIDGET(web_view));
     if (reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API && tab_is_suspended(web_view))
         return;
 
@@ -103,7 +106,7 @@ void on_web_process_terminated(WebKitWebView *web_view, WebKitWebProcessTerminat
 
     set_tab_error_label(web_view, "Crashed", message);
     if (web_view == get_active_webview()) {
-        gtk_window_set_title(GTK_WINDOW(browser.main_window), "Page crashed");
+        gtk_window_set_title(GTK_WINDOW(browser().main_window), "Page crashed");
         update_reload_button(web_view);
         update_progress(web_view);
     }

@@ -1,3 +1,4 @@
+#include "collections.h"
 #include "command_palette.h"
 
 #include <gdk/gdkkeysyms.h>
@@ -57,6 +58,9 @@ void add_action(std::vector<CommandItem> &items, const char *id, const char *tit
 
 std::vector<CommandItem> action_items() {
     std::vector<CommandItem> items;
+    add_action(items, "new-window", "New window", "Ctrl+N");
+    add_action(items, "move-window", "Move tab to new window", "Keep this page open");
+    add_action(items, "bookmark-bar", "Toggle bookmark bar", "Ctrl+Alt+B");
     add_action(items, "new-tab", "New tab", "Ctrl+T");
     add_action(items, "new-incognito", "New incognito tab", "Ctrl+Shift+P");
     add_action(items, "close-tab", "Close current tab", "Ctrl+W");
@@ -71,6 +75,12 @@ std::vector<CommandItem> action_items() {
     add_action(items, "ai-summarize", "Summarize current page with AI", "Extract page text and summarize");
     add_action(items, "ai-ask-page", "Ask AI about current page", "Attach active page text to AI chat");
     add_action(items, "sleep-tabs", "Sleep inactive tabs", "Suspend background tabs to free memory");
+    if (!webview_is_incognito(get_active_webview())) {
+        add_action(items, "reading-save", "Save to reading list", "Highlight selection and edit notes · Ctrl+Alt+R");
+        add_action(items, "reading-list", "Open reading list", "Notes and highlights");
+        if (!profile_is_guest())
+            add_action(items, "passwords", "Manage passwords", "Save, fill or forget this site's login");
+    }
     add_action(items, "reader-mode", "Toggle reader mode", "Distraction-free article view (F8)");
     add_action(items, "vertical-tabs", "Toggle vertical tabs", "Move tab strip to the left side (Ctrl+Shift+B)");
     add_action(items, "dark-mode", "Toggle dark mode", "F9");
@@ -104,7 +114,7 @@ void prompt_save_tab_group() {
         return;
 
     GtkWidget *dialog = gtk_dialog_new_with_buttons(
-        "Save tab group", GTK_WINDOW(browser.main_window),
+        "Save tab group", GTK_WINDOW(browser().main_window),
         static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
         "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, nullptr);
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
@@ -157,7 +167,19 @@ void execute_item(const CommandItem &item) {
     }
 
     const std::string &id = item.id;
-    if (id == "new-tab") {
+    if (id == "reading-save") {
+        edit_reading_item();
+    } else if (id == "reading-list") {
+        create_new_tab(KITE_READING_URL);
+    } else if (id == "passwords") {
+        manage_password();
+    } else if (id == "new-window") {
+        create_browser_window();
+    } else if (id == "move-window") {
+        move_tab_to_new_window(get_active_webview());
+    } else if (id == "bookmark-bar") {
+        toggle_bookmark_bar();
+    } else if (id == "new-tab") {
         create_new_tab(KITE_NEWTAB_URL);
         focus_url_bar();
     } else if (id == "new-incognito") {
@@ -171,12 +193,12 @@ void execute_item(const CommandItem &item) {
         if (WebKitWebView *web_view = get_active_webview())
             webkit_web_view_reload(web_view);
     } else if (id == "find") {
-        if (browser.find_box && browser.find_entry) {
+        if (browser().find_box && browser().find_entry) {
             sync_find_bar(get_active_webview());
-            gtk_widget_show(browser.find_box);
-            gtk_widget_grab_focus(browser.find_entry);
-            gtk_editable_select_region(GTK_EDITABLE(browser.find_entry), 0, -1);
-            const gchar *query = gtk_entry_get_text(GTK_ENTRY(browser.find_entry));
+            gtk_widget_show(browser().find_box);
+            gtk_widget_grab_focus(browser().find_entry);
+            gtk_editable_select_region(GTK_EDITABLE(browser().find_entry), 0, -1);
+            const gchar *query = gtk_entry_get_text(GTK_ENTRY(browser().find_entry));
             if (query && *query && get_active_webview())
                 run_find(get_active_webview(), query);
         }
@@ -473,8 +495,8 @@ void show_command_palette() {
     gtk_window_set_title(GTK_WINDOW(window), "Kite — Search tabs and commands");
     gtk_window_set_default_size(GTK_WINDOW(window), 680, 480);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
-    if (browser.main_window)
-        gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(browser.main_window));
+    if (browser().main_window)
+        gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(browser().main_window));
     gtk_window_set_modal(GTK_WINDOW(window), TRUE);
     gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(window), "kite-command-window");
