@@ -23,6 +23,7 @@ std::vector<OmniboxSuggestion> builtin_pages() {
         {OmniboxKind::Page, "Extensions", KITE_EXTENSIONS_URL, "Kite page"},
         {OmniboxKind::Page, "Profiles", KITE_PROFILES_URL, "Kite page"},
         {OmniboxKind::Page, "Sync", KITE_SYNC_URL, "Kite page"},
+        {OmniboxKind::Page, "Site data & privacy", KITE_SITES_URL, "Cookies, storage, permissions, and site settings"},
         {OmniboxKind::Page, "Settings", KITE_SETTINGS_URL, "Kite page"},
     };
 }

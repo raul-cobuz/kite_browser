@@ -5,6 +5,7 @@
 #include <glib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "flash.h"
 #include "history.h"
 #include "i18n.h"
+#include "privacy.h"
 #include "profile.h"
 #include "settings.h"
 #include "privacy_tools.h"
@@ -1676,6 +1678,52 @@ body.newtab-page.custom-bg::after {
   outline-offset: 2px;
   border-radius: 14px;
 }
+.site-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 12px 0;
+}
+.site-checks .settings-check { margin: 0; }
+.site-list { display: flex; flex-direction: column; gap: 12px; }
+.site-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.site-host { font-size: 15px; word-break: break-word; }
+.site-origins { margin-top: 3px; color: var(--muted); font-size: 12px; word-break: break-all; }
+.site-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.site-metric-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.site-metric-val { font-size: 12.5px; color: var(--text); word-break: break-word; }
+.site-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.site-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.site-pill.warn { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 )CSS") + kAvatarCss;
 
 static const char *SEARCH_JS = R"JS(
@@ -1811,6 +1859,7 @@ static std::string topbar(bool incognito) {
                 "<a href=\"kite://extensions\">" + html_escape(kite_tr("Extensions")) + "</a>"
                 "<a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) + "</a>"
                 "<a href=\"kite://sync\">" + html_escape(kite_tr("Sync")) + "</a>"
+                "<a href=\"kite://sites\">" + html_escape(kite_tr("Site data")) + "</a>"
                 "<a href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a></nav>";
     }
     return html + R"HTML(</header><script>
@@ -3612,6 +3661,241 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
     return page_shell(kite_tr("Sync"), body, "content-page", false);
 }
 
+static std::string format_site_bytes(guint64 bytes) {
+    if (bytes == 0)
+        return "0 B";
+    g_autofree gchar *formatted = g_format_size(bytes);
+    return formatted ? formatted : "0 B";
+}
+
+static std::string sites_page(bool incognito, const std::string &path, const gchar *query) {
+    if (incognito) {
+        return page_shell(
+            kite_tr("Site data & privacy"),
+            topbar(true) +
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Site data & privacy")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Site data and permissions are not stored or managed in incognito tabs.")) +
+                "</div></main>",
+            "content-page incognito-page", true);
+    }
+
+    std::string notice;
+    if (path == "/clear") {
+        SiteClearOptions opts;
+        opts.host = query_param(query, "host");
+        opts.range = site_clear_range_from_string(query_param(query, "range"));
+        bool clear_all = query_param(query, "all") == "1";
+        opts.cookies = clear_all || query_param(query, "cookies") == "1";
+        opts.storage = clear_all || query_param(query, "storage") == "1";
+        opts.permissions = clear_all || query_param(query, "permissions") == "1";
+        opts.zoom = clear_all || query_param(query, "zoom") == "1";
+        opts.content_exceptions = clear_all || query_param(query, "exceptions") == "1";
+
+        if (!opts.cookies && !opts.storage && !opts.permissions && !opts.zoom && !opts.content_exceptions) {
+            notice = notice_box(html_escape(kite_tr("Select at least one category to clear.")));
+        } else {
+            SiteClearResult res = site_data_clear(opts);
+            if (!res.ok) {
+                notice = notice_box(html_escape(kite_tr("Could not clear all site data:")) + " " +
+                                    html_escape(res.error.empty() ? kite_tr("unknown error") : res.error));
+            } else if (!opts.host.empty()) {
+                notice = notice_box(html_escape(kite_tr("Cleared site data for")) + " <strong>" +
+                                    html_escape(opts.host) + "</strong>.");
+            } else {
+                notice = notice_box(html_escape(kite_tr("Selected site data cleared.")));
+            }
+        }
+    }
+
+    std::vector<SiteDataEntry> entries = site_data_collect();
+    std::string body = topbar(false);
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Site data & privacy")) +
+            "<span class=\"count\">" + std::to_string(entries.size()) + " " +
+            html_escape(entries.size() == 1 ? kite_tr("site") : kite_tr("sites")) + "</span></h1></div>" +
+            notice;
+
+    body += "<section class=\"settings-card\" id=\"clear-site-data\"><h2>" +
+            html_escape(kite_tr("Clear site data")) + "</h2><p>" +
+            html_escape(kite_tr("Time range applies to cookies, storage, and cache. Selected permissions, zoom levels, and content exceptions are cleared in full.")) +
+            "</p><form id=\"site-clear-form\" action=\"kite://sites/clear\" method=\"get\">"
+            "<div class=\"settings-form\">"
+            "<select id=\"clear-range\" name=\"range\" aria-label=\"" +
+            html_escape(kite_tr("Time range")) + "\">"
+            "<option value=\"hour\">" + html_escape(kite_tr("Last hour")) + "</option>"
+            "<option value=\"day\">" + html_escape(kite_tr("Last 24 hours")) + "</option>"
+            "<option value=\"week\">" + html_escape(kite_tr("Last 7 days")) + "</option>"
+            "<option value=\"month\">" + html_escape(kite_tr("Last 4 weeks")) + "</option>"
+            "<option value=\"all\" selected>" + html_escape(kite_tr("All time")) + "</option>"
+            "</select>"
+            "<button class=\"btn danger\" id=\"clear-selected-btn\" type=\"submit\">" +
+            html_escape(kite_tr("Clear selected data")) + "</button></div>"
+            "<div class=\"site-checks\">"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cookies\" value=\"1\" checked><span>" +
+            html_escape(kite_tr("Cookies")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"storage\" value=\"1\" checked><span>" +
+            html_escape(kite_tr("Storage & Cache")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"permissions\" value=\"1\"><span>" +
+            html_escape(kite_tr("Permissions")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"zoom\" value=\"1\"><span>" +
+            html_escape(kite_tr("Zoom levels")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"exceptions\" value=\"1\"><span>" +
+            html_escape(kite_tr("Content exceptions")) + "</span></label>"
+            "</div></form></section>";
+
+    if (entries.empty()) {
+        body += "<div class=\"empty-state\">" +
+                html_escape(kite_tr("No stored cookies, site storage, permissions, zoom levels, or exceptions yet.")) +
+                "</div>";
+    } else {
+        body += "<div class=\"collection-tools\"><input id=\"site-filter\" type=\"search\" placeholder=\"" +
+                html_escape(kite_tr("Filter sites by host or setting…")) +
+                "\" autocomplete=\"off\"><output id=\"site-filter-count\">" +
+                std::to_string(entries.size()) + " " +
+                html_escape(entries.size() == 1 ? kite_tr("site") : kite_tr("sites")) +
+                "</output></div>";
+        body += "<section class=\"site-list\" id=\"site-list\">";
+        for (const auto &entry : entries) {
+            body += "<article class=\"settings-card site-card\" data-host=\"" + html_escape(entry.host) + "\">"
+                    "<div class=\"site-head\"><div><strong class=\"site-host\">" + html_escape(entry.host) +
+                    "</strong>";
+            if (!entry.origins.empty()) {
+                body += "<div class=\"site-origins\">";
+                for (size_t i = 0; i < entry.origins.size(); ++i) {
+                    if (i > 0)
+                        body += " · ";
+                    body += html_escape(entry.origins[i]);
+                }
+                body += "</div>";
+            }
+            body += "</div><form class=\"site-clear-one\" action=\"kite://sites/clear\" method=\"get\">"
+                    "<input type=\"hidden\" name=\"host\" value=\"" + html_escape(entry.host) + "\">"
+                    "<input type=\"hidden\" name=\"all\" value=\"1\">"
+                    "<button class=\"btn danger clear-site-btn\" type=\"submit\">" +
+                    html_escape(kite_tr("Clear site")) + "</button></form></div>";
+
+            body += "<div class=\"site-meta-grid\">";
+
+            // Cookies
+            body += "<div><div class=\"site-metric-label\">" + html_escape(kite_tr("Cookies")) +
+                    "</div><div class=\"site-metric-val\">";
+            if (entry.cookie_count > 0) {
+                body += std::to_string(entry.cookie_count) + " " +
+                        html_escape(entry.cookie_count == 1 ? kite_tr("cookie") : kite_tr("cookies"));
+                if (entry.cookie_bytes > 0)
+                    body += " (" + html_escape(format_site_bytes(entry.cookie_bytes)) + ")";
+            } else if (entry.has_webkit_cookies) {
+                body += html_escape(kite_tr("Cookies stored"));
+                if (entry.cookie_bytes > 0)
+                    body += " (" + html_escape(format_site_bytes(entry.cookie_bytes)) + ")";
+            } else {
+                body += html_escape(kite_tr("None"));
+            }
+            body += "</div></div>";
+
+            // Storage & Cache
+            body += "<div><div class=\"site-metric-label\">" + html_escape(kite_tr("Storage & Cache")) +
+                    "</div><div class=\"site-metric-val\">";
+            if (entry.storage_bytes > 0 || !entry.data_types.empty()) {
+                body += html_escape(format_site_bytes(entry.storage_bytes));
+                if (!entry.data_types.empty()) {
+                    body += "<div class=\"site-pills\">";
+                    for (const auto &dt : entry.data_types)
+                        body += "<span class=\"site-pill\">" + html_escape(dt) + "</span>";
+                    body += "</div>";
+                }
+            } else {
+                body += html_escape(kite_tr("None"));
+            }
+            body += "</div></div>";
+
+            // Permissions
+            body += "<div><div class=\"site-metric-label\">" + html_escape(kite_tr("Permissions")) +
+                    "</div><div class=\"site-metric-val\">";
+            if (entry.permissions.empty()) {
+                body += html_escape(kite_tr("None"));
+            } else {
+                body += "<div class=\"site-pills\">";
+                for (const auto &perm : entry.permissions) {
+                    body += "<span class=\"site-pill\">" + html_escape(perm.type) + ": " +
+                            html_escape(perm.allow ? kite_tr("allow") : kite_tr("deny")) + "</span>";
+                }
+                body += "</div>";
+            }
+            body += "</div></div>";
+
+            // Zoom level
+            body += "<div><div class=\"site-metric-label\">" + html_escape(kite_tr("Zoom level")) +
+                    "</div><div class=\"site-metric-val\">";
+            if (entry.zoom_entries.empty()) {
+                body += html_escape(kite_tr("Default (100%)"));
+            } else {
+                body += "<div class=\"site-pills\">";
+                for (const auto &[z_origin, level] : entry.zoom_entries) {
+                    int pct = static_cast<int>(std::lround(level * 100.0));
+                    body += "<span class=\"site-pill\" title=\"" + html_escape(z_origin) + "\">" +
+                            std::to_string(pct) + "%</span>";
+                }
+                body += "</div>";
+            }
+            body += "</div></div>";
+
+            // Content exceptions
+            body += "<div><div class=\"site-metric-label\">" + html_escape(kite_tr("Content exceptions")) +
+                    "</div><div class=\"site-metric-val\">";
+            std::vector<std::string> ex_labels;
+            if (entry.adblock_disabled)
+                ex_labels.push_back(kite_tr("Adblock off"));
+            if (entry.dark_mode_disabled)
+                ex_labels.push_back(kite_tr("Dark mode off"));
+            if (entry.http_allowed)
+                ex_labels.push_back(kite_tr("HTTP allowed"));
+            if (entry.js_disabled)
+                ex_labels.push_back(kite_tr("JavaScript off"));
+            if (entry.images_disabled)
+                ex_labels.push_back(kite_tr("Images off"));
+            if (ex_labels.empty()) {
+                body += html_escape(kite_tr("None"));
+            } else {
+                body += "<div class=\"site-pills\">";
+                for (const auto &lbl : ex_labels)
+                    body += "<span class=\"site-pill warn\">" + html_escape(lbl) + "</span>";
+                body += "</div>";
+            }
+            body += "</div></div>";
+
+            body += "</div></article>";
+        }
+        body += "</section>";
+        body += R"JS(<script>
+(() => {
+  const input = document.getElementById('site-filter');
+  const out = document.getElementById('site-filter-count');
+  const cards = Array.from(document.querySelectorAll('.site-card'));
+  if (!input || !out) return;
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    let shown = 0;
+    for (const card of cards) {
+      const match = !q || card.textContent.toLowerCase().includes(q);
+      card.hidden = !match;
+      if (match) shown++;
+    }
+    out.textContent = shown + (shown === 1 ? ' site' : ' sites');
+  });
+})();
+</script>)JS";
+    }
+
+    body += "</main><footer class=\"page-footer\">"
+            "<a href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a>"
+            "<a href=\"kite://history\">" + html_escape(kite_tr("History")) + "</a>"
+            "<span>" + html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Site data & privacy"), body, "content-page", false);
+}
+
 static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar *query) {
     bool sidebar = query_param(query, "sidebar") == "1";
     std::string token = ai_chat_register_view(web_view);
@@ -4467,6 +4751,8 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
         html = sync_page(incognito, path_name, query);
     else if (host_name == "settings")
         html = settings_page(incognito, path_name, query);
+    else if (host_name == "sites")
+        html = sites_page(incognito, path_name, query);
     else if (host_name == "ai")
         html = ai_page(web_view, incognito, query);
     else
