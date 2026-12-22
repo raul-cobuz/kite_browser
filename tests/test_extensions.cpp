@@ -2,14 +2,19 @@
 #include "app_context.h"
 #include "browser_window.h"
 #include "extensions.h"
+#include "kite_pages.h"
+#include "kite_urls.h"
+#include "privacy.h"
 #include "profile.h"
 #include "settings.h"
+#include "url_utils.h"
 
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <gdk/gdkkeysyms.h>
+#include <jsc/jsc.h>
 #include <libsoup/soup.h>
 #include <string>
 #include <vector>
@@ -41,6 +46,14 @@ void serve_page(SoupServer *, SoupServerMessage *message, const char *path, GHas
     } else if (g_str_equal(path, "/allowed.js")) {
         mime = "application/javascript";
         page = "window.__dnrAllowedLoaded = true;";
+    } else if (g_str_equal(path, "/site-seed")) {
+        soup_message_headers_append(soup_server_message_get_response_headers(message), "Set-Cookie",
+                                    "kite_seed=1; Path=/; Max-Age=3600");
+        page = R"HTML(<!DOCTYPE html><html><head><title>SEEDING</title></head><body><script>
+            document.cookie = 'kite_client=1; path=/; max-age=3600';
+            localStorage.setItem('kite_test_key', 'kite_test_val');
+            document.title = 'SEED_DONE';
+        </script></body></html>)HTML";
     } else if (g_str_equal(path, "/dnr-test")) {
         page = R"HTML(<html><head>
             <script src="/blocked.js"></script>
@@ -167,6 +180,34 @@ gboolean intercept_retry(WebKitWebView *, WebKitPolicyDecision *decision, WebKit
     return TRUE;
 }
 
+struct JsEvalState {
+    bool done = false;
+    std::string value;
+};
+
+std::string eval_js_string(WebKitWebView *web_view, const char *script) {
+    JsEvalState state;
+    webkit_web_view_evaluate_javascript(
+        web_view, script, -1, nullptr, nullptr, nullptr,
+        [](GObject *source, GAsyncResult *res, gpointer user_data) {
+            auto *st = static_cast<JsEvalState *>(user_data);
+            GError *err = nullptr;
+            g_autoptr(JSCValue) val =
+                webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), res, &err);
+            if (err) {
+                g_error_free(err);
+            } else if (val && jsc_value_is_string(val)) {
+                g_autofree gchar *str = jsc_value_to_string(val);
+                if (str)
+                    st->value = str;
+            }
+            st->done = true;
+        },
+        &state);
+    g_assert_true(wait_for([&] { return state.done; }));
+    return state.value;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -182,6 +223,7 @@ int main(int argc, char **argv) {
     load_settings();
     init_adblocker();
     app_context_init();
+    init_kite_pages(app_webkit_context());
     std::string dir = std::string(extensions_directory()) + "/fixture";
     g_assert_cmpint(g_mkdir_with_parents(dir.c_str(), 0700), ==, 0);
     write_file(dir + "/manifest.json", R"({
@@ -410,6 +452,95 @@ int main(int argc, char **argv) {
         load_settings();
         g_assert_cmpint(settings_google_fallback(), ==, response == GTK_RESPONSE_YES);
     }
+
+    // Smoke test kite://sites dashboard: seed cookies/localStorage, permissions, zoom, and content exceptions.
+    std::string seed_url = std::string(url) + "site-seed";
+    webkit_web_view_load_uri(view, seed_url.c_str());
+    g_assert_true(wait_for([&] {
+        const char *title = webkit_web_view_get_title(view);
+        return title && g_str_equal(title, "SEED_DONE") && !webkit_web_view_is_loading(view);
+    }));
+
+    std::string seed_origin = url_origin(seed_url, true);
+    std::string seed_host = url_host(seed_url);
+    remember_permission_decision("notifications", seed_origin.c_str(), TRUE);
+    settings_set_site_zoom(seed_origin.c_str(), 1.25);
+    set_site_content("disable_javascript", seed_host, false);
+    settings_set_site_adblock_enabled(seed_host.c_str(), false);
+    save_settings();
+
+    g_assert_true(wait_for([&] {
+        for (const auto &entry : site_data_collect()) {
+            if (entry.host == seed_host &&
+                (!entry.data_types.empty() || entry.cookie_count > 0 || entry.has_webkit_cookies))
+                return true;
+        }
+        return false;
+    }));
+
+    webkit_web_view_load_uri(view, KITE_SITES_URL);
+    g_assert_true(wait_for([&] {
+        const char *cur = webkit_web_view_get_uri(view);
+        return cur && g_str_has_prefix(cur, KITE_SITES_URL) && !webkit_web_view_is_loading(view);
+    }));
+
+    std::string dom_check = eval_js_string(view, R"JS((() => {
+        const card = document.querySelector('.site-card[data-host="127.0.0.1"]');
+        if (!card) return 'NO_CARD';
+        const text = card.innerText || card.textContent || '';
+        const checks = ['127.0.0.1', 'notifications', '125%', 'Adblock off', 'JavaScript off'];
+        for (const c of checks) {
+            if (!text.includes(c)) return 'MISSING:' + c + ' IN:' + text;
+        }
+        if (!text.includes('Cookies') && !text.includes('Local Storage') && !text.includes('cookie'))
+            return 'MISSING_STORAGE IN:' + text;
+        return 'DOM_OK';
+    })())JS");
+    g_assert_cmpstr(dom_check.c_str(), ==, "DOM_OK");
+
+    std::string click_res = eval_js_string(view, R"JS((() => {
+        const btn = document.querySelector('.site-card[data-host="127.0.0.1"] button.clear-site-btn');
+        if (!btn) return 'NO_BTN';
+        btn.click();
+        return 'CLICKED';
+    })())JS");
+    g_assert_cmpstr(click_res.c_str(), ==, "CLICKED");
+    g_assert_true(wait_for([&] {
+        const char *cur = webkit_web_view_get_uri(view);
+        return cur && g_str_has_prefix(cur, "kite://sites/clear") && !webkit_web_view_is_loading(view);
+    }));
+
+    std::string cleared_dom = eval_js_string(view, R"JS((() => {
+        const card = document.querySelector('.site-card[data-host="127.0.0.1"]');
+        if (card) return 'CARD_STILL_PRESENT';
+        const notice = document.querySelector('.notice');
+        if (!notice || !notice.textContent.includes('127.0.0.1')) return 'NO_NOTICE';
+        return 'CLEARED_OK';
+    })())JS");
+    g_assert_cmpstr(cleared_dom.c_str(), ==, "CLEARED_OK");
+    g_assert_cmpint(get_permission_decision("notifications", seed_origin.c_str()), ==, -1);
+    g_assert_cmpfloat(settings_site_zoom(seed_origin.c_str()), ==, 1.0);
+    g_assert_true(settings_site_adblock_enabled(seed_host.c_str()));
+    g_assert_true(site_content_enabled("disable_javascript", seed_host));
+
+    // Exercise the global clear form with a bounded time range as well.
+    std::string global_click = eval_js_string(view, R"JS((() => {
+        const form = document.getElementById('site-clear-form');
+        const range = document.getElementById('clear-range');
+        const btn = document.getElementById('clear-selected-btn');
+        if (!form || !range || !btn) return 'NO_FORM';
+        range.value = 'hour';
+        btn.click();
+        return 'GLOBAL_CLICKED';
+    })())JS");
+    g_assert_cmpstr(global_click.c_str(), ==, "GLOBAL_CLICKED");
+    g_assert_true(wait_for([&] {
+        const char *cur = webkit_web_view_get_uri(view);
+        return cur && g_str_has_prefix(cur, "kite://sites/clear") &&
+               std::string(cur).find("range=hour") != std::string::npos &&
+               !webkit_web_view_is_loading(view);
+    }));
+
     profile_cleanup_guest();
     std::filesystem::remove_all(tmp);
 }

@@ -92,6 +92,7 @@ std::vector<CommandItem> action_items() {
     add_action(items, "history", "Open history", "Ctrl+H");
     add_action(items, "bookmarks", "Open bookmarks", "Ctrl+Shift+O");
     add_action(items, "settings", "Open settings", "Search and start page");
+    add_action(items, "sites", "Open site data & privacy", "Cookies, storage, permissions, and site settings");
     add_action(items, "extensions", "Open extensions", "Manage extensions");
     add_action(items, "profiles", "Open profiles", "Switch or create a profile");
     add_action(items, "sync", "Open sync", "Shared folder sync");
@@ -246,6 +247,8 @@ void execute_item(const CommandItem &item) {
         create_new_tab(KITE_BOOKMARKS_URL);
     } else if (id == "settings") {
         create_new_tab(KITE_SETTINGS_URL);
+    } else if (id == "sites") {
+        create_new_tab(KITE_SITES_URL);
     } else if (id == "extensions") {
         create_new_tab(KITE_EXTENSIONS_URL);
     } else if (id == "profiles") {
