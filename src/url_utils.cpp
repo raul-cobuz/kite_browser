@@ -43,14 +43,11 @@ std::string google_search_url(const std::string &text) {
 
 std::string search_url_for_engine(const std::string &text, const gchar *engine) {
     std::string name = lower_ascii(engine ? engine : "");
-    std::string query = escape_query(text);
-    if (name == "duckduckgo")
-        return "https://html.duckduckgo.com/html/?q=" + query;
-    if (name == "startpage")
-        return "https://www.startpage.com/sp/search?query=" + query;
-    if (name == "brave")
-        return "https://search.brave.com/search?q=" + query;
-    return google_search_url(text);
+    auto it = search_engines().find(name);
+    if (it == search_engines().end())
+        it = search_engines().find("google");
+    auto target = it->second;
+    return target.replace(target.find("%s"), 2, escape_query(text));
 }
 
 std::string search_url(const std::string &text) {
@@ -65,7 +62,8 @@ const gchar *search_engine_display_name(const gchar *engine) {
         return "Startpage";
     if (name == "brave")
         return "Brave";
-    return "Google";
+    auto it = search_engines().find(name);
+    return name != "google" && it != search_engines().end() ? it->first.c_str() : "Google";
 }
 
 static int hex_value(gchar c) {
@@ -338,17 +336,26 @@ std::string strip_tracking_params(const std::string &url) {
 }
 
 std::string resolve_url_input(const std::string &text) {
-    if (starts_with(text, "!yt "))
-        return "https://www.youtube.com/results?search_query=" + escape_query(text.substr(4));
-    if (starts_with(text, "!gh "))
-        return "https://github.com/search?q=" + escape_query(text.substr(4));
-    if (starts_with(text, "!w "))
-        return "https://en.wikipedia.org/wiki/Special:Search?search=" + escape_query(text.substr(3));
-    if (starts_with(text, "!r "))
-        return "https://www.reddit.com/search/?q=" + escape_query(text.substr(3));
+    if (!text.empty() && text.front() == '!') {
+        auto sep = text.find_first_of(" \t");
+        auto it = search_bangs().find(lower_ascii(text.substr(1, sep - 1)));
+        auto query = sep == std::string::npos ? sep : text.find_first_not_of(" \t", sep);
+        if (it != search_bangs().end() && query != std::string::npos) {
+            auto target = it->second;
+            return target.replace(target.find("%s"), 2, escape_query(text.substr(query)));
+        }
+    }
 
     std::string resolved = normalize_url(text);
     if (settings_strip_tracking_params())
         resolved = strip_tracking_params(resolved);
     return resolved;
+}
+
+bool valid_app_url(const char *url) {
+    if (!url || (!g_str_has_prefix(url, "https://") && !g_str_has_prefix(url, "http://")) ||
+        std::string(url).find_first_of("\r\n\t") != std::string::npos)
+        return false;
+    g_autoptr(GUri) uri = g_uri_parse(url, G_URI_FLAGS_NONE, nullptr);
+    return uri && !g_uri_get_userinfo(uri) && g_uri_get_host(uri) && *g_uri_get_host(uri);
 }

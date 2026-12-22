@@ -1,6 +1,7 @@
 #include "settings.h"
 
 #include "history.h"
+#include "url_utils.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -42,10 +43,21 @@ int main() {
     check(!settings_google_fallback(), "Google fallback defaults to off");
     std::string legacy_dir = std::string(tmp) + "/kite";
     g_mkdir_with_parents(legacy_dir.c_str(), 0700);
-    check(g_file_set_contents((legacy_dir + "/settings.ini").c_str(), "[search]\ngoogle_fallback=true\n", -1, nullptr),
+    check(g_file_set_contents((legacy_dir + "/settings.ini").c_str(),
+                              "[search]\ngoogle_fallback=true\nengine=docs\n"
+                              "[engines]\ndocs=https://docs.test/?q=%s&view=full\nbad=javascript:%s\n"
+                              "[bangs]\nyt=\nlib=https://lib.test/%s\n", -1, nullptr),
           "legacy fallback default written");
     load_settings();
     check(!settings_google_fallback(), "a saved legacy default is not consent");
+    check(search_url("a & b") == "https://docs.test/?q=a%20%26%20b&view=full", "custom search template");
+    check(!search_engines().count("bad"), "unsafe search scheme ignored");
+    check(resolve_url_input("!LIB c++") == "https://lib.test/c%2B%2B", "custom bang");
+    check(!search_bangs().count("yt"), "disable default bang");
+    set_site_content("disable_images", "images.test", false);
+    load_settings();
+    check(!site_content_enabled("disable_images", "images.test") &&
+          site_content_enabled("disable_images", "other.test"), "site preferences persist by host");
     check(settings_restore_session(), "session restore defaults to on");
     check(settings_download_directory() && *settings_download_directory(), "download directory has a default");
     check(settings_site_zoom("https://example.com:443") == 1.0, "site zoom defaults to 100%");

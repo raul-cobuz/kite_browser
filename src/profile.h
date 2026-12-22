@@ -50,3 +50,5 @@ const gchar *profile_cache_dir();
 const gchar *profile_extension_storage_dir();
 const gchar *profile_webkit_data_dir();
 const gchar *profile_webkit_cache_dir();
+
+bool profile_init_app(const std::string &origin, std::string *error);

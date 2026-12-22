@@ -34,6 +34,7 @@ static std::vector<BrowserState *> windows;
 static BrowserState *active_window = nullptr;
 static BrowserState *callback_window = nullptr;
 static bool restoring_windows = false;
+static bool app_process = false;
 
 BrowserState &browser() {
     static BrowserState empty;
@@ -238,6 +239,8 @@ SavedTabGroup capture_tab_group() {
 }
 
 void save_browser_session() {
+    if (app_process)
+        return;
     if (!browser().notebook || browser().restoring_session || restoring_windows || profile_is_guest())
         return;
 
@@ -928,6 +931,16 @@ void update_window_title(WebKitWebView *web_view) {
     if (!browser().main_window)
         return;
 
+    if (!browser().app_origin.empty() && web_view) {
+        const char *uri = tab_effective_uri(web_view);
+        bool compact = uri && url_origin(uri) == browser().app_origin && !split_view_active() &&
+                       gtk_notebook_get_n_pages(GTK_NOTEBOOK(browser().notebook)) == 1;
+        gtk_widget_set_visible(browser().toolbar, !compact);
+        gtk_notebook_set_show_tabs(GTK_NOTEBOOK(browser().notebook), !compact);
+        if (compact)
+            gtk_widget_hide(browser().bookmark_scroll);
+    }
+
     auto title_for = [](WebKitWebView *view) -> std::string {
         if (!view)
             return "";
@@ -974,6 +987,8 @@ void on_progress_changed(GObject *object, GParamSpec *pspec, gpointer user_data)
 }
 
 void focus_url_bar() {
+    if (browser().toolbar)
+        gtk_widget_show(browser().toolbar);
     if (!browser().url_entry)
         return;
     gtk_widget_grab_focus(browser().url_entry);
@@ -1222,46 +1237,6 @@ static void on_print_menu(GtkMenuItem *item, gpointer user_data) {
     print_active_page();
 }
 
-static void on_accel_palette(GtkAccelGroup *group, GObject *object, guint keyval,
-                             GdkModifierType modifier, gpointer user_data) {
-    (void)group;
-    (void)object;
-    (void)keyval;
-    (void)modifier;
-    (void)user_data;
-    show_command_palette();
-}
-
-static void on_accel_print(GtkAccelGroup *group, GObject *object, guint keyval,
-                           GdkModifierType modifier, gpointer user_data) {
-    (void)group;
-    (void)object;
-    (void)keyval;
-    (void)modifier;
-    (void)user_data;
-    print_active_page();
-}
-
-static void on_accel_screenshot_visible(GtkAccelGroup *group, GObject *object, guint keyval,
-                                        GdkModifierType modifier, gpointer user_data) {
-    (void)group;
-    (void)object;
-    (void)keyval;
-    (void)modifier;
-    (void)user_data;
-    screenshot_active_page(false);
-}
-
-static void on_accel_screenshot_full(GtkAccelGroup *group, GObject *object, guint keyval,
-                                     GdkModifierType modifier, gpointer user_data) {
-    (void)group;
-    (void)object;
-    (void)keyval;
-    (void)modifier;
-    (void)user_data;
-    screenshot_active_page(true);
-}
-
 static gboolean on_window_delete(GtkWidget *widget, GdkEvent *event, gpointer user_data) {
     if (windows.size() == 1)
         save_browser_session();
@@ -1312,192 +1287,265 @@ static void on_tab_switched(GtkNotebook *nb, GtkWidget *page, guint page_num, gp
     save_browser_session();
 }
 
-static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data) {
-    active_window = owner_of(widget);
-    if ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_MOD1_MASK) && event->keyval == GDK_KEY_r) {
-        edit_reading_item();
-        return TRUE;
-    }
-    if ((event->state & GDK_CONTROL_MASK) && event->keyval == GDK_KEY_q) {
-        save_browser_session();
-        gtk_main_quit();
-        return TRUE;
-    }
-    if ((event->state & GDK_CONTROL_MASK) && event->keyval == GDK_KEY_n) {
-        create_browser_window();
-        return TRUE;
-    }
-    if ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_MOD1_MASK) && event->keyval == GDK_KEY_b) {
-        toggle_bookmark_bar();
-        return TRUE;
-    }
-    // F12 sau Ctrl+Shift+I pentru Web Inspector
-    if (event->keyval == GDK_KEY_F12 ||
-        ((event->state & GDK_CONTROL_MASK) && (event->state & GDK_SHIFT_MASK) &&
-         (event->keyval == GDK_KEY_I || event->keyval == GDK_KEY_i))) {
-        WebKitWebView *web_view = get_active_webview();
-        if (web_view)
-            webkit_web_inspector_show(webkit_web_view_get_inspector(web_view));
-        return TRUE;
-    }
+static void find_text() {
+    auto *view = get_active_webview();
+    sync_find_bar(view);
+    gtk_widget_show(browser().find_box);
+    gtk_widget_grab_focus(browser().find_entry);
+    gtk_editable_select_region(GTK_EDITABLE(browser().find_entry), 0, -1);
+    auto *text = gtk_entry_get_text(GTK_ENTRY(browser().find_entry));
+    if (*text && view)
+        run_find(view, text);
+}
 
-    // Escape pentru ascunderea barei de Ctrl+F
-    if (event->keyval == GDK_KEY_Escape && browser().find_box && gtk_widget_get_visible(browser().find_box)) {
+struct Shortcut {
+    const char *name;
+    const char *defaults;
+    void (*run)();
+};
+
+static const Shortcut shortcuts[] = {
+    {"new-tab", "<Ctrl>t", [] { create_new_tab(KITE_NEWTAB_URL); focus_url_bar(); }},
+    {"new-window", "<Ctrl>n", [] { create_browser_window(); }},
+    {"incognito", "<Ctrl><Shift>p", [] { create_incognito_tab(KITE_NEWTAB_URL); focus_url_bar(); }},
+    {"close-tab", "<Ctrl>w", close_current_tab},
+    {"reopen", "<Ctrl><Shift>t", [] { reopen_last_closed_tab(); focus_url_bar(); }},
+    {"next-tab", "<Ctrl>Tab", [] { cycle_active_tab(false); }},
+    {"previous-tab", "<Ctrl><Shift>Tab", [] { cycle_active_tab(true); }},
+    {"quit", "<Ctrl>q", [] { save_browser_session(); gtk_main_quit(); }},
+    {"address", "<Ctrl>l", focus_url_bar},
+    {"palette", "<Ctrl>k;<Ctrl><Shift>a", show_command_palette},
+    {"history", "<Ctrl>h", [] { create_new_tab(KITE_HISTORY_URL); focus_url_bar(); }},
+    {"bookmarks", "<Ctrl><Shift>o", [] { create_new_tab(KITE_BOOKMARKS_URL); focus_url_bar(); }},
+    {"bookmark", "<Ctrl>d", [] {
+        if (gtk_widget_get_sensitive(browser().btn_bookmark))
+            gtk_button_clicked(GTK_BUTTON(browser().btn_bookmark));
+    }},
+    {"bookmark-bar", "<Ctrl><Alt>b", toggle_bookmark_bar},
+    {"reading-list", "<Ctrl><Alt>r", edit_reading_item},
+    {"reader", "F8", toggle_reader_mode},
+    {"dark-mode", "F9;<Ctrl><Shift>d", toggle_dark_mode},
+    {"split", "<Ctrl>backslash", toggle_split_view},
+    {"vertical-tabs", "<Ctrl><Shift>b", toggle_vertical_tabs},
+    {"ai", "<Ctrl><Shift>l", toggle_ai_sidebar},
+    {"print", "<Ctrl>p", print_active_page},
+    {"screenshot", "<Ctrl><Shift>s", [] { screenshot_active_page(false); }},
+    {"full-screenshot", "<Ctrl><Shift>e", [] { screenshot_active_page(true); }},
+    {"find", "<Ctrl>f;<Ctrl><Shift>f", find_text},
+    {"reload", "<Ctrl>r;<Ctrl><Shift>r", [] { if (auto *v = get_active_webview()) webkit_web_view_reload(v); }},
+    {"back", "<Alt>Left", [] { if (auto *v = get_active_webview()) webkit_web_view_go_back(v); }},
+    {"forward", "<Alt>Right", [] { if (auto *v = get_active_webview()) webkit_web_view_go_forward(v); }},
+    {"zoom-in", "<Ctrl>equal;<Ctrl>plus;<Ctrl><Shift>plus", [] {
+        if (auto *v = get_active_webview())
+            set_active_zoom(webkit_web_view_get_zoom_level(v) + 0.1);
+    }},
+    {"zoom-out", "<Ctrl>minus", [] {
+        if (auto *v = get_active_webview())
+            set_active_zoom(webkit_web_view_get_zoom_level(v) - 0.1);
+    }},
+    {"reset-zoom", "<Ctrl>0", [] { set_active_zoom(1.0); }},
+    {"inspector", "F12;<Ctrl><Shift>i", [] {
+        if (auto *v = get_active_webview())
+            webkit_web_inspector_show(webkit_web_view_get_inspector(v));
+    }}
+};
+
+using KeyMap = std::map<std::pair<guint, guint>, const Shortcut *>;
+static KeyMap keymap;
+
+static bool bind_keys(KeyMap &map, const Shortcut &shortcut, const char *value) {
+    g_auto(GStrv) keys = g_strsplit(value, ";", -1);
+    for (int i = 0; keys[i]; ++i) {
+        guint key;
+        GdkModifierType modifiers;
+        gtk_accelerator_parse(g_strstrip(keys[i]), &key, &modifiers);
+        if (!key || !map.emplace(std::make_pair(key, modifiers), &shortcut).second)
+            return false;
+    }
+    return true;
+}
+
+static const std::map<std::string, std::string> gestures = {
+    {"left", "back"}, {"right", "forward"}, {"up", "new-tab"}, {"down", "reload"}
+};
+
+static void edit_shortcuts() {
+    auto *dialog = gtk_dialog_new_with_buttons("Shortcuts and gestures", GTK_WINDOW(browser().main_window),
+        GTK_DIALOG_MODAL, "Cancel", GTK_RESPONSE_CANCEL, "Defaults", GTK_RESPONSE_APPLY, "Save", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 14);
+    auto *status = gtk_label_new("Use <Ctrl>t or F8. Separate alternatives with a semicolon.");
+    gtk_box_pack_start(box, status, FALSE, FALSE, 8);
+    auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_widget_set_size_request(scroll, 480, 420);
+    gtk_box_pack_start(box, scroll, TRUE, TRUE, 0);
+    auto *grid = GTK_GRID(gtk_grid_new());
+    gtk_grid_set_row_spacing(grid, 4);
+    gtk_grid_set_column_spacing(grid, 16);
+    gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(grid));
+    int row = 0;
+    auto add_row = [&](const std::string &name, GtkWidget *widget) {
+        auto *label = gtk_label_new(name.c_str());
+        gtk_widget_set_halign(label, GTK_ALIGN_START);
+        gtk_widget_set_hexpand(widget, TRUE);
+        gtk_grid_attach(grid, label, 0, row, 1, 1);
+        gtk_grid_attach(grid, widget, 1, row++, 1, 1);
+    };
+    std::map<std::string, GtkComboBox *> choices;
+    for (auto &[direction, fallback] : gestures) {
+        auto *combo = GTK_COMBO_BOX_TEXT(gtk_combo_box_text_new());
+        gtk_combo_box_text_append(combo, "off", "Disabled");
+        for (auto &shortcut : shortcuts)
+            gtk_combo_box_text_append(combo, shortcut.name, shortcut.name);
+        auto action = input_binding("gestures", direction.c_str(), fallback.c_str());
+        if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), action.c_str()))
+            gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
+        choices[direction] = GTK_COMBO_BOX(combo);
+        add_row("Shift + drag " + direction, GTK_WIDGET(combo));
+    }
+    std::map<std::string, GtkEntry *> fields;
+    for (auto &shortcut : shortcuts) {
+        auto *entry = GTK_ENTRY(gtk_entry_new());
+        gtk_entry_set_text(entry, input_binding("shortcuts", shortcut.name, shortcut.defaults).c_str());
+        fields[shortcut.name] = entry;
+        add_row(shortcut.name, GTK_WIDGET(entry));
+    }
+    gtk_widget_show_all(dialog);
+    while (true) {
+        int response = gtk_dialog_run(GTK_DIALOG(dialog));
+        if (response == GTK_RESPONSE_APPLY) {
+            for (auto &shortcut : shortcuts)
+                gtk_entry_set_text(fields[shortcut.name], shortcut.defaults);
+            for (auto &[direction, fallback] : gestures)
+                gtk_combo_box_set_active_id(choices[direction], fallback.c_str());
+            continue;
+        }
+        if (response != GTK_RESPONSE_ACCEPT)
+            break;
+        KeyMap next;
+        bool valid = true;
+        for (auto &shortcut : shortcuts) {
+            auto *entry = fields[shortcut.name];
+            if (!bind_keys(next, shortcut, gtk_entry_get_text(entry))) {
+                gtk_label_set_text(GTK_LABEL(status), "Invalid or duplicate shortcut. Clear a field to disable it.");
+                gtk_widget_grab_focus(GTK_WIDGET(entry));
+                valid = false;
+                break;
+            }
+        }
+        if (!valid)
+            continue;
+        for (auto &[name, field] : fields)
+            set_input_binding("shortcuts", name.c_str(), gtk_entry_get_text(field));
+        for (auto &[name, choice] : choices)
+            set_input_binding("gestures", name.c_str(), gtk_combo_box_get_active_id(choice));
+        keymap = std::move(next);
+        save_settings();
+        break;
+    }
+    gtk_widget_destroy(dialog);
+}
+
+static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer) {
+    active_window = owner_of(widget);
+    if (event->keyval == GDK_KEY_Escape && gtk_widget_get_visible(browser().find_box)) {
         close_find_bar();
         return TRUE;
     }
+    guint key = event->keyval == GDK_KEY_ISO_Left_Tab ? GDK_KEY_Tab : gdk_keyval_to_lower(event->keyval);
+    auto it = keymap.find({key, event->state & gtk_accelerator_get_default_mod_mask()});
+    if (it == keymap.end())
+        return FALSE;
+    it->second->run();
+    return TRUE;
+}
 
-    // F8 pentru Reader Mode
-    if (event->keyval == GDK_KEY_F8) {
-        toggle_reader_mode();
-        return TRUE;
+static void drag_begin(GtkGestureDrag *drag, double, double, gpointer) {
+    auto *gesture = GTK_GESTURE(drag);
+    auto *event = gtk_gesture_get_last_event(gesture, gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(drag)));
+    GdkModifierType state{};
+    bool enabled = event && gdk_event_get_state(event, &state) && (state & GDK_SHIFT_MASK);
+    if (!enabled)
+        gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_DENIED);
+}
+
+static void drag_update(GtkGestureDrag *drag, double x, double y, gpointer) {
+    if (std::max(std::abs(x), std::abs(y)) >= 64)
+        gtk_gesture_set_state(GTK_GESTURE(drag), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static void drag_end(GtkGestureDrag *drag, double x, double y, gpointer) {
+    auto *gesture = GTK_GESTURE(drag);
+    if (gtk_gesture_get_sequence_state(gesture, nullptr) != GTK_EVENT_SEQUENCE_CLAIMED ||
+        std::max(std::abs(x), std::abs(y)) < 64)
+        return;
+    WindowScope scope(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(drag)));
+    const char *direction = std::abs(x) > std::abs(y) ? (x < 0 ? "left" : "right") : (y < 0 ? "up" : "down");
+    auto action = input_binding("gestures", direction, gestures.at(direction).c_str());
+    for (auto &shortcut : shortcuts)
+        if (action == shortcut.name)
+            shortcut.run();
+}
+
+void attach_mouse_gestures(GtkWidget *view) {
+    auto *drag = gtk_gesture_drag_new(view);
+    gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(drag), FALSE);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag), GTK_PHASE_CAPTURE);
+    g_signal_connect(drag, "drag-begin", G_CALLBACK(drag_begin), nullptr);
+    g_signal_connect(drag, "drag-update", G_CALLBACK(drag_update), nullptr);
+    g_signal_connect(drag, "drag-end", G_CALLBACK(drag_end), nullptr);
+    g_object_set_data_full(G_OBJECT(view), "kite-drag", drag, g_object_unref);
+}
+
+static std::string desktop_argument(const std::string &value) {
+    std::string result = "\"";
+    for (char c : value) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`')
+            result += '\\';
+        if (c == '%')
+            result += '%';
+        result += c;
     }
+    return result + "\"";
+}
 
-    // F9 pentru Dark Mode
-    if (event->keyval == GDK_KEY_F9) {
-        toggle_dark_mode();
-        return TRUE;
-    }
-
-    if (event->state & GDK_CONTROL_MASK) {
-        // Ctrl+Tab / Ctrl+Shift+Tab — cycle every tab, including the split pane.
-        if (event->keyval == GDK_KEY_Tab || event->keyval == GDK_KEY_ISO_Left_Tab) {
-            gboolean backward =
-                (event->state & GDK_SHIFT_MASK) || event->keyval == GDK_KEY_ISO_Left_Tab;
-            cycle_active_tab(backward);
-            return TRUE;
-        }
-
-        // Ctrl+\ — toggle side-by-side split view.
-        if (event->keyval == GDK_KEY_backslash) {
-            toggle_split_view();
-            return TRUE;
-        }
-
-        // Ctrl+Shift+L — toggle AI chat sidebar.
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_L || event->keyval == GDK_KEY_l)) {
-            toggle_ai_sidebar();
-            return TRUE;
-        }
-
-        // Ctrl+Shift+B — toggle vertical tabs.
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_B || event->keyval == GDK_KEY_b)) {
-            toggle_vertical_tabs();
-            return TRUE;
-        }
-
-        // Ctrl + Shift + D pentru Dark Mode
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_D || event->keyval == GDK_KEY_d)) {
-            toggle_dark_mode();
-            return TRUE;
-        }
-
-        // Ctrl + Shift + P pentru Incognito
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_P || event->keyval == GDK_KEY_p)) {
-            create_incognito_tab(KITE_NEWTAB_URL);
-            focus_url_bar();
-            return TRUE;
-        }
-
-        // Ctrl + Shift + T — reopen the most recently closed tab
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_T || event->keyval == GDK_KEY_t)) {
-            reopen_last_closed_tab();
-            focus_url_bar();
-            return TRUE;
-        }
-
-        // Ctrl + Shift + O — bookmarks manager
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_O || event->keyval == GDK_KEY_o)) {
-            create_new_tab(KITE_BOOKMARKS_URL);
-            focus_url_bar();
-            return TRUE;
-        }
-
-        // Ctrl+K / Ctrl+Shift+A — search tabs, history, bookmarks and actions.
-        if (!(event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_k || event->keyval == GDK_KEY_K)) {
-            show_command_palette();
-            return TRUE;
-        }
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_A || event->keyval == GDK_KEY_a)) {
-            show_command_palette();
-            return TRUE;
-        }
-
-        // Ctrl+P — native GTK print dialog through WebKit.
-        if (!(event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_p || event->keyval == GDK_KEY_P)) {
-            print_active_page();
-            return TRUE;
-        }
-
-        // Ctrl+Shift+S / Ctrl+Shift+E — save visible or full-page screenshots.
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_S || event->keyval == GDK_KEY_s)) {
-            screenshot_active_page(false);
-            return TRUE;
-        }
-        if ((event->state & GDK_SHIFT_MASK) && (event->keyval == GDK_KEY_E || event->keyval == GDK_KEY_e)) {
-            screenshot_active_page(true);
-            return TRUE;
-        }
-
-        switch (event->keyval) {
-            case GDK_KEY_f:
-            case GDK_KEY_F:
-                sync_find_bar(get_active_webview());
-                gtk_widget_show(browser().find_box);
-                gtk_widget_grab_focus(browser().find_entry);
-                gtk_editable_select_region(GTK_EDITABLE(browser().find_entry), 0, -1);
-                if (*gtk_entry_get_text(GTK_ENTRY(browser().find_entry)) && get_active_webview())
-                    run_find(get_active_webview(), gtk_entry_get_text(GTK_ENTRY(browser().find_entry)));
-                return TRUE;
-            case GDK_KEY_t:
-                create_new_tab(KITE_NEWTAB_URL);
-                focus_url_bar();
-                return TRUE;
-            case GDK_KEY_h:
-            case GDK_KEY_H:
-                create_new_tab(KITE_HISTORY_URL);
-                focus_url_bar();
-                return TRUE;
-            case GDK_KEY_d:
-            case GDK_KEY_D:
-                if (browser().btn_bookmark && gtk_widget_get_sensitive(browser().btn_bookmark))
-                    gtk_button_clicked(GTK_BUTTON(browser().btn_bookmark));
-                return TRUE;
-            case GDK_KEY_w:
-                close_current_tab();
-                return TRUE;
-            case GDK_KEY_l:
-                focus_url_bar();
-                return TRUE;
-            case GDK_KEY_r:
-            case GDK_KEY_R: {
-                WebKitWebView *web_view = get_active_webview();
-                if (web_view)
-                    webkit_web_view_reload(web_view);
-                return TRUE;
-            }
-            case GDK_KEY_plus:
-            case GDK_KEY_equal: {
-                WebKitWebView *web_view = get_active_webview();
-                if (web_view)
-                    set_active_zoom(webkit_web_view_get_zoom_level(web_view) + 0.1);
-                return TRUE;
-            }
-            case GDK_KEY_minus: {
-                WebKitWebView *web_view = get_active_webview();
-                if (web_view)
-                    set_active_zoom(webkit_web_view_get_zoom_level(web_view) - 0.1);
-                return TRUE;
-            }
-            case GDK_KEY_0:
-                set_active_zoom(1.0);
-                return TRUE;
+static void install_web_app() {
+    auto *view = get_active_webview();
+    const char *url = view ? webkit_web_view_get_uri(view) : nullptr;
+    g_autoptr(GError) error = nullptr;
+    std::string message = "Open an HTTP or HTTPS site in a regular tab to install it.";
+    if (valid_app_url(url) && !webview_is_incognito(view) && !profile_is_guest()) {
+        g_autofree char *binary = g_file_read_link("/proc/self/exe", &error);
+        g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "applications", nullptr);
+        g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, url, -1);
+        g_autofree char *path = g_strdup_printf("%s/kite-%s.desktop", dir, digest);
+        auto name = url_host(url);
+        if (binary && g_mkdir_with_parents(dir, 0700) == 0) {
+            g_autoptr(GKeyFile) file = g_key_file_new();
+            auto command = desktop_argument(binary) + " " + desktop_argument(std::string("--app=") + url);
+            g_key_file_set_string(file, "Desktop Entry", "Type", "Application");
+            g_key_file_set_string(file, "Desktop Entry", "Name", name.c_str());
+            g_key_file_set_string(file, "Desktop Entry", "Icon", "kite");
+            g_key_file_set_string(file, "Desktop Entry", "Exec", command.c_str());
+            g_key_file_set_string(file, "Desktop Entry", "Categories", "Network;");
+            if (g_key_file_save_to_file(file, path, &error))
+                message = "Installed " + name + " in your applications menu.";
+        } else {
+            message = "Could not create the applications directory.";
         }
     }
-    return FALSE;
+    auto *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window), GTK_DIALOG_DESTROY_WITH_PARENT,
+        GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", error ? error->message : message.c_str());
+    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+    gtk_widget_show(dialog);
 }
 
 static void build_window(const gchar *startup_url, const SavedTabGroup *restore, WebKitWebView *moving) {
+    if (windows.empty()) {
+        keymap.clear();
+        for (auto &shortcut : shortcuts)
+            bind_keys(keymap, shortcut, input_binding("shortcuts", shortcut.name, shortcut.defaults).c_str());
+    }
     if (moving)
         expand_group(moving);
     auto *source = moving ? notebook_for_webview(moving) : nullptr;
@@ -1523,21 +1571,6 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     g_signal_connect(browser().main_window, "key-press-event", G_CALLBACK(on_key_press), NULL);
     g_signal_connect(browser().main_window, "delete-event", G_CALLBACK(on_window_delete), NULL);
 
-    GtkAccelGroup *accels = gtk_accel_group_new();
-    gtk_accel_group_connect(accels, GDK_KEY_k, GDK_CONTROL_MASK, (GtkAccelFlags)0,
-                            g_cclosure_new(G_CALLBACK(on_accel_palette), nullptr, nullptr));
-    gtk_accel_group_connect(accels, GDK_KEY_A,
-                            (GdkModifierType)(GDK_CONTROL_MASK | GDK_SHIFT_MASK), (GtkAccelFlags)0,
-                            g_cclosure_new(G_CALLBACK(on_accel_palette), nullptr, nullptr));
-    gtk_accel_group_connect(accels, GDK_KEY_p, GDK_CONTROL_MASK, (GtkAccelFlags)0,
-                            g_cclosure_new(G_CALLBACK(on_accel_print), nullptr, nullptr));
-    gtk_accel_group_connect(accels, GDK_KEY_S, (GdkModifierType)(GDK_CONTROL_MASK | GDK_SHIFT_MASK),
-                            (GtkAccelFlags)0,
-                            g_cclosure_new(G_CALLBACK(on_accel_screenshot_visible), nullptr, nullptr));
-    gtk_accel_group_connect(accels, GDK_KEY_E, (GdkModifierType)(GDK_CONTROL_MASK | GDK_SHIFT_MASK),
-                            (GtkAccelFlags)0,
-                            g_cclosure_new(G_CALLBACK(on_accel_screenshot_full), nullptr, nullptr));
-    gtk_window_add_accel_group(GTK_WINDOW(browser().main_window), accels);
     gtk_window_set_default_size(GTK_WINDOW(browser().main_window), 1200, 800);
     gtk_window_set_title(GTK_WINDOW(browser().main_window), "Kite Browser");
     g_signal_connect(browser().main_window, "destroy", G_CALLBACK(on_window_destroy), NULL);
@@ -1546,6 +1579,7 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     gtk_container_add(GTK_CONTAINER(browser().main_window), vbox);
 
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    browser().toolbar = toolbar;
     gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "kite-toolbar");
     gtk_box_pack_start(GTK_BOX(vbox), toolbar, FALSE, FALSE, 0);
 
@@ -1594,6 +1628,8 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
         gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), item);
     };
     add_tool("New window", [] { create_browser_window(); });
+    add_tool("Install as web app", install_web_app);
+    add_tool("Shortcuts and gestures…", edit_shortcuts);
     add_tool("Toggle bookmark bar", toggle_bookmark_bar);
     add_tool("Save to reading list…", edit_reading_item);
     add_tool("Reading list", [] {
@@ -1774,7 +1810,9 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
         open_tab_group(*restore);
     }
     if ((!moving && !restore) || startup_url) {
-        std::string url = startup_url && *startup_url ? resolve_url_input(startup_url) : KITE_NEWTAB_URL;
+        std::string url = KITE_NEWTAB_URL;
+        if (startup_url && *startup_url)
+            url = app_process ? startup_url : resolve_url_input(startup_url);
         create_new_tab(url.c_str());
     }
     browser().restoring_session = false;
@@ -1830,4 +1868,13 @@ void move_tab_to_new_window(WebKitWebView *view) {
     build_window(nullptr, nullptr, view);
     restoring_windows = false;
     save_browser_session();
+}
+
+void create_app_window(const char *url) {
+    app_process = true;
+    build_window(url, nullptr, nullptr);
+    browser().app_origin = url_origin(url);
+    auto *view = get_active_webview();
+    update_window_title(view);
+    gtk_widget_grab_focus(GTK_WIDGET(view));
 }

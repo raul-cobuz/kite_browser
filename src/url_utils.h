@@ -26,3 +26,5 @@ const gchar *search_engine_display_name(const gchar *engine);
 // page and recover the original query from its "continue" parameter.
 bool is_google_challenge_url(const std::string &url);
 std::string google_challenge_query(const std::string &url);
+
+bool valid_app_url(const char *url);

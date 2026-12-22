@@ -21,3 +21,5 @@ void ai_chat_summarize_active_page();
 // Opens the AI sidebar and attaches the active web page as context so the user
 // can ask a custom question about it.
 void ai_chat_ask_about_active_page();
+
+void ai_chat_selection(const std::string &text, bool summarize);

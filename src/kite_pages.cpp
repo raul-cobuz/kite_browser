@@ -1655,12 +1655,6 @@ body.newtab-page.custom-bg::after {
 static const char *SEARCH_JS = R"JS(
 <script>
 (function () {
-  var SEARCH_ENGINES = {
-    google: 'https://www.google.com/search?q=',
-    duckduckgo: 'https://html.duckduckgo.com/html/?q=',
-    startpage: 'https://www.startpage.com/sp/search?query=',
-    brave: 'https://search.brave.com/search?q='
-  };
   function looksLikeUrl(text) {
     if (/^(localhost|\[[0-9a-f:]+\]|[0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?([\/?#]|$)/i.test(text)) return 2;
     if (!/\s/.test(text) && /^[^\/]+\.[^\/]{2,}([\/?#].*)?$/i.test(text)) return 1;
@@ -1668,20 +1662,15 @@ static const char *SEARCH_JS = R"JS(
   }
   function targetFor(text, engine) {
     if (/^(https?:\/\/|file:\/\/|kite:\/\/)/i.test(text)) return text;
-    var bang = text.match(/^!(yt|gh|w|r)\s+([\s\S]+)$/i);
+    var bang = text.match(/^!([a-z0-9_-]+)\s+([\s\S]+)$/i);
     if (bang) {
-      var query = encodeURIComponent(bang[2].trim());
-      var name = bang[1].toLowerCase();
-      if (name === 'yt') return 'https://www.youtube.com/results?search_query=' + query;
-      if (name === 'gh') return 'https://github.com/search?q=' + query;
-      if (name === 'w') return 'https://en.wikipedia.org/wiki/Special:Search?search=' + query;
-      return 'https://www.reddit.com/search/?q=' + query;
+      var item = document.querySelector('[data-bang="' + bang[1].toLowerCase() + '"]');
+      if (item) return item.dataset.pattern.replace('%s', encodeURIComponent(bang[2].trim()));
     }
     var kind = looksLikeUrl(text);
     if (kind === 2) return 'http://' + text;
     if (kind === 1) return 'https://' + text;
-    var base = SEARCH_ENGINES[engine] || SEARCH_ENGINES.google;
-    return base + encodeURIComponent(text);
+    return engine.replace('%s', encodeURIComponent(text));
   }
   document.querySelectorAll('form[data-kite-search]').forEach(function (form) {
     form.addEventListener('submit', function (event) {
@@ -1692,7 +1681,7 @@ static const char *SEARCH_JS = R"JS(
         if (input) input.focus();
         return;
       }
-      window.location.href = targetFor(text, form.querySelector('select').value);
+      window.location.href = targetFor(text, form.querySelector('select').selectedOptions[0].dataset.pattern);
     });
   });
 })();
@@ -1799,11 +1788,11 @@ document.querySelectorAll('.topnav a').forEach(link => {
 
 static std::string search_engine_options(const std::string &current) {
     std::string options;
-    for (const char *key : {"google", "duckduckgo", "startpage", "brave"}) {
-        options += "<option value=\"" + std::string(key) + "\"" + (current == key ? " selected" : "") + ">" +
-                   html_escape(search_engine_display_name(key)) + "</option>";
+    for (const auto &[key, pattern] : search_engines()) {
+        options += "<option data-pattern=\"" + html_escape(pattern) + "\" value=\"" + key + "\"" +
+                   (current == key ? " selected" : "") + ">" + html_escape(search_engine_display_name(key.c_str())) +
+                   "</option>";
     }
-
     return options;
 }
 
@@ -1819,12 +1808,12 @@ static std::string search_form() {
         param = "query";
     } else if (key == "brave") {
         action = "https://search.brave.com/search";
-    } else {
-        key = "google";
     }
-
+    std::string shortcuts;
+    for (const auto &[name, pattern] : search_bangs())
+        shortcuts += "<span hidden data-bang=\"" + name + "\" data-pattern=\"" + html_escape(pattern) + "\"></span>";
     std::string placeholder = "Search or type a URL";
-    return "<form class=\"search\" action=\"" + action + "\" method=\"get\" data-kite-search data-engine=\"" +
+    return shortcuts + "<form class=\"search\" action=\"" + action + "\" method=\"get\" data-kite-search data-engine=\"" +
            html_escape(key) + "\">" + std::string(SEARCH_SVG) + "<input type=\"text\" name=\"" + param +
            "\" placeholder=\"" + html_escape(placeholder) + "\" autocomplete=\"off\" autocapitalize=\"off\" "
            "spellcheck=\"false\" enterkeyhint=\"go\" aria-label=\"" +
@@ -3857,6 +3846,11 @@ function updateContextBar() {
     ctxInfo.textContent = '';
     return;
   }
+  if (attachedContext.selection && !attachedContext.text) {
+    ctxInfo.textContent = 'Selected text · ' + attachedContext.selection.length.toLocaleString() + ' chars';
+    ctxBar.hidden = false;
+    return;
+  }
   const count = (attachedContext.text || '').length;
   const selNote = attachedContext.selection ? ' (includes selection)' : '';
   ctxInfo.textContent = 'Page context: ' + attachedContext.title + ' · ' + count.toLocaleString() + ' chars' + selNote;
@@ -3996,7 +3990,7 @@ window.__kiteAiOnEvent = function (ev) {
     };
     updateContextBar();
     if (ev.autoSummarize) {
-      sendMessage('Summarize this page clearly with key bullet points.');
+      sendMessage(ev.selection && !ev.text ? 'Summarize the selected text.' : 'Summarize this page clearly with key bullet points.');
     } else {
       inputEl.focus();
       inputEl.placeholder = 'Ask anything about "' + attachedContext.title.slice(0, 48) + '"…';

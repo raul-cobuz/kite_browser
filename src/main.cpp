@@ -19,6 +19,7 @@
 #include "settings.h"
 #include "session.h"
 #include "tabs.h"
+#include "url_utils.h"
 #include "sync.h"
 #include "tracking_protection.h"
 
@@ -33,6 +34,7 @@ static gboolean on_quit_signal(gpointer user_data) {
 int main(int argc, char *argv[]) {
     gchar *requested_profile = nullptr;
     gchar *startup_url = nullptr;
+    const char *app_url = nullptr;
     bool guest = false;
     int kept = 1;
     for (int i = 1; i < argc; i++) {
@@ -44,6 +46,8 @@ int main(int argc, char *argv[]) {
         } else if (g_strcmp0(argv[i], "--profile") == 0 && i + 1 < argc) {
             g_free(requested_profile);
             requested_profile = g_strdup(argv[++i]);
+        } else if (g_str_has_prefix(argv[i], "--app=")) {
+            app_url = argv[i] + strlen("--app=");
         } else if (g_str_has_prefix(argv[i], "--url=")) {
             g_free(startup_url);
             startup_url = g_strdup(argv[i] + strlen("--url="));
@@ -59,6 +63,10 @@ int main(int argc, char *argv[]) {
     argv[kept] = nullptr;
     argc = kept;
 
+    if (app_url && !valid_app_url(app_url)) {
+        g_printerr("Kite needs --app=https://example.com or an HTTP URL without embedded credentials.\n");
+        return 1;
+    }
     gtk_init(&argc, &argv);
     g_set_prgname("kite");
     g_set_application_name("Kite Browser");
@@ -66,7 +74,8 @@ int main(int argc, char *argv[]) {
 
     std::string profile_error;
     bool profile_ready = guest ? profile_init_guest(&profile_error)
-                               : profile_init(requested_profile, &profile_error);
+                               : app_url ? profile_init_app(url_origin(app_url), &profile_error)
+                                         : profile_init(requested_profile, &profile_error);
     g_free(requested_profile);
     if (!profile_ready) {
         g_printerr("[Kite] %s\n", profile_error.c_str());
@@ -352,11 +361,14 @@ int main(int argc, char *argv[]) {
     g_unix_signal_add(SIGTERM, on_quit_signal, nullptr);
     g_unix_signal_add(SIGINT, on_quit_signal, nullptr);
 
-    create_browser_window(startup_url);
+    if (app_url)
+        create_app_window(app_url);
+    else
+        create_browser_window(startup_url);
     g_free(startup_url);
     gtk_main();
 
-    if (!profile_is_guest() && !session_snapshot_pending())
+    if (!app_url && !profile_is_guest() && !session_snapshot_pending())
         session_end();
     privacy_clear_on_exit();
     history_close();

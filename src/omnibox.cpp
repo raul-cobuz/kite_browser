@@ -41,7 +41,7 @@ std::vector<OmniboxSuggestion> omnibox_suggestions(const gchar *text, bool inclu
     std::vector<SuggestionCandidate> candidates;
 
     std::string search_target = search_url(query);
-    std::string resolved = normalize_url(query);
+    std::string resolved = query.front() == '!' ? resolve_url_input(query) : normalize_url(query);
     if (!resolved.empty() && resolved != search_target) {
         OmniboxSuggestion open;
         open.kind = OmniboxKind::Open;

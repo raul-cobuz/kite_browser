@@ -143,7 +143,7 @@ link0_url=https://example.com/docs
 ```
 
 - `homepage` is used by the Home button (default `kite://newtab`).
-- `engine` is `google` (default), `duckduckgo`, `startpage`, or `brave`.
+- `engine` selects Google (default), DuckDuckGo, Startpage, Brave or an entry from the engines section below.
 - `google_fallback` rewrites Google `/sorry/` verification pages to DuckDuckGo results instead of showing the robot check.
 - `restore` reopens each saved window with its focused tab, pinned tabs, live group names and split view.
 - `directory` is the folder the save dialog starts in; every download shows a file chooser.
@@ -158,6 +158,23 @@ History, bookmarks, reading notes, highlights, and pinned start-page links live 
 restore is enabled. Incognito tabs do not write history, bookmarks, pinned links,
 session state, permission decisions, or per-site zoom, and they do not see your
 regular history or bookmarks.
+
+## Search and input preferences
+
+Close Kite before editing the profile’s `settings.ini`. Use one `%s` per HTTP or HTTPS template for the encoded query. Use lowercase names with letters, digits, underscores or hyphens. An empty bang disables it. Restart Kite and select an engine in Settings.
+
+```ini
+[engines]
+docs=https://developer.mozilla.org/en-US/search?q=%s
+
+[bangs]
+mdn=https://developer.mozilla.org/en-US/search?q=%s
+yt=
+```
+
+Open **Tools → Shortcuts and gestures** to edit shortcuts and Shift + left-drag actions. Clear a shortcut to disable it. The defaults for left, right, up and down are Back, Forward, New tab and Reload.
+
+**Tools → Install as web app** adds a launcher for the current page. Use `kite --app=https://example.com` to launch directly. Each origin has its own persistent profile and sign-in. Ctrl+L reveals the address bar.
 
 ## Windows and everyday tools
 

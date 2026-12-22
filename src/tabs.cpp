@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "adblock.h"
+#include "ai_chat.h"
 #include "app_context.h"
 #include "browser_window.h"
 #include "dark_mode.h"
@@ -285,7 +286,7 @@ void release_incognito_context_if_unused() {
 }
 
 static void apply_webview_settings(WebKitWebView *web_view) {
-    WebKitSettings *web_settings = webkit_web_view_get_settings(web_view);
+    g_autoptr(WebKitSettings) web_settings = webkit_settings_new();
     // WebKitGTK's stock UA advertises "Version/60.5 Safari/605.1.15", which is
     // not a real Safari version and makes some sites (notably Google) treat
     // the browser as automated. Keep the WebKit engine token but report a
@@ -322,6 +323,21 @@ static void apply_site_zoom(WebKitWebView *web_view) {
     double zoom = settings_site_zoom(origin.c_str());
     if (zoom != webkit_web_view_get_zoom_level(web_view))
         webkit_web_view_set_zoom_level(web_view, zoom);
+}
+
+static void update_star(WebKitWebView *view) {
+    auto *star = GTK_WIDGET(g_object_get_data(G_OBJECT(view), "tab_star"));
+    const char *url = tab_effective_uri(view);
+    if (star)
+        gtk_widget_set_visible(star, url && !webview_is_incognito(view) && bookmark_exists(url));
+}
+
+void refresh_tab_stars(GtkWidget *notebook) {
+    if (!notebook)
+        return;
+    auto *book = GTK_NOTEBOOK(notebook);
+    for (int i = 0; i < gtk_notebook_get_n_pages(book); ++i)
+        update_star(WEBKIT_WEB_VIEW(gtk_notebook_get_nth_page(book, i)));
 }
 
 static void update_tab_visuals(WebKitWebView *web_view) {
@@ -381,9 +397,6 @@ static void update_tab_visuals(WebKitWebView *web_view) {
             if (suspended) {
                 gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "weather-clear-night-symbolic", GTK_ICON_SIZE_MENU);
                 show_icon = true;
-            } else if (!muted && webkit_web_view_is_playing_audio(web_view)) {
-                gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "audio-volume-high-symbolic", GTK_ICON_SIZE_MENU);
-                show_icon = true;
             } else if (webview_is_incognito(web_view)) {
                 gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "user-invisible-symbolic", GTK_ICON_SIZE_MENU);
                 show_icon = true;
@@ -399,10 +412,10 @@ static void update_tab_visuals(WebKitWebView *web_view) {
     }
 
     if (mute) {
-        if (muted)
-            gtk_widget_show(mute);
-        else
-            gtk_widget_hide(mute);
+        gtk_image_set_from_icon_name(GTK_IMAGE(mute), muted ? "audio-volume-muted-symbolic" :
+                                     "audio-volume-high-symbolic", GTK_ICON_SIZE_MENU);
+        gtk_widget_set_tooltip_text(mute, muted ? "Tab is muted" : "Playing audio");
+        gtk_widget_set_visible(mute, muted || webkit_web_view_is_playing_audio(web_view));
     }
 
     const gchar *title = tab_effective_title(web_view);
@@ -507,6 +520,18 @@ static gboolean offer_google_fallback(gpointer data) {
     g_signal_connect_object(view, "load-changed", G_CALLBACK(dismiss_obsolete_prompt), dialog, G_CONNECT_DEFAULT);
     gtk_widget_show(dialog);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean on_site_response(WebKitWebView *view, WebKitPolicyDecision *decision,
+                                 WebKitPolicyDecisionType type, gpointer) {
+    if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+        if (webkit_response_policy_decision_is_main_frame_main_resource(response)) {
+            auto *request = webkit_response_policy_decision_get_request(response);
+            apply_site_content(view, webkit_uri_request_get_uri(request));
+        }
+    }
+    return FALSE;
 }
 
 static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data) {
@@ -823,6 +848,73 @@ static void on_tab_close_clicked(GtkButton *btn, GtkWidget *child_page) {
     close_tab(WEBKIT_WEB_VIEW(child_page));
 }
 
+static void selected_text_ready(GObject *source, GAsyncResult *result, gpointer data) {
+    g_autofree char *action = static_cast<char *>(data);
+    auto *view = WEBKIT_WEB_VIEW(source);
+    WindowScope scope(GTK_WIDGET(view));
+    g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(view, result, nullptr);
+    if (!value || !jsc_value_is_string(value) || view != get_active_webview())
+        return;
+    g_autofree char *text = jsc_value_to_string(value);
+    if (!text || !*g_strstrip(text))
+        return;
+    if (g_str_equal(action, "search")) {
+        auto url = search_url(text);
+        if (webview_is_incognito(view))
+            create_incognito_tab(url.c_str());
+        else
+            create_new_tab(url.c_str());
+    } else {
+        ai_chat_selection(text, g_str_equal(action, "summarize"));
+    }
+}
+
+static void page_action(GSimpleAction *action, GVariant *, WebKitWebView *view) {
+    const char *name = g_action_get_name(G_ACTION(action));
+    auto *label = static_cast<const char *>(g_object_get_data(G_OBJECT(action), "link-text"));
+    if (label) {
+        gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), label, -1);
+        return;
+    }
+    webkit_web_view_evaluate_javascript(view, "String(window.getSelection())", -1, "kite-selection",
+                                        nullptr, nullptr, selected_text_ready, g_strdup(name));
+}
+
+static gboolean page_menu(WebKitWebView *view, WebKitContextMenu *menu, GdkEvent *,
+                          WebKitHitTestResult *hit, gpointer) {
+    auto add = [&](const char *name, const char *title, const char *label = nullptr) {
+        g_autoptr(GSimpleAction) action = g_simple_action_new(name, nullptr);
+        if (label)
+            g_object_set_data_full(G_OBJECT(action), "link-text", g_strdup(label), g_free);
+        g_signal_connect_object(action, "activate", G_CALLBACK(page_action), view, G_CONNECT_DEFAULT);
+        webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_gaction(G_ACTION(action), title, nullptr));
+    };
+    if (webkit_hit_test_result_context_is_image(hit)) {
+        auto stock = WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_IMAGE_TO_DISK;
+        for (auto *it = webkit_context_menu_get_items(menu); it; it = it->next) {
+            auto *item = WEBKIT_CONTEXT_MENU_ITEM(it->data);
+            if (webkit_context_menu_item_get_stock_action(item) == stock) {
+                webkit_context_menu_remove(menu, item);
+                break;
+            }
+        }
+        webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_stock_action_with_label(stock, "Save image…"));
+    }
+    if (webkit_hit_test_result_context_is_link(hit)) {
+        auto *label = webkit_hit_test_result_get_link_label(hit);
+        if (label && *label)
+            add("copy-link-text", "Copy link text", label);
+    }
+    if (webkit_hit_test_result_get_context(hit) & WEBKIT_HIT_TEST_RESULT_CONTEXT_SELECTION) {
+        if (!webview_is_incognito(view)) {
+            add("summarize", "Summarize selection");
+            add("ask", "Ask AI about selection");
+        }
+        add("search", "Search with Kite");
+    }
+    return FALSE;
+}
+
 static GtkWidget *on_create_tab(WebKitWebView *web_view, WebKitNavigationAction *action, gpointer user_data) {
     WindowScope scope(GTK_WIDGET(web_view));
     WebKitURIRequest *req = webkit_navigation_action_get_request(action);
@@ -867,6 +959,7 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_signal_connect(web_view, "destroy", G_CALLBACK(on_tab_destroyed), nullptr);
 
     apply_webview_settings(web_view);
+    apply_site_content(web_view, url);
     dark_mode_apply_webview_background(web_view);
 
     GtkWidget *tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -904,9 +997,23 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
 
     gtk_box_pack_start(GTK_BOX(tab_box), tab_favicon, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tab_box), tab_label, TRUE, TRUE, 0);
+    auto *star = gtk_image_new_from_icon_name("starred-symbolic", GTK_ICON_SIZE_MENU);
+    gtk_widget_set_no_show_all(star, TRUE);
+    gtk_widget_set_tooltip_text(star, "Bookmarked");
+    gtk_box_pack_start(GTK_BOX(tab_box), star, FALSE, FALSE, 0);
+    g_object_set_data(G_OBJECT(web_view), "tab_star", star);
+    update_star(web_view);
+    g_signal_connect(web_view, "notify::uri", G_CALLBACK(+[](WebKitWebView *view, GParamSpec *, gpointer) {
+        WindowScope scope(GTK_WIDGET(view));
+        apply_site_content(view, webkit_web_view_get_uri(view));
+        update_star(view);
+        if (!browser().app_origin.empty() && get_active_webview() == view)
+            update_window_title(view);
+    }), nullptr);
     gtk_box_pack_start(GTK_BOX(tab_box), tab_mute, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(tab_box), close_btn, FALSE, FALSE, 0);
 
+    g_signal_connect(web_view, "decide-policy", G_CALLBACK(on_site_response), nullptr);
     g_signal_connect(web_view, "load-changed", G_CALLBACK(on_load_changed), NULL);
     g_signal_connect(web_view, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(web_view, "load-failed-with-tls-errors", G_CALLBACK(on_load_failed_with_tls_errors), NULL);
@@ -916,6 +1023,8 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_signal_connect(web_view, "notify::title", G_CALLBACK(on_title_changed), tab_label);
     g_signal_connect(web_view, "notify::is-playing-audio", G_CALLBACK(on_favicon_changed), NULL);
     g_signal_connect(web_view, "notify::favicon", G_CALLBACK(on_favicon_changed), NULL);
+    attach_mouse_gestures(GTK_WIDGET(web_view));
+    g_signal_connect(web_view, "context-menu", G_CALLBACK(page_menu), nullptr);
     g_signal_connect(web_view, "create", G_CALLBACK(on_create_tab), NULL);
     g_signal_connect(web_view, "focus-in-event", G_CALLBACK(on_webview_focus_in), NULL);
     g_signal_connect(tab_box, "button-press-event", G_CALLBACK(on_tab_box_button_press), web_view);

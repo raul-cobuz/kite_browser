@@ -12,3 +12,5 @@ void privacy_clear_on_exit();
 // Returns the toolbar privacy button; creates the popover on first call.
 GtkWidget *create_privacy_button();
 void update_privacy_button(WebKitWebView *web_view);
+
+void apply_site_content(WebKitWebView *view, const char *uri);

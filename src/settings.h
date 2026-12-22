@@ -2,6 +2,7 @@
 
 #include <glib.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -124,3 +125,11 @@ void settings_set_tab_sleep_minutes(int minutes);
 
 bool settings_bookmark_bar();
 void settings_set_bookmark_bar(bool value);
+
+using SearchTemplates = std::map<std::string, std::string>;
+const SearchTemplates &search_engines();
+const SearchTemplates &search_bangs();
+std::string input_binding(const char *section, const char *action, const char *fallback);
+bool site_content_enabled(const char *feature, const std::string &host);
+void set_site_content(const char *feature, const std::string &host, bool enabled);
+void set_input_binding(const char *section, const char *action, const char *value);

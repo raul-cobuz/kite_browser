@@ -1,3 +1,4 @@
+#include <cstring>
 #include "settings.h"
 
 #include <glib/gstdio.h>
@@ -62,15 +63,71 @@ static gchar *default_download_directory() {
     return g_build_filename(g_get_home_dir(), "Downloads", NULL);
 }
 
-static const char *normalize_search_engine(const gchar *engine) {
-    static const char *const allowed[] = {"google", "duckduckgo", "startpage", "brave"};
-    if (engine) {
-        for (const char *candidate : allowed) {
-            if (g_ascii_strcasecmp(engine, candidate) == 0)
-                return candidate;
+static const SearchTemplates default_engines = {
+    {"google", "https://www.google.com/search?q=%s"},
+    {"duckduckgo", "https://html.duckduckgo.com/html/?q=%s"},
+    {"startpage", "https://www.startpage.com/sp/search?query=%s"},
+    {"brave", "https://search.brave.com/search?q=%s"}
+};
+static const SearchTemplates default_bangs = {
+    {"yt", "https://www.youtube.com/results?search_query=%s"},
+    {"gh", "https://github.com/search?q=%s"},
+    {"w", "https://en.wikipedia.org/wiki/Special:Search?search=%s"},
+    {"r", "https://www.reddit.com/search/?q=%s"}
+};
+static SearchTemplates engines = default_engines;
+static SearchTemplates bangs = default_bangs;
+
+const SearchTemplates &search_engines() { return engines; }
+const SearchTemplates &search_bangs() { return bangs; }
+
+static SearchTemplates load_templates(const char *section, SearchTemplates entries) {
+    g_auto(GStrv) keys = g_key_file_get_keys(settings, section, nullptr, nullptr);
+    for (int i = 0; keys && keys[i]; ++i) {
+        g_autofree char *key = g_ascii_strdown(keys[i], -1);
+        if (!*key || strspn(key, "abcdefghijklmnopqrstuvwxyz0123456789_-") != strlen(key))
+            continue;
+        g_autofree char *value = g_key_file_get_string(settings, section, keys[i], nullptr);
+        if (!value)
+            continue;
+        std::string pattern = g_strstrip(value);
+        if (pattern.empty() && (g_str_equal(section, "bangs") || !g_str_equal(key, "google"))) {
+            entries.erase(key);
+            continue;
         }
+        auto pos = pattern.find("%s");
+        if (pos == std::string::npos || pattern.rfind("%s") != pos)
+            continue;
+        auto sample = pattern;
+        sample.replace(pos, 2, "query");
+        if ((sample.rfind("https://", 0) == 0 || sample.rfind("http://", 0) == 0) &&
+            !url_host(sample).empty() && pos >= pattern.find_first_of("/?#", pattern.find("://") + 3))
+            entries[key] = pattern;
     }
-    return "google";
+    return entries;
+}
+
+static const char *normalize_search_engine(const gchar *engine) {
+    g_autofree char *key = g_ascii_strdown(engine ? engine : "", -1);
+    auto it = engines.find(key);
+    return it == engines.end() ? "google" : it->first.c_str();
+}
+
+std::string input_binding(const char *section, const char *action, const char *fallback) {
+    g_autofree char *value = settings ? g_key_file_get_string(settings, section, action, nullptr) : nullptr;
+    return value ? value : fallback;
+}
+
+bool site_content_enabled(const char *feature, const std::string &host) {
+    return host.empty() || !settings || !g_key_file_get_boolean(settings, feature, host.c_str(), nullptr);
+}
+
+void set_site_content(const char *feature, const std::string &host, bool enabled) {
+    if (enabled)
+        g_key_file_remove_key(settings, feature, host.c_str(), nullptr);
+    else
+        g_key_file_set_boolean(settings, feature, host.c_str(), TRUE);
+    save_settings();
 }
 
 static gchar *string_setting(const gchar *group, const gchar *key, const gchar *fallback) {
@@ -247,6 +304,8 @@ void load_settings() {
         g_clear_error(&error);
     }
 
+    engines = load_templates("engines", default_engines);
+    bangs = load_templates("bangs", default_bangs);
     gboolean dark = g_key_file_get_boolean(settings, "appearance", "dark_mode", &error);
     if (error) {
         g_clear_error(&error);
@@ -1161,3 +1220,7 @@ void settings_set_tab_sleep_minutes(int minutes) {
 
 bool settings_bookmark_bar() { return bookmark_bar; }
 void settings_set_bookmark_bar(bool value) { bookmark_bar = value; }
+
+void set_input_binding(const char *section, const char *action, const char *value) {
+    g_key_file_set_string(settings, section, action, value);
+}

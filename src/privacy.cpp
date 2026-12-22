@@ -218,6 +218,41 @@ static void on_clear_site_data_clicked(GtkButton *button, gpointer user_data) {
     webkit_website_data_manager_fetch(manager, WEBKIT_WEBSITE_DATA_ALL, nullptr, on_site_data_fetched, request);
 }
 
+void apply_site_content(WebKitWebView *view, const char *uri) {
+    std::string host;
+    if (uri && !webview_is_incognito(view) && (g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "http://")))
+        host = url_host(uri);
+    auto *prefs = webkit_web_view_get_settings(view);
+    webkit_settings_set_enable_javascript(prefs, site_content_enabled("disable_javascript", host));
+    webkit_settings_set_auto_load_images(prefs, site_content_enabled("disable_images", host));
+}
+
+static void content_changed(GtkSwitch *control, GParamSpec *, gpointer) {
+    auto *view = get_active_webview();
+    if (browser().updating_controls || !view || webview_is_incognito(view))
+        return;
+    auto host = view_host(view);
+    if (host.empty())
+        return;
+    auto feature = GTK_WIDGET(control) == browser().javascript_switch ? "disable_javascript" : "disable_images";
+    set_site_content(feature, host, gtk_switch_get_active(control));
+    for (auto *window : browser_windows()) {
+        WindowScope scope(window->main_window);
+        for (auto *book : {window->notebook, window->split_notebook}) {
+            if (!book)
+                continue;
+            for (int i = 0; i < gtk_notebook_get_n_pages(GTK_NOTEBOOK(book)); ++i) {
+                auto *tab = WEBKIT_WEB_VIEW(gtk_notebook_get_nth_page(GTK_NOTEBOOK(book), i));
+                if (!webview_is_incognito(tab) && view_host(tab) == host) {
+                    apply_site_content(tab, webkit_web_view_get_uri(tab));
+                    webkit_web_view_reload(tab);
+                }
+            }
+        }
+        update_privacy_button(get_active_webview());
+    }
+}
+
 void update_privacy_button(WebKitWebView *web_view) {
     if (!browser().privacy_button || !browser().global_switch || !browser().site_switch)
         return;
@@ -236,6 +271,11 @@ void update_privacy_button(WebKitWebView *web_view) {
     gboolean site_dark = !host.empty() && settings_site_dark_mode_enabled(host.c_str());
 
     browser().updating_controls = true;
+    for (auto *control : {browser().javascript_switch, browser().images_switch}) {
+        auto feature = control == browser().javascript_switch ? "disable_javascript" : "disable_images";
+        gtk_widget_set_sensitive(control, !incognito && !host.empty());
+        gtk_switch_set_active(GTK_SWITCH(control), incognito || site_content_enabled(feature, host));
+    }
     gtk_switch_set_active(GTK_SWITCH(browser().global_switch), global);
     if (incognito)
         gtk_switch_set_active(GTK_SWITCH(browser().site_switch), global);
@@ -407,6 +447,11 @@ GtkWidget *create_privacy_button() {
                        FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), make_switch_row("Dark mode on this site", &browser().site_dark_switch, nullptr), FALSE,
                        FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("JavaScript", &browser().javascript_switch, nullptr), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Load images", &browser().images_switch, nullptr), FALSE, FALSE, 0);
+    for (auto *control : {browser().javascript_switch, browser().images_switch})
+        g_signal_connect(control, "notify::active", G_CALLBACK(content_changed), nullptr);
 
     browser().clear_button = gtk_button_new_with_label("Clear cookies and site data");
     gtk_style_context_add_class(gtk_widget_get_style_context(browser().clear_button), "destructive-action");

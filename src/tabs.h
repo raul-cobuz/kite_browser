@@ -54,3 +54,5 @@ void tab_close_to_right(WebKitWebView *web_view);
 void tabs_enforce_pinned_order(GtkNotebook *notebook);
 void tabs_install_notebook_context_menu(GtkNotebook *notebook);
 void release_incognito_context_if_unused();
+
+void refresh_tab_stars(GtkWidget *notebook);

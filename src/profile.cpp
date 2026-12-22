@@ -483,6 +483,25 @@ bool profile_init(const gchar *requested_id, std::string *error) {
     return true;
 }
 
+bool profile_init_app(const std::string &origin, std::string *error) {
+    g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, origin.c_str(), -1);
+    std::string id = std::string("app-") + digest;
+    auto directory = profile_subdir(base_data_path(), id);
+    ensure_directory(directory.c_str());
+    int fd = lock_profile_directory(directory, error);
+    if (fd < 0)
+        return false;
+    mark_profile_lock(fd);
+    profile_lock_fd = fd;
+    current_id = id;
+    current_name = origin;
+    rebuild_cached_paths();
+    for (auto *path : {cached_config_dir, cached_cache_dir, cached_storage_dir, cached_webkit_data_dir,
+                       cached_webkit_cache_dir})
+        ensure_directory(path);
+    return true;
+}
+
 bool profile_init_guest(std::string *message) {
     cleanup_stale_guests();
     GError *error = nullptr;

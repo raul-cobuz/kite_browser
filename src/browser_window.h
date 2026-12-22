@@ -7,6 +7,9 @@
 #include <vector>
 
 struct BrowserState {
+    GtkWidget *javascript_switch = nullptr;
+    GtkWidget *images_switch = nullptr;
+    std::string pending_selection;
     GtkWidget *privacy_button = nullptr;
     GtkWidget *global_switch = nullptr;
     GtkWidget *site_switch = nullptr;
@@ -25,6 +28,8 @@ struct BrowserState {
     GtkListStore *completion_store = nullptr;
     GtkWidget *bookmark_scroll = nullptr;
     GtkWidget *bookmark_bar = nullptr;
+    GtkWidget *toolbar = nullptr;
+    std::string app_origin;
     GtkWidget *main_window = nullptr;
     GtkWidget *notebook = nullptr;
     GtkWidget *url_entry = nullptr;
@@ -111,3 +116,7 @@ void toggle_vertical_tabs();
 
 void setup_kite_window_icon(GtkWindow *window = nullptr);
 void create_browser_window(const gchar *startup_url = nullptr);
+
+void attach_mouse_gestures(GtkWidget *view);
+
+void create_app_window(const char *url);

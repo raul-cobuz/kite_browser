@@ -161,6 +161,8 @@ void refresh_bookmark_bars() {
     auto nodes = enabled ? bookmark_tree() : std::vector<BookmarkNode>{};
     for (auto *window : browser_windows()) {
         WindowScope scope(window->main_window);
+        refresh_tab_stars(window->notebook);
+        refresh_tab_stars(window->split_notebook);
         auto *bar = window->bookmark_bar;
         if (!bar)
             continue;

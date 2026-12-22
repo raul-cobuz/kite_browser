@@ -855,6 +855,20 @@ void emit_history_list(const std::string &token) {
     dispatch_event(rec->view, json);
 }
 
+void send_sidebar_context(const std::string &token, bool summarize) {
+    auto &selection = browser().pending_selection;
+    if (selection.empty()) {
+        start_page_context_extraction(token, summarize);
+        return;
+    }
+    GString *json = g_string_new("{\"type\":\"page_context\",\"title\":\"Selection\",\"selection\":");
+    append_json_escaped(json, ai_truncate_page_context(selection, kMaxSelectionChars));
+    selection.clear();
+    g_string_append(json, summarize ? ",\"autoSummarize\":true}" : "}");
+    dispatch_event(browser().ai_webview, json->str);
+    g_string_free(json, TRUE);
+}
+
 void on_kite_ai_message(WebKitUserContentManager *, WebKitJavascriptResult *js_result, gpointer) {
     if (!js_result)
         return;
@@ -877,7 +891,7 @@ void on_kite_ai_message(WebKitUserContentManager *, WebKitJavascriptResult *js_r
         if (rec->view == browser().ai_webview && !browser().pending_sidebar_action.empty()) {
             bool auto_summarize = browser().pending_sidebar_action == "summarize";
             browser().pending_sidebar_action.clear();
-            start_page_context_extraction(token, auto_summarize);
+            send_sidebar_context(token, auto_summarize);
         }
         return;
     }
@@ -1009,7 +1023,8 @@ void attach_manager(WebKitUserContentManager *manager) {
     webkit_user_content_manager_register_script_message_handler(manager, "kiteAi");
 }
 
-void trigger_sidebar_page_action(bool auto_summarize) {
+void trigger_sidebar_page_action(bool auto_summarize, const std::string &selection = {}) {
+    browser().pending_selection = selection;
     show_ai_sidebar();
     if (!browser().ai_webview)
         return;
@@ -1017,7 +1032,7 @@ void trigger_sidebar_page_action(bool auto_summarize) {
     auto it = token_by_view.find(browser().ai_webview);
     if (it != token_by_view.end() && !webkit_web_view_is_loading(browser().ai_webview)) {
         browser().pending_sidebar_action.clear();
-        start_page_context_extraction(it->second, auto_summarize);
+        send_sidebar_context(it->second, auto_summarize);
     } else {
         browser().pending_sidebar_action = auto_summarize ? "summarize" : "ask";
     }
@@ -1077,4 +1092,8 @@ void ai_chat_summarize_active_page() {
 
 void ai_chat_ask_about_active_page() {
     trigger_sidebar_page_action(false);
+}
+
+void ai_chat_selection(const std::string &text, bool summarize) {
+    trigger_sidebar_page_action(summarize, text);
 }
