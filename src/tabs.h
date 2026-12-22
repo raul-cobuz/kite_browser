@@ -13,16 +13,28 @@ struct KiteTabInfo {
     bool incognito = false;
     bool pinned = false;
     bool muted = false;
+    bool suspended = false;
     std::string url;
     std::string title;
 };
 
-void create_new_tab(const gchar *url);
+WebKitWebView *create_new_tab(const gchar *url);
+WebKitWebView *create_lazy_tab(const gchar *url);
 void create_incognito_tab(const gchar *url);
 void close_tab(WebKitWebView *web_view);
 void reopen_last_closed_tab();
 void session_snapshot_saved(bool success);
 bool session_snapshot_pending();
+
+// Lazy restore and background tab suspension.
+bool tab_is_suspended(WebKitWebView *web_view);
+bool tab_suspend(WebKitWebView *web_view);
+bool tab_wake_if_suspended(WebKitWebView *web_view);
+void tab_mark_active(WebKitWebView *web_view);
+const gchar *tab_effective_uri(WebKitWebView *web_view);
+const gchar *tab_effective_title(WebKitWebView *web_view);
+int tabs_sleep_inactive();
+void tabs_start_sleep_timer();
 
 int tab_id_for_webview(WebKitWebView *web_view);
 WebKitWebView *tab_webview_for_id(int id);

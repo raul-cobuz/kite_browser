@@ -11,6 +11,7 @@ struct HistoryEntry {
     std::string host;
     gint64 last_visit = 0;
     int visit_count = 0;
+    gint64 folder_id = 0;
 };
 
 struct PinnedLink {
@@ -42,7 +43,15 @@ bool history_import_entry(const gchar *url, const gchar *title, gint64 last_visi
 void history_delete_url(const gchar *url);
 void history_clear();
 
-bool bookmark_add(const gchar *url, const gchar *title);
+struct BookmarkFolder {
+    gint64 id;
+    gint64 parent_id;
+    std::string name;
+};
+
+bool bookmark_add(const gchar *url, const gchar *title, gint64 folder_id = 0);
+gint64 bookmark_folder_ensure(gint64 parent_id, const std::string &name, int occurrence = 0);
+std::vector<BookmarkFolder> bookmark_folders_list();
 bool bookmark_remove(const gchar *url);
 bool bookmark_toggle(const gchar *url, const gchar *title, bool *is_bookmarked);
 bool bookmark_exists(const gchar *url);
@@ -69,6 +78,20 @@ gint64 history_last_host_visit(const gchar *host);
 
 std::vector<PinnedLink> pinned_links_list();
 int pinned_links_count();
+
+// Saved AI chat conversations persisted in the profile's SQLite database.
+struct AiChatRecord {
+    std::string id;
+    std::string title;
+    gint64 updated_at = 0;
+    std::string messages_json;
+};
+
+bool ai_chat_db_save(const std::string &id, const std::string &title, const std::string &messages_json);
+std::vector<AiChatRecord> ai_chat_db_list(int limit = 40);
+bool ai_chat_db_get(const std::string &id, AiChatRecord &out);
+bool ai_chat_db_delete(const std::string &id);
+void ai_chat_db_clear();
 bool pinned_link_add(const gchar *url, const gchar *title, gint64 added_at = 0);
 bool pinned_link_remove(const gchar *url);
 bool pinned_link_exists(const gchar *url);

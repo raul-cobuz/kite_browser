@@ -6,4 +6,7 @@
 // legacy default context; named profiles get an isolated website data manager.
 void app_context_init();
 
+// Applies Kite's cache model and multi-process settings to a WebKit context.
+void app_configure_webkit_context(WebKitWebContext *ctx);
+
 WebKitWebContext *app_webkit_context();

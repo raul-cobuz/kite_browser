@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ai_logic.h"
 #include "history.h"
 #include "profile.h"
+#include "tab_sleep_logic.h"
+#include "theme_logic.h"
 #include "url_utils.h"
 
 static GKeyFile *settings = nullptr;
@@ -14,7 +17,13 @@ static gchar *settings_file = nullptr;
 static GHashTable *permission_decisions = nullptr;
 static GHashTable *site_zoom_levels = nullptr;
 static GHashTable *adblock_exceptions = nullptr;
+static GHashTable *dark_mode_exceptions = nullptr;
+static GHashTable *toolbar_visibility = nullptr;
 static bool dark_mode = false;
+static gchar *theme_mode = nullptr;
+static gchar *accent_color = nullptr;
+static gchar *ui_density = nullptr;
+static bool vertical_tabs = false;
 static gchar *homepage = nullptr;
 static gchar *search_engine = nullptr;
 static bool google_fallback = false;
@@ -31,8 +40,19 @@ static bool newtab_weather = false;
 static gchar *newtab_weather_city = nullptr;
 static gchar *newtab_weather_units = nullptr;
 static gchar *newtab_background = nullptr;
+static int newtab_bg_opacity = 76;
+static int newtab_bg_blur = 0;
+static gchar *newtab_greeting = nullptr;
 static bool newtab_compact = false;
 static std::vector<NewTabLink> newtab_links;
+static gchar *ai_provider = nullptr;
+static gchar *ai_endpoint = nullptr;
+static gchar *ai_model = nullptr;
+static gchar *ai_api_key = nullptr;
+static gchar *ai_persona = nullptr;
+static gchar *ai_font_size = nullptr;
+static bool lazy_restore = true;
+static int tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
 
 static gchar *default_download_directory() {
     const gchar *special = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
@@ -151,9 +171,16 @@ void load_settings() {
         g_hash_table_destroy(site_zoom_levels);
     if (adblock_exceptions)
         g_hash_table_destroy(adblock_exceptions);
+    if (dark_mode_exceptions)
+        g_hash_table_destroy(dark_mode_exceptions);
+    if (toolbar_visibility)
+        g_hash_table_destroy(toolbar_visibility);
     if (settings)
         g_key_file_free(settings);
     g_free(settings_file);
+    g_free(theme_mode);
+    g_free(accent_color);
+    g_free(ui_density);
     g_free(homepage);
     g_free(search_engine);
     g_free(download_directory);
@@ -161,13 +188,26 @@ void load_settings() {
     g_free(newtab_weather_city);
     g_free(newtab_weather_units);
     g_free(newtab_background);
+    g_free(newtab_greeting);
+    g_free(ai_provider);
+    g_free(ai_endpoint);
+    g_free(ai_model);
+    g_free(ai_api_key);
+    g_free(ai_persona);
+    g_free(ai_font_size);
 
     permission_decisions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     site_zoom_levels = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     adblock_exceptions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    dark_mode_exceptions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    toolbar_visibility = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     settings = g_key_file_new();
     settings_file = g_build_filename(profile_config_dir(), "settings.ini", NULL);
     dark_mode = false;
+    theme_mode = g_strdup(KITE_DEFAULT_THEME_MODE);
+    accent_color = g_strdup(KITE_DEFAULT_ACCENT);
+    ui_density = g_strdup(KITE_DEFAULT_UI_DENSITY);
+    vertical_tabs = false;
     homepage = g_strdup("kite://newtab");
     search_engine = g_strdup("google");
     google_fallback = false;
@@ -184,8 +224,19 @@ void load_settings() {
     newtab_weather_city = g_strdup("");
     newtab_weather_units = g_strdup("celsius");
     newtab_background = g_strdup("");
+    newtab_bg_opacity = 76;
+    newtab_bg_blur = 0;
+    newtab_greeting = g_strdup("");
     newtab_compact = false;
     newtab_links.clear();
+    ai_provider = g_strdup(KITE_DEFAULT_AI_PROVIDER);
+    ai_endpoint = g_strdup(KITE_DEFAULT_AI_ENDPOINT);
+    ai_model = g_strdup(KITE_DEFAULT_AI_MODEL);
+    ai_api_key = g_strdup("");
+    ai_persona = g_strdup(KITE_DEFAULT_AI_PERSONA);
+    ai_font_size = g_strdup(KITE_DEFAULT_AI_FONT_SIZE);
+    lazy_restore = true;
+    tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
 
     GError *error = nullptr;
     if (!g_key_file_load_from_file(settings, settings_file, G_KEY_FILE_NONE, &error)) {
@@ -199,6 +250,50 @@ void load_settings() {
         g_clear_error(&error);
     } else {
         dark_mode = dark;
+    }
+
+    g_free(theme_mode);
+    {
+        gchar *configured_mode = g_key_file_get_string(settings, "appearance", "theme_mode", nullptr);
+        if (configured_mode && *configured_mode)
+            theme_mode = g_strdup(theme_normalize_mode(configured_mode));
+        else
+            theme_mode = g_strdup(dark_mode ? "dark" : "light");
+        g_free(configured_mode);
+    }
+    g_free(accent_color);
+    {
+        gchar *configured_accent = string_setting("appearance", "accent_color", KITE_DEFAULT_ACCENT);
+        accent_color = g_strdup(theme_normalize_accent(configured_accent));
+        g_free(configured_accent);
+    }
+    g_free(ui_density);
+    {
+        gchar *configured_density = string_setting("appearance", "ui_density", KITE_DEFAULT_UI_DENSITY);
+        ui_density = g_strdup(theme_normalize_density(configured_density));
+        g_free(configured_density);
+    }
+    vertical_tabs = boolean_setting("appearance", "vertical_tabs", false);
+
+    {
+        gchar *dm_exceptions = g_key_file_get_string(settings, "appearance", "dark_mode_exceptions", nullptr);
+        if (dm_exceptions) {
+            gchar **hosts = g_strsplit(dm_exceptions, ";", -1);
+            for (gchar **p = hosts; *p; p++) {
+                gchar *host = normalize_host(*p);
+                if (host)
+                    g_hash_table_add(dark_mode_exceptions, host);
+            }
+            g_strfreev(hosts);
+            g_free(dm_exceptions);
+        }
+    }
+
+    for (const char *btn_name : {"ai", "split", "extensions", "downloads", "tools", "dark", "reader"}) {
+        gchar *key = g_strdup_printf("toolbar_show_%s", btn_name);
+        bool visible = boolean_setting("appearance", key, true);
+        g_free(key);
+        g_hash_table_replace(toolbar_visibility, g_strdup(btn_name), GINT_TO_POINTER(visible ? 1 : 0));
     }
 
     gsize n_keys = 0;
@@ -291,7 +386,65 @@ void load_settings() {
     }
     g_free(newtab_background);
     newtab_background = string_setting("newtab", "background", "");
+    {
+        GError *op_err = nullptr;
+        gint op = g_key_file_get_integer(settings, "newtab", "background_opacity", &op_err);
+        if (op_err) {
+            g_clear_error(&op_err);
+            newtab_bg_opacity = 76;
+        } else {
+            newtab_bg_opacity = CLAMP(op, 0, 100);
+        }
+        GError *bl_err = nullptr;
+        gint bl = g_key_file_get_integer(settings, "newtab", "background_blur", &bl_err);
+        if (bl_err) {
+            g_clear_error(&bl_err);
+            newtab_bg_blur = 0;
+        } else {
+            newtab_bg_blur = CLAMP(bl, 0, 24);
+        }
+    }
+    g_free(newtab_greeting);
+    newtab_greeting = string_setting("newtab", "greeting", "");
     load_newtab_links();
+
+    g_free(ai_provider);
+    {
+        gchar *configured_provider = string_setting("ai", "provider", KITE_DEFAULT_AI_PROVIDER);
+        ai_provider = g_strdup(ai_normalize_provider(configured_provider));
+        g_free(configured_provider);
+    }
+    AiProviderPreset ai_preset = ai_provider_preset(ai_provider);
+    g_free(ai_endpoint);
+    ai_endpoint = string_setting("ai", "endpoint", ai_preset.default_endpoint);
+    g_free(ai_model);
+    ai_model = string_setting("ai", "model", ai_preset.default_model);
+    g_free(ai_api_key);
+    ai_api_key = string_setting("ai", "api_key", "");
+    g_free(ai_persona);
+    {
+        gchar *configured_persona = string_setting("ai", "persona", KITE_DEFAULT_AI_PERSONA);
+        ai_persona = g_strdup(ai_normalize_persona(configured_persona));
+        g_free(configured_persona);
+    }
+    g_free(ai_font_size);
+    {
+        gchar *configured_size = string_setting("ai", "font_size", KITE_DEFAULT_AI_FONT_SIZE);
+        ai_font_size = g_strdup(ai_normalize_font_size(configured_size));
+        g_free(configured_size);
+    }
+
+    lazy_restore = boolean_setting("performance", "lazy_restore", true);
+    {
+        GError *sleep_error = nullptr;
+        gint configured_sleep = g_key_file_get_integer(settings, "performance", "tab_sleep_minutes", &sleep_error);
+        if (sleep_error) {
+            g_clear_error(&sleep_error);
+            tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+        } else {
+            tab_sleep_minutes = tab_normalize_sleep_minutes(configured_sleep);
+        }
+    }
 
     gchar *exceptions = g_key_file_get_string(settings, "privacy", "adblock_exceptions", nullptr);
     if (exceptions) {
@@ -330,6 +483,23 @@ void save_settings() {
     if (!settings || !settings_file)
         return;
     g_key_file_set_boolean(settings, "appearance", "dark_mode", dark_mode);
+    g_key_file_set_string(settings, "appearance", "theme_mode", settings_theme_mode());
+    g_key_file_set_string(settings, "appearance", "accent_color", settings_accent_color());
+    g_key_file_set_string(settings, "appearance", "ui_density", settings_ui_density());
+    g_key_file_set_boolean(settings, "appearance", "vertical_tabs", vertical_tabs);
+    g_key_file_remove_key(settings, "appearance", "dark_mode_exceptions", nullptr);
+    if (dark_mode_exceptions && g_hash_table_size(dark_mode_exceptions) > 0) {
+        gchar **hosts = settings_dark_mode_exception_hosts();
+        gchar *joined = g_strjoinv(";", hosts);
+        g_key_file_set_string(settings, "appearance", "dark_mode_exceptions", joined);
+        g_free(joined);
+        g_strfreev(hosts);
+    }
+    for (const char *btn_name : {"ai", "split", "extensions", "downloads", "tools", "dark", "reader"}) {
+        gchar *key = g_strdup_printf("toolbar_show_%s", btn_name);
+        g_key_file_set_boolean(settings, "appearance", key, settings_toolbar_button_visible(btn_name));
+        g_free(key);
+    }
     g_key_file_set_string(settings, "general", "homepage", settings_homepage());
     g_key_file_set_string(settings, "search", "engine", settings_search_engine());
     g_key_file_set_boolean(settings, "search", "google_fallback", google_fallback);
@@ -347,12 +517,25 @@ void save_settings() {
     g_key_file_set_boolean(settings, "sync", "on_startup", sync_on_startup);
     g_key_file_set_boolean(settings, "sync", "include_settings", sync_settings);
 
+    g_key_file_set_string(settings, "ai", "provider", settings_ai_provider());
+    g_key_file_set_string(settings, "ai", "endpoint", settings_ai_endpoint());
+    g_key_file_set_string(settings, "ai", "model", settings_ai_model());
+    g_key_file_set_string(settings, "ai", "api_key", settings_ai_api_key());
+    g_key_file_set_string(settings, "ai", "persona", settings_ai_persona());
+    g_key_file_set_string(settings, "ai", "font_size", settings_ai_font_size());
+
+    g_key_file_set_boolean(settings, "performance", "lazy_restore", lazy_restore);
+    g_key_file_set_integer(settings, "performance", "tab_sleep_minutes", tab_sleep_minutes);
+
     g_key_file_remove_group(settings, "newtab", nullptr);
     g_key_file_set_boolean(settings, "newtab", "clock", newtab_clock);
     g_key_file_set_boolean(settings, "newtab", "weather", newtab_weather);
     g_key_file_set_string(settings, "newtab", "weather_city", settings_newtab_weather_city());
     g_key_file_set_string(settings, "newtab", "weather_units", settings_newtab_weather_units());
     g_key_file_set_string(settings, "newtab", "background", settings_newtab_background());
+    g_key_file_set_integer(settings, "newtab", "background_opacity", newtab_bg_opacity);
+    g_key_file_set_integer(settings, "newtab", "background_blur", newtab_bg_blur);
+    g_key_file_set_string(settings, "newtab", "greeting", settings_newtab_greeting());
     g_key_file_set_boolean(settings, "newtab", "compact", newtab_compact);
     g_key_file_set_integer(settings, "newtab", "link_count", (gint)newtab_links.size());
     for (size_t i = 0; i < newtab_links.size(); i++) {
@@ -470,6 +653,97 @@ bool settings_dark_mode() {
 
 void settings_set_dark_mode(bool enabled) {
     dark_mode = enabled;
+}
+
+const gchar *settings_theme_mode() {
+    return theme_mode ? theme_mode : KITE_DEFAULT_THEME_MODE;
+}
+
+void settings_set_theme_mode(const gchar *mode) {
+    g_free(theme_mode);
+    theme_mode = g_strdup(theme_normalize_mode(mode));
+}
+
+const gchar *settings_accent_color() {
+    return accent_color ? accent_color : KITE_DEFAULT_ACCENT;
+}
+
+void settings_set_accent_color(const gchar *accent) {
+    g_free(accent_color);
+    accent_color = g_strdup(theme_normalize_accent(accent));
+}
+
+const gchar *settings_ui_density() {
+    return ui_density ? ui_density : KITE_DEFAULT_UI_DENSITY;
+}
+
+void settings_set_ui_density(const gchar *density) {
+    g_free(ui_density);
+    ui_density = g_strdup(theme_normalize_density(density));
+}
+
+bool settings_vertical_tabs() {
+    return vertical_tabs;
+}
+
+void settings_set_vertical_tabs(bool enabled) {
+    vertical_tabs = enabled;
+}
+
+bool settings_site_dark_mode_enabled(const gchar *host) {
+    if (!dark_mode_exceptions || !host || !*host)
+        return true;
+    gchar *normalized = normalize_host(host);
+    if (!normalized)
+        return true;
+    bool enabled = !g_hash_table_contains(dark_mode_exceptions, normalized);
+    g_free(normalized);
+    return enabled;
+}
+
+void settings_set_site_dark_mode_enabled(const gchar *host, bool enabled) {
+    if (!dark_mode_exceptions)
+        return;
+    gchar *normalized = normalize_host(host);
+    if (!normalized)
+        return;
+    if (enabled) {
+        g_hash_table_remove(dark_mode_exceptions, normalized);
+        g_free(normalized);
+    } else {
+        g_hash_table_add(dark_mode_exceptions, normalized);
+    }
+}
+
+static gint compare_hosts(gconstpointer a, gconstpointer b);
+
+gchar **settings_dark_mode_exception_hosts() {
+    GPtrArray *hosts = g_ptr_array_new_with_free_func(g_free);
+    if (dark_mode_exceptions) {
+        GHashTableIter iter;
+        gpointer key = nullptr;
+        g_hash_table_iter_init(&iter, dark_mode_exceptions);
+        while (g_hash_table_iter_next(&iter, &key, nullptr))
+            g_ptr_array_add(hosts, g_strdup((const gchar *)key));
+    }
+    g_ptr_array_sort(hosts, compare_hosts);
+    g_ptr_array_add(hosts, nullptr);
+    return (gchar **)g_ptr_array_free(hosts, FALSE);
+}
+
+bool settings_toolbar_button_visible(const gchar *name) {
+    if (!toolbar_visibility || !name || !*name)
+        return true;
+    gpointer value = nullptr;
+    if (!g_hash_table_lookup_extended(toolbar_visibility, name, nullptr, &value))
+        return true;
+    return GPOINTER_TO_INT(value) != 0;
+}
+
+void settings_set_toolbar_button_visible(const gchar *name, bool visible) {
+    if (!toolbar_visibility || !name || !*name)
+        return;
+    g_hash_table_replace(toolbar_visibility, g_strdup(name), GINT_TO_POINTER(visible ? 1 : 0));
 }
 
 const gchar *settings_homepage() {
@@ -684,6 +958,31 @@ void settings_set_newtab_background(const gchar *value) {
     newtab_background = trimmed;
 }
 
+int settings_newtab_bg_opacity() {
+    return newtab_bg_opacity;
+}
+
+void settings_set_newtab_bg_opacity(int percent) {
+    newtab_bg_opacity = CLAMP(percent, 0, 100);
+}
+
+int settings_newtab_bg_blur() {
+    return newtab_bg_blur;
+}
+
+void settings_set_newtab_bg_blur(int px) {
+    newtab_bg_blur = CLAMP(px, 0, 24);
+}
+
+const gchar *settings_newtab_greeting() {
+    return newtab_greeting ? newtab_greeting : "";
+}
+
+void settings_set_newtab_greeting(const gchar *greeting) {
+    g_free(newtab_greeting);
+    newtab_greeting = greeting ? g_strstrip(g_strdup(greeting)) : g_strdup("");
+}
+
 bool settings_newtab_compact() {
     return newtab_compact;
 }
@@ -741,4 +1040,117 @@ bool settings_newtab_link_remove(const gchar *url) {
     bool removed = end != newtab_links.end();
     newtab_links.erase(end, newtab_links.end());
     return removed;
+}
+
+bool settings_newtab_links_reorder(const std::vector<std::string> &ordered_urls) {
+    if (ordered_urls.empty() || newtab_links.size() < 2)
+        return false;
+    std::vector<NewTabLink> reordered;
+    reordered.reserve(newtab_links.size());
+    std::vector<bool> used(newtab_links.size(), false);
+    for (const auto &url : ordered_urls) {
+        for (size_t i = 0; i < newtab_links.size(); ++i) {
+            if (!used[i] && newtab_links[i].url == url) {
+                reordered.push_back(newtab_links[i]);
+                used[i] = true;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < newtab_links.size(); ++i) {
+        if (!used[i])
+            reordered.push_back(newtab_links[i]);
+    }
+    bool changed = false;
+    for (size_t i = 0; i < newtab_links.size(); ++i) {
+        if (newtab_links[i].url != reordered[i].url) {
+            changed = true;
+            break;
+        }
+    }
+    if (changed)
+        newtab_links = std::move(reordered);
+    return changed;
+}
+
+const gchar *settings_ai_provider() {
+    return ai_provider ? ai_provider : KITE_DEFAULT_AI_PROVIDER;
+}
+
+void settings_set_ai_provider(const gchar *provider) {
+    g_free(ai_provider);
+    ai_provider = g_strdup(ai_normalize_provider(provider));
+}
+
+const gchar *settings_ai_endpoint() {
+    return ai_endpoint ? ai_endpoint : KITE_DEFAULT_AI_ENDPOINT;
+}
+
+void settings_set_ai_endpoint(const gchar *endpoint) {
+    gchar *trimmed = endpoint ? g_strstrip(g_strdup(endpoint)) : g_strdup("");
+    if (!*trimmed) {
+        g_free(trimmed);
+        AiProviderPreset preset = ai_provider_preset(settings_ai_provider());
+        trimmed = g_strdup(preset.default_endpoint);
+    }
+    g_free(ai_endpoint);
+    ai_endpoint = trimmed;
+}
+
+const gchar *settings_ai_model() {
+    return ai_model ? ai_model : KITE_DEFAULT_AI_MODEL;
+}
+
+void settings_set_ai_model(const gchar *model) {
+    gchar *trimmed = model ? g_strstrip(g_strdup(model)) : g_strdup("");
+    if (!*trimmed) {
+        g_free(trimmed);
+        AiProviderPreset preset = ai_provider_preset(settings_ai_provider());
+        trimmed = g_strdup(preset.default_model);
+    }
+    g_free(ai_model);
+    ai_model = trimmed;
+}
+
+const gchar *settings_ai_api_key() {
+    return ai_api_key ? ai_api_key : "";
+}
+
+void settings_set_ai_api_key(const gchar *api_key) {
+    g_free(ai_api_key);
+    ai_api_key = api_key ? g_strstrip(g_strdup(api_key)) : g_strdup("");
+}
+
+const gchar *settings_ai_persona() {
+    return ai_persona ? ai_persona : KITE_DEFAULT_AI_PERSONA;
+}
+
+void settings_set_ai_persona(const gchar *persona) {
+    g_free(ai_persona);
+    ai_persona = g_strdup(ai_normalize_persona(persona));
+}
+
+const gchar *settings_ai_font_size() {
+    return ai_font_size ? ai_font_size : KITE_DEFAULT_AI_FONT_SIZE;
+}
+
+void settings_set_ai_font_size(const gchar *font_size) {
+    g_free(ai_font_size);
+    ai_font_size = g_strdup(ai_normalize_font_size(font_size));
+}
+
+bool settings_lazy_restore() {
+    return lazy_restore;
+}
+
+void settings_set_lazy_restore(bool enabled) {
+    lazy_restore = enabled;
+}
+
+int settings_tab_sleep_minutes() {
+    return tab_sleep_minutes;
+}
+
+void settings_set_tab_sleep_minutes(int minutes) {
+    tab_sleep_minutes = tab_normalize_sleep_minutes(minutes);
 }

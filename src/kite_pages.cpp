@@ -8,13 +8,19 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ai_chat.h"
+#include "ai_logic.h"
+#include "bookmark_html.h"
 #include "browser_window.h"
 #include "bridge_logic.h"
+#include "dark_mode.h"
 #include "extensions.h"
+#include "flash.h"
 #include "history.h"
 #include "profile.h"
 #include "settings.h"
 #include "sync.h"
+#include "theme_logic.h"
 #include "url_utils.h"
 
 static std::string html_escape(const std::string &text) {
@@ -333,13 +339,13 @@ static const char *INCOGNITO_SVG =
 static const std::string PAGE_CSS = std::string(R"CSS(
 :root {
   color-scheme: light;
-  --bg: #f8f9fa;
+  --bg: #f3f6fc;
   --bg-soft: #ffffff;
-  --bg-muted: #f1f3f4;
-  --text: #202124;
+  --bg-muted: #eaf0fa;
+  --text: #17243c;
   --muted: #5f6368;
-  --border: #dadce0;
-  --accent: #1a73e8;
+  --border: #d6e0ef;
+  --accent: #295ed8;
   --accent-strong: #1557b0;
   --accent-soft: rgba(26, 115, 232, .10);
   --danger: #c5221f;
@@ -349,13 +355,13 @@ static const std::string PAGE_CSS = std::string(R"CSS(
 }
 html[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #17181b;
-  --bg-soft: #202124;
-  --bg-muted: #2a2b2f;
+  --bg: #111827;
+  --bg-soft: #1b2537;
+  --bg-muted: #25334b;
   --text: #e8eaed;
-  --muted: #9aa0a6;
-  --border: #3c4043;
-  --accent: #8ab4f8;
+  --muted: #a4b4ce;
+  --border: #34425b;
+  --accent: #8bbaff;
   --accent-strong: #aecbfa;
   --accent-soft: rgba(138, 180, 248, .14);
   --danger: #f28b82;
@@ -510,7 +516,38 @@ body.incognito-page {
   font-size: 16px;
 }
 .search input::placeholder { color: var(--muted); opacity: .9; }
-.search button { display: none; }
+.start-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
+.start-brand .kite-mark { width: 58px; height: 58px; margin: 0; }
+.hero .search { padding-right: 8px; border-radius: 18px; height: 58px; }
+.search select, .search button {
+  cursor: pointer; border: 0; border-radius: 11px; height: 38px; font: inherit;
+  background: var(--bg-muted); color: var(--text); padding: 0 8px; font-size: 13px;
+}
+.search button { background: var(--accent); color: var(--bg-soft); width: 40px; font-size: 22px; }
+.search button:hover { background: var(--accent-strong); }
+.search select:hover { background: var(--accent-soft); }
+.topnav { flex-wrap: wrap; }
+.topnav a[aria-current] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.topnav a, .list .row, .btn, .search button, .search select, .bookmark-folder summary {
+  transition: background-color .15s, color .15s, transform .15s;
+}
+.btn:active, .shortcut:active, .search button:active { transform: scale(.96); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.bookmark-folder summary:hover { background: var(--bg-muted); border-radius: 8px; }
+.collection-tools { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+.collection-tools input {
+  flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--bg-soft);
+  color: var(--text); padding: 12px 16px; border-radius: 12px; font: inherit;
+}
+.collection-tools output { color: var(--muted); font-size: 13px; }
+.list [hidden] { display: none; }
+@media (max-width: 480px) {
+  .hero .search { gap: 6px; padding-left: 12px; }
+  .search select { max-width: 90px; }
+  .search .search-icon { display: none; }
+  .topbar { flex-direction: column; }
+  .topnav { justify-content: center; }
+}
 .shortcuts {
   width: 100%;
   max-width: 720px;
@@ -1028,6 +1065,8 @@ body.newtab-page.custom-bg .shelf { position: relative; }
 .page-header h1 { margin: 0; font-size: 28px; letter-spacing: -.03em; font-weight: 600; }
 .page-header .count { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px; }
 .page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bookmark-folder summary { cursor: pointer; padding: 12px 8px; font-weight: 600; overflow-wrap: anywhere; }
+.bookmark-folder details > .list, .bookmark-folder .empty { margin-inline-start: 16px; }
 .danger-link {
   flex: none;
   color: var(--danger);
@@ -1151,6 +1190,465 @@ body.newtab-page.custom-bg .shelf { position: relative; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+body.ai-page {
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ai-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 24px 16px;
+}
+body.ai-sidebar .ai-shell {
+  max-width: none;
+  padding: 0 12px 12px;
+}
+.ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.ai-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ai-bar-left .kite-mark {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+.ai-title {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ai-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-muted);
+  color: var(--muted);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ai-btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.ai-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ai-empty {
+  margin: auto 0;
+  text-align: center;
+  padding: 24px 12px;
+  color: var(--muted);
+}
+.ai-empty h2 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 20px;
+}
+.ai-empty p {
+  margin: 0 auto 14px;
+  max-width: 480px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ai-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.ai-chip:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.ai-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 88%;
+}
+.ai-msg.user {
+  align-self: flex-end;
+}
+.ai-msg.assistant,
+.ai-msg.error {
+  align-self: flex-start;
+  max-width: 94%;
+}
+.ai-msg-role {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 4px;
+}
+.ai-msg.user .ai-msg-role {
+  text-align: right;
+}
+.ai-bubble {
+  padding: 10px 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  word-break: break-word;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  box-shadow: var(--tile-shadow);
+}
+.ai-msg.user .ai-bubble {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: transparent;
+  white-space: pre-wrap;
+}
+html[data-theme="dark"] .ai-msg.user .ai-bubble {
+  color: #0b1220;
+}
+.ai-msg.error .ai-bubble {
+  border-color: var(--danger);
+  background: rgba(197, 34, 31, .08);
+  color: var(--text);
+}
+.ai-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ai-bubble p { margin: 0 0 8px; }
+.ai-bubble p:last-child { margin-bottom: 0; }
+.ai-bubble h1, .ai-bubble h2, .ai-bubble h3 {
+  margin: 10px 0 6px;
+  font-size: 15px;
+  line-height: 1.35;
+}
+.ai-bubble h1:first-child, .ai-bubble h2:first-child, .ai-bubble h3:first-child {
+  margin-top: 0;
+}
+.ai-bubble ul, .ai-bubble ol {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+.ai-bubble li { margin: 2px 0; }
+.ai-bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-muted);
+}
+.ai-code-wrap {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-muted);
+}
+.ai-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.ai-code-copy {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ai-code-copy:hover { border-color: var(--accent); }
+.ai-code-wrap pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ai-code-wrap pre code {
+  padding: 0;
+  background: transparent;
+}
+.ai-cursor::after {
+  content: "▍";
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--accent);
+  animation: ai-blink 1s steps(1) infinite;
+}
+@keyframes ai-blink {
+  50% { opacity: 0; }
+}
+.ai-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  color: var(--text);
+  flex-shrink: 0;
+}
+.ai-context-bar[hidden] { display: none; }
+.ai-context-info {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-composer-wrap {
+  flex-shrink: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.ai-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ai-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  box-shadow: var(--tile-shadow);
+}
+.ai-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--glow);
+}
+.ai-composer textarea {
+  flex: 1;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  max-height: 140px;
+  min-height: 22px;
+  padding: 2px 4px;
+}
+.ai-settings-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.ai-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.ai-settings-field label {
+  font-weight: 600;
+  color: var(--text);
+}
+.ai-settings-field input,
+.ai-settings-field select {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.ai-hint {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+body.ai-page[data-font-size="small"] .ai-bubble { font-size: 12.5px; }
+body.ai-page[data-font-size="large"] .ai-bubble { font-size: 16px; }
+.ai-bar select.ai-select {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.ai-history-drawer {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.ai-history-drawer[hidden] { display: none; }
+.ai-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ai-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ai-history-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-history-item {
+  flex: 1;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-history-item:hover,
+.ai-history-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.accent-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.accent-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.accent-swatch input { margin: 0; }
+.accent-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.toolbar-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px 12px;
+  margin-top: 8px;
+}
+.newtab-greeting {
+  margin: -4px 0 12px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: center;
+}
+body.newtab-page.custom-bg {
+  position: relative;
+  background-image: none;
+}
+body.newtab-page.custom-bg::before {
+  content: "";
+  position: fixed;
+  inset: -24px;
+  z-index: -2;
+  background-size: cover;
+  background-position: center;
+}
+body.newtab-page.custom-bg::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+}
+.custom-shortcuts .pin-card[draggable="true"] {
+  cursor: grab;
+}
+.custom-shortcuts .pin-card.dragging {
+  opacity: 0.45;
+}
+.custom-shortcuts .pin-card.drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+  border-radius: 14px;
+}
 )CSS") + kAvatarCss;
 
 static const char *SEARCH_JS = R"JS(
@@ -1193,7 +1691,7 @@ static const char *SEARCH_JS = R"JS(
         if (input) input.focus();
         return;
       }
-      window.location.href = targetFor(text, form.getAttribute('data-engine'));
+      window.location.href = targetFor(text, form.querySelector('select').value);
     });
   });
 })();
@@ -1271,6 +1769,7 @@ static std::string page_shell(const std::string &title, const std::string &body,
            "<meta name=\"color-scheme\" content=\"light dark\">"
            "<title>" +
            html_escape(title) + "</title><style>" + PAGE_CSS +
+           theme_build_page_css(settings_accent_color()) +
            "</style></head><body" + (body_class.empty() ? "" : " class=\"" + body_class + "\"") + ">" + body +
            "</body></html>";
 }
@@ -1281,14 +1780,29 @@ static std::string topbar(bool incognito) {
     if (incognito) {
         html += "<span class=\"badge\">Incognito</span>";
     } else {
-        html += "<nav class=\"topnav\"><a href=\"kite://history\">History</a>"
+        html += "<nav class=\"topnav\"><a href=\"kite://ai\">AI Chat</a>"
+                "<a href=\"kite://history\">History</a>"
                 "<a href=\"kite://bookmarks\">Bookmarks</a>"
                 "<a href=\"kite://extensions\">Extensions</a>"
                 "<a href=\"kite://profiles\">Profiles</a>"
                 "<a href=\"kite://sync\">Sync</a>"
                 "<a href=\"kite://settings\">Settings</a></nav>";
     }
-    return html + "</header>";
+    return html + R"HTML(</header><script>
+document.querySelectorAll('.topnav a').forEach(link => {
+  if (link.hostname === location.hostname) link.setAttribute('aria-current', 'page');
+});
+</script>)HTML";
+}
+
+static std::string search_engine_options(const std::string &current) {
+    std::string options;
+    for (const char *key : {"google", "duckduckgo", "startpage", "brave"}) {
+        options += "<option value=\"" + std::string(key) + "\"" + (current == key ? " selected" : "") + ">" +
+                   html_escape(search_engine_display_name(key)) + "</option>";
+    }
+
+    return options;
 }
 
 static std::string search_form() {
@@ -1307,13 +1821,13 @@ static std::string search_form() {
         key = "google";
     }
 
-    std::string label = search_engine_display_name(key.c_str());
-    std::string placeholder = "Search with " + label + " or type a URL";
+    std::string placeholder = "Search or type a URL";
     return "<form class=\"search\" action=\"" + action + "\" method=\"get\" data-kite-search data-engine=\"" +
            html_escape(key) + "\">" + std::string(SEARCH_SVG) + "<input type=\"text\" name=\"" + param +
            "\" placeholder=\"" + html_escape(placeholder) + "\" autocomplete=\"off\" autocapitalize=\"off\" "
            "spellcheck=\"false\" enterkeyhint=\"go\" aria-label=\"" +
-           html_escape(placeholder) + "\"><button type=\"submit\">Search</button></form>";
+           html_escape(placeholder) + "\"><select aria-label=\"Search engine for this tab\">" +
+           search_engine_options(key) + "</select><button type=\"submit\" aria-label=\"Go\">→</button></form>";
 }
 
 static std::string recent_searches_bar() {
@@ -1411,7 +1925,7 @@ static std::string newtab_links_section(bool dark) {
         html += "<p class=\"quicklinks-empty\">Add up to twelve custom shortcuts to this start page. "
                 "Named profiles and sync are not required.</p>";
     } else {
-        html += "<div class=\"shortcuts pinned-shortcuts custom-shortcuts\">";
+        html += "<div class=\"shortcuts pinned-shortcuts custom-shortcuts\" id=\"kite-custom-shortcuts\">";
         for (const auto &link : links) {
             std::string host = url_host(link.url.c_str());
             std::string label = link.title.empty() ? display_host(host) : link.title;
@@ -1420,7 +1934,8 @@ static std::string newtab_links_section(bool dark) {
             std::string initial(1, host_initial(host));
             std::string remove_href =
                 "kite://newtab/link-remove?url=" + escape_query_value(link.url);
-            html += "<div class=\"pin-card\"><a class=\"pin-remove\" href=\"" +
+            html += "<div class=\"pin-card\" draggable=\"true\" data-link-url=\"" + html_escape(link.url) +
+                    "\"><a class=\"pin-remove\" href=\"" +
                     html_escape(remove_href) + "\" title=\"Remove link\" aria-label=\"Remove " +
                     html_escape(label) + "\">&times;</a>";
             html += "<a class=\"shortcut\" href=\"" + html_escape(link.url) + "\" title=\"" +
@@ -1428,7 +1943,9 @@ static std::string newtab_links_section(bool dark) {
                     html_escape(initial) + "</span><span class=\"name\">" + html_escape(label) +
                     "</span></a></div>";
         }
-        html += "</div>";
+        html += "</div>"
+                "<form id=\"kite-reorder-form\" action=\"kite://newtab/link-reorder\" method=\"get\" hidden>"
+                "<input type=\"hidden\" name=\"order\" id=\"kite-reorder-order\"></form>";
     }
     html += "</section>";
     return html;
@@ -1457,7 +1974,7 @@ static std::string newtab_weather_widget() {
 static std::string entry_row(const HistoryEntry &entry, bool show_time, const std::string &forget_href, bool dark) {
     std::string title = entry.title.empty() ? entry.url : entry.title;
     std::string host = host_label(entry.url, entry.host);
-    std::string meta = display_host(host);
+    std::string meta = html_escape(display_host(host));
     if (show_time && entry.last_visit > 0) {
         std::string when = format_visit_time(entry.last_visit);
         if (!when.empty())
@@ -1508,7 +2025,7 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
     bool compact = settings_newtab_compact();
     std::string notice;
     bool acted = path == "/pin" || path == "/unpin" || path == "/link-add" || path == "/link-remove" ||
-                 path == "/layout";
+                 path == "/link-reorder" || path == "/layout";
 
     if (!incognito) {
         if (path == "/pin") {
@@ -1559,6 +2076,19 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
                 save_settings();
                 notice = "<div class=\"notice\">Quick link removed.</div>";
             }
+        } else if (path == "/link-reorder") {
+            std::string order = query_param(query, "order");
+            if (!order.empty()) {
+                std::vector<std::string> urls;
+                gchar **lines = g_strsplit(order.c_str(), "\n", -1);
+                for (gchar **p = lines; p && *p; ++p) {
+                    if (**p)
+                        urls.emplace_back(*p);
+                }
+                g_strfreev(lines);
+                if (settings_newtab_links_reorder(urls))
+                    save_settings();
+            }
         } else if (path == "/layout") {
             std::string value = query_param(query, "compact");
             settings_set_newtab_compact(value == "1" || value == "on" || value == "true");
@@ -1579,9 +2109,14 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
 
     std::string body = topbar(incognito);
     if (custom_bg) {
-        std::string overlay = dark ? "rgba(23,24,27,.80)" : "rgba(248,249,250,.74)";
-        body += "<style>body.newtab-page.custom-bg{background-image:linear-gradient(" + overlay + "," +
-                overlay + "),url(\"" + css_url_value(background) + "\");}</style>";
+        int opacity = settings_newtab_bg_opacity();
+        int blur = settings_newtab_bg_blur();
+        char alpha_buf[16];
+        g_snprintf(alpha_buf, sizeof(alpha_buf), "%.2f", opacity / 100.0);
+        std::string overlay = (dark ? "rgba(17,24,39," : "rgba(243,246,252,") + std::string(alpha_buf) + ")";
+        body += "<style>body.newtab-page.custom-bg::before{background-image:url(\"" + css_url_value(background) +
+                "\");" + (blur > 0 ? "filter:blur(" + std::to_string(blur) + "px);transform:scale(1.04);" : "") +
+                "}body.newtab-page.custom-bg::after{background:" + overlay + ";}</style>";
     }
     body += std::string("<main class=\"hero") + (has_shelf || compact ? " compact" : "") + "\">";
 
@@ -1604,8 +2139,11 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
 
     if (settings_newtab_clock())
         body += newtab_clock_widget();
-    body += std::string(KITE_MARK_SVG) + "<h1 class=\"wordmark\">Kite</h1>"
-            "<p class=\"tagline\">Search the web or type an address to get going.</p>";
+    body += "<div class=\"start-brand\">" + std::string(KITE_MARK_SVG) +
+            "<h1 class=\"wordmark\">Kite</h1></div>";
+    std::string greeting = settings_newtab_greeting();
+    if (!greeting.empty())
+        body += "<p class=\"newtab-greeting\">" + html_escape(greeting) + "</p>";
     body += search_form();
     body += recent_searches_bar();
     body += newtab_weather_widget();
@@ -1630,6 +2168,45 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
         body += "<script>try{history.replaceState(null,'','kite://newtab');}catch(e){}</script>";
     body += SEARCH_JS;
     body += NEWTAB_JS;
+    body += R"JS(<script>(function(){
+  const grid = document.getElementById('kite-custom-shortcuts');
+  const form = document.getElementById('kite-reorder-form');
+  const input = document.getElementById('kite-reorder-order');
+  if (!grid || !form || !input) return;
+  let dragged = null;
+  grid.querySelectorAll('.pin-card[draggable="true"]').forEach(card => {
+    card.addEventListener('dragstart', e => {
+      dragged = card;
+      card.classList.add('dragging');
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragend', () => {
+      if (dragged) dragged.classList.remove('dragging');
+      grid.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+      dragged = null;
+    });
+    card.addEventListener('dragover', e => {
+      if (!dragged || dragged === card) return;
+      e.preventDefault();
+      card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', e => {
+      if (!dragged || dragged === card) return;
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      const cards = Array.from(grid.children);
+      const from = cards.indexOf(dragged);
+      const to = cards.indexOf(card);
+      if (from < 0 || to < 0) return;
+      if (from < to) card.after(dragged);
+      else card.before(dragged);
+      const urls = Array.from(grid.querySelectorAll('.pin-card[data-link-url]')).map(c => c.getAttribute('data-link-url'));
+      input.value = urls.join('\n');
+      form.submit();
+    });
+  });
+})();</script>)JS";
     std::string body_class = "newtab-page";
     if (has_shelf)
         body_class += " has-shelf";
@@ -1639,6 +2216,40 @@ static std::string newtab_page(bool incognito, const std::string &path, const gc
         body_class += " custom-bg";
     return page_shell("New tab", body, body_class, false);
 }
+
+static const char *COLLECTION_FILTER = R"HTML(
+<div class="collection-tools">
+  <input type="search" aria-label="Filter by title or URL" placeholder="Filter by title or URL">
+  <output aria-live="polite"></output>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const input = document.querySelector('.collection-tools input');
+  const output = document.querySelector('.collection-tools output');
+  const items = Array.from(document.querySelectorAll('.item'), row => ({
+    row, text: (row.querySelector('.title').textContent + ' ' + row.querySelector('.row').getAttribute('href')).toLowerCase()
+  }));
+  const folders = Array.from(document.querySelectorAll('.bookmark-folder details')).reverse();
+  let expanded;
+  input.addEventListener('input', () => {
+    const query = input.value.trim().toLowerCase();
+    if (query && !expanded) expanded = new Set(folders.filter(folder => folder.open));
+    let matches = 0;
+    for (const {row, text} of items) {
+      row.hidden = !text.includes(query);
+      if (!row.hidden) matches++;
+    }
+    for (const folder of folders) {
+      const visible = !query || folder.querySelector('.item:not([hidden])');
+      folder.parentElement.hidden = !visible;
+      if (expanded) folder.open = query ? !!visible : expanded.has(folder);
+    }
+    if (!query) expanded = null;
+    output.textContent = query ? (matches ? matches + ' found' : 'No matches') : '';
+  });
+});
+</script>
+)HTML";
 
 static std::string history_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
@@ -1676,6 +2287,7 @@ static std::string history_page(bool incognito, const std::string &path, const g
     if (entries.empty()) {
         body += "<div class=\"empty-state\">No history yet. Browse the web and pages will show up here.</div>";
     } else {
+        body += COLLECTION_FILTER;
         body += "<div class=\"panel\"><ul class=\"list\">";
         for (const auto &entry : entries)
             body += entry_row(entry, true, remove_href("history", entry.url), dark);
@@ -1685,6 +2297,133 @@ static std::string history_page(bool incognito, const std::string &path, const g
     body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
             "<a href=\"kite://bookmarks\">Bookmarks</a><span>Kite Browser</span></footer>";
     return page_shell("History", body, "content-page", false);
+}
+
+static void append_bookmark_preview(GtkTreeStore *rows, GtkTreeIter *parent,
+                                    const std::vector<BookmarkNode> &nodes) {
+    for (const auto &node : nodes) {
+        GtkTreeIter row;
+        gtk_tree_store_append(rows, &row, parent);
+        const char *status = node.url.empty() ? "Folder" : (node.duplicate ? "Skip duplicate" : "Import");
+        gtk_tree_store_set(rows, &row, 0, node.title.c_str(), 1, node.url.c_str(), 2, status, -1);
+        append_bookmark_preview(rows, &row, node.children);
+    }
+}
+
+static bool confirm_bookmark_import(const BookmarkImport &preview) {
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        "Preview bookmark import", GTK_WINDOW(browser.main_window),
+        static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Import", GTK_RESPONSE_ACCEPT, nullptr);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 760, 420);
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
+                                      preview.new_bookmarks > 0 || preview.folders > 0);
+
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 12);
+    std::string summary = std::to_string(preview.new_bookmarks) + " new bookmarks · " +
+                          std::to_string(preview.duplicates) + " duplicates skipped · " +
+                          std::to_string(preview.unsupported) + " unsupported links skipped · " +
+                          std::to_string(preview.folders) + " folders";
+    GtkWidget *label = gtk_label_new(summary.c_str());
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 8);
+
+    GtkTreeStore *rows = gtk_tree_store_new(3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+    append_bookmark_preview(rows, nullptr, preview.nodes);
+    GtkWidget *tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(rows));
+    g_object_unref(rows);
+    const char *columns[] = {"Bookmark or folder", "URL", "Status"};
+    for (int i = 0; i < 3; ++i) {
+        GtkCellRenderer *cell = gtk_cell_renderer_text_new();
+        g_object_set(cell, "ellipsize", PANGO_ELLIPSIZE_END, nullptr);
+        auto *column = gtk_tree_view_column_new_with_attributes(columns[i], cell, "text", i, nullptr);
+        gtk_tree_view_column_set_resizable(column, TRUE);
+        gtk_tree_view_column_set_expand(column, i < 2);
+        gtk_tree_view_column_set_min_width(column, i < 2 ? 200 : 110);
+        gtk_tree_view_append_column(GTK_TREE_VIEW(tree), column);
+    }
+    GtkWidget *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_container_add(GTK_CONTAINER(scroll), tree);
+    gtk_box_pack_start(GTK_BOX(content), scroll, TRUE, TRUE, 0);
+
+    gtk_widget_show_all(content);
+    bool accepted = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
+    gtk_widget_destroy(dialog);
+    return accepted;
+}
+
+static std::string bookmark_transfer(bool importing) {
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        importing ? "Import bookmarks" : "Export bookmarks", GTK_WINDOW(browser.main_window),
+        importing ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SAVE,
+        "_Cancel", GTK_RESPONSE_CANCEL, importing ? "_Preview" : "_Save", GTK_RESPONSE_ACCEPT, nullptr);
+    if (importing) {
+        GtkFileFilter *filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, "Bookmark HTML files");
+        gtk_file_filter_add_mime_type(filter, "text/html");
+        gtk_file_filter_add_pattern(filter, "*.[hH][tT][mM]");
+        gtk_file_filter_add_pattern(filter, "*.[hH][tT][mM][lL]");
+        gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+    } else {
+        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), "bookmarks.html");
+        gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
+    }
+    g_autofree gchar *filename = nullptr;
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+        filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+    gtk_widget_destroy(dialog);
+
+    std::string url = "kite://bookmarks";
+    if (filename) {
+        std::string error;
+        if (importing) {
+            BookmarkImport preview;
+            size_t added = 0;
+            if (bookmark_html_preview(filename, preview, error) && confirm_bookmark_import(preview) &&
+                bookmark_html_import(preview, added, error))
+                url += "?imported=" + std::to_string(added);
+        } else if (bookmark_html_export(filename, error)) {
+            url += "?exported=1";
+        }
+
+        if (!error.empty()) {
+            GtkWidget *message = gtk_message_dialog_new(
+                GTK_WINDOW(browser.main_window), static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+                GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s",
+                importing ? "Could not import bookmarks" : "Could not export bookmarks");
+            gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(message), "%s", error.c_str());
+            gtk_dialog_run(GTK_DIALOG(message));
+            gtk_widget_destroy(message);
+        }
+    }
+
+    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+           "<meta http-equiv=\"refresh\" content=\"0; url=" +
+           url + "\"><title>Bookmarks</title><script>window.location.replace('" + url +
+           "');</script></head><body></body></html>";
+}
+
+static std::string bookmark_tree_rows(const std::vector<BookmarkNode> &nodes, bool dark, size_t &count) {
+    std::string html = "<ul class=\"list\">";
+    for (const auto &node : nodes) {
+        if (node.url.empty()) {
+            html += "<li class=\"bookmark-folder\"><details><summary>" + html_escape(node.title) + "</summary>";
+            if (node.children.empty())
+                html += "<p class=\"empty\">Empty folder</p>";
+            else
+                html += bookmark_tree_rows(node.children, dark, count);
+            html += "</details></li>";
+        } else {
+            ++count;
+            HistoryEntry entry;
+            entry.url = node.url;
+            entry.title = node.title;
+            html += entry_row(entry, false, remove_href("bookmarks", entry.url), dark);
+        }
+    }
+    return html + "</ul>";
 }
 
 static std::string bookmarks_page(bool incognito, const std::string &path, const gchar *query) {
@@ -1697,29 +2436,37 @@ static std::string bookmarks_page(bool incognito, const std::string &path, const
             "content-page incognito-page", true);
     }
 
+    if (path == "/import" || path == "/export")
+        return bookmark_transfer(path == "/import");
+
     bool dark = settings_dark_mode();
     std::string notice;
     if (path == "/remove") {
         std::string url = query_param(query, "url");
-        if (!url.empty()) {
-            bookmark_remove(url.c_str());
+        if (!url.empty() && bookmark_remove(url.c_str()))
             notice = "<div class=\"notice\">Bookmark removed.</div>";
-        }
+    } else {
+        std::string imported = query_param(query, "imported");
+        if (!imported.empty() && imported.find_first_not_of("0123456789") == std::string::npos)
+            notice = "<div class=\"notice\">Imported " + imported + " new bookmark(s).</div>";
+        else if (query_param(query, "exported") == "1")
+            notice = "<div class=\"notice\">Bookmarks exported.</div>";
     }
 
-    std::vector<HistoryEntry> entries = bookmarks_list();
+    auto nodes = bookmark_tree();
+    size_t count = 0;
+    std::string rows = nodes.empty() ? "" : bookmark_tree_rows(nodes, dark, count);
     std::string body = topbar(false);
     body += "<main class=\"content\"><div class=\"page-header\"><h1>Bookmarks";
-    if (!entries.empty())
-        body += "<span class=\"count\">" + std::to_string(entries.size()) + " saved</span>";
-    body += "</h1></div>" + notice;
-    if (entries.empty()) {
+    if (count > 0)
+        body += "<span class=\"count\">" + std::to_string(count) + " saved</span>";
+    body += "</h1><div class=\"page-actions\"><a class=\"btn\" href=\"kite://bookmarks/import\">Import HTML</a>"
+            "<a class=\"btn\" href=\"kite://bookmarks/export\">Export HTML</a></div></div>" + notice;
+    if (nodes.empty()) {
         body += "<div class=\"empty-state\">No bookmarks yet. Press Ctrl+D on a page to save it.</div>";
     } else {
-        body += "<div class=\"panel\"><ul class=\"list\">";
-        for (const auto &entry : entries)
-            body += entry_row(entry, false, remove_href("bookmarks", entry.url), dark);
-        body += "</ul></div>";
+        body += COLLECTION_FILTER;
+        body += "<div class=\"panel\">" + rows + "</div>";
     }
     body += "</main>";
     body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
@@ -2009,6 +2756,13 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             settings_set_newtab_background("");
         else
             settings_set_newtab_background(query_param(query, "background").c_str());
+        std::string bg_op = query_param(query, "background_opacity");
+        if (!bg_op.empty())
+            settings_set_newtab_bg_opacity(static_cast<int>(g_ascii_strtoll(bg_op.c_str(), nullptr, 10)));
+        std::string bg_blur = query_param(query, "background_blur");
+        if (!bg_blur.empty())
+            settings_set_newtab_bg_blur(static_cast<int>(g_ascii_strtoll(bg_blur.c_str(), nullptr, 10)));
+        settings_set_newtab_greeting(query_param(query, "greeting").c_str());
         settings_set_newtab_clock(query_param(query, "clock") == "1" || query_param(query, "clock") == "on");
         settings_set_newtab_weather(query_param(query, "weather") == "1" ||
                                     query_param(query, "weather") == "on");
@@ -2018,6 +2772,44 @@ static std::string settings_page(bool incognito, const std::string &path, const 
                                     query_param(query, "compact") == "on");
         save_settings();
         return settings_redirect_page("newtab");
+    }
+
+    if (path == "/save-appearance") {
+        settings_set_accent_color(query_param(query, "accent_color").c_str());
+        settings_set_ui_density(query_param(query, "ui_density").c_str());
+        settings_set_vertical_tabs(query_param(query, "vertical_tabs") == "1" ||
+                                   query_param(query, "vertical_tabs") == "on");
+        for (const char *btn_name : {"ai", "split", "reader", "extensions", "downloads", "tools", "dark"}) {
+            std::string key = std::string("toolbar_") + btn_name;
+            std::string val = query_param(query, key.c_str());
+            settings_set_toolbar_button_visible(btn_name, val == "1" || val == "on");
+        }
+        std::string mode = query_param(query, "theme_mode");
+        apply_theme_mode(mode.c_str());
+        apply_appearance_settings();
+        save_settings();
+        return settings_redirect_page("appearance");
+    }
+
+    if (path == "/save-ai") {
+        settings_set_ai_provider(query_param(query, "provider").c_str());
+        settings_set_ai_endpoint(query_param(query, "endpoint").c_str());
+        settings_set_ai_model(query_param(query, "model").c_str());
+        settings_set_ai_api_key(query_param(query, "api_key").c_str());
+        save_settings();
+        if (browser.ai_webview && webkit_web_view_get_uri(browser.ai_webview))
+            webkit_web_view_reload(browser.ai_webview);
+        return settings_redirect_page("ai");
+    }
+
+    if (path == "/save-performance") {
+        settings_set_lazy_restore(query_param(query, "lazy_restore") == "1" ||
+                                  query_param(query, "lazy_restore") == "on");
+        std::string sleep_str = query_param(query, "tab_sleep_minutes");
+        if (!sleep_str.empty())
+            settings_set_tab_sleep_minutes(static_cast<int>(g_ascii_strtoll(sleep_str.c_str(), nullptr, 10)));
+        save_settings();
+        return settings_redirect_page("performance");
     }
 
     if (path == "/newtab-bg-choose") {
@@ -2078,23 +2870,76 @@ static std::string settings_page(bool incognito, const std::string &path, const 
     std::string notice_key = query_param(query, "notice");
     if (notice_key == "saved")
         notice = "<div class=\"notice\">Search settings saved.</div>";
+    else if (notice_key == "appearance")
+        notice = "<div class=\"notice\">Appearance &amp; toolbar settings applied.</div>";
     else if (notice_key == "newtab")
         notice = "<div class=\"notice\">Start-page settings saved.</div>";
+    else if (notice_key == "ai")
+        notice = "<div class=\"notice\">AI chatbot settings saved. <a href=\"kite://ai\">Open AI Chat</a></div>";
+    else if (notice_key == "performance")
+        notice = "<div class=\"notice\">Performance settings saved.</div>";
     else if (notice_key == "default")
         notice = "<div class=\"notice\">Asked xdg-settings to make Kite the default browser. "
                  "The desktop environment may ask you to confirm.</div>";
 
     std::string current = settings_search_engine() ? settings_search_engine() : "google";
-    std::string options;
-    for (const char *key : {"google", "duckduckgo", "startpage", "brave"}) {
-        options += "<option value=\"" + std::string(key) + "\"" + (current == key ? " selected" : "") + ">" +
-                   html_escape(search_engine_display_name(key)) + "</option>";
-    }
+    std::string options = search_engine_options(current);
 
     std::string body = topbar(false);
     body += "<main class=\"content\"><div class=\"page-header\"><h1>Settings</h1>"
             "<span class=\"count\">Browser</span></div>" +
             notice;
+
+    std::string cur_mode = settings_theme_mode() ? settings_theme_mode() : KITE_DEFAULT_THEME_MODE;
+    std::string cur_accent = settings_accent_color() ? settings_accent_color() : KITE_DEFAULT_ACCENT;
+    std::string cur_density = settings_ui_density() ? settings_ui_density() : KITE_DEFAULT_UI_DENSITY;
+    std::string swatches;
+    for (const auto &preset : theme_accent_presets()) {
+        swatches += "<label class=\"accent-swatch\"><input type=\"radio\" name=\"accent_color\" value=\"" +
+                    std::string(preset.id) + "\"" + (cur_accent == preset.id ? " checked" : "") +
+                    "><span class=\"accent-dot\" style=\"background:" + std::string(preset.light_accent) +
+                    "\"></span><span>" + html_escape(preset.label) + "</span></label>";
+    }
+    auto tb_check = [](const char *id, const char *label) {
+        return std::string("<label class=\"settings-check\"><input type=\"checkbox\" name=\"toolbar_") + id +
+               "\" value=\"1\"" + (settings_toolbar_button_visible(id) ? " checked" : "") + "><span>" + label +
+               "</span></label>";
+    };
+    body += "<section class=\"settings-card\" id=\"appearance-settings\"><h2>Appearance &amp; layout</h2>"
+            "<p>Customize Kite's theme, accent color, UI density, vertical tab bar, and visible toolbar buttons. "
+            "Changes apply immediately.</p>"
+            "<form action=\"kite://settings/save-appearance\" method=\"get\">"
+            "<div class=\"ai-settings-grid\">"
+            "<div class=\"ai-settings-field\"><label for=\"theme-mode\">Theme</label>"
+            "<select id=\"theme-mode\" name=\"theme_mode\">"
+            "<option value=\"light\"" + std::string(cur_mode == "light" ? " selected" : "") + ">Light</option>"
+            "<option value=\"dark\"" + std::string(cur_mode == "dark" ? " selected" : "") + ">Dark</option>"
+            "<option value=\"system\"" + std::string(cur_mode == "system" ? " selected" : "") +
+            ">Follow desktop theme</option></select></div>"
+            "<div class=\"ai-settings-field\"><label>Accent color</label><div class=\"accent-swatches\">" +
+            swatches +
+            "</div></div>"
+            "<div class=\"ai-settings-field\"><label for=\"ui-density\">UI density</label>"
+            "<select id=\"ui-density\" name=\"ui_density\">"
+            "<option value=\"comfortable\"" + std::string(cur_density == "comfortable" ? " selected" : "") +
+            ">Comfortable</option>"
+            "<option value=\"compact\"" + std::string(cur_density == "compact" ? " selected" : "") +
+            ">Compact</option></select></div>"
+            "</div>"
+            "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" "
+            "name=\"vertical_tabs\" value=\"1\"" +
+            std::string(settings_vertical_tabs() ? " checked" : "") +
+            "><span>Vertical tab bar on the left side (Ctrl+Shift+B)</span></label>"
+            "<div class=\"ai-settings-field\" style=\"margin-top:12px\"><label>Toolbar buttons</label>"
+            "<div class=\"toolbar-checks\">" +
+            tb_check("reader", "Reader mode") + tb_check("ai", "AI sidebar") + tb_check("split", "Split view") +
+            tb_check("extensions", "Extensions") + tb_check("downloads", "Downloads") +
+            tb_check("tools", "Screenshot &amp; print") + tb_check("dark", "Dark mode toggle") +
+            "</div></div>"
+            "<div class=\"profile-actions\" style=\"margin-top:12px\">"
+            "<button class=\"btn primary\" type=\"submit\">Apply appearance</button>"
+            "</div></form></section>";
+
     body += "<section class=\"settings-card\"><h2>Search engine</h2>"
             "<p>Kite uses this engine when you type a query in the address bar or on the start page.</p>"
             "<form action=\"kite://settings/save\" method=\"get\">"
@@ -2121,6 +2966,19 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             "<button class=\"btn primary\" type=\"submit\">Save start page</button></div>"
             "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" "
             "name=\"remove_background\" value=\"1\"><span>Remove the background image</span></label>"
+            "<div class=\"ai-settings-grid\" style=\"margin-top:10px\">"
+            "<div class=\"ai-settings-field\"><label for=\"bg-opacity\">Wallpaper overlay opacity (" +
+            std::to_string(settings_newtab_bg_opacity()) + "%)</label>"
+            "<input id=\"bg-opacity\" type=\"range\" min=\"0\" max=\"95\" name=\"background_opacity\" value=\"" +
+            std::to_string(settings_newtab_bg_opacity()) + "\"></div>"
+            "<div class=\"ai-settings-field\"><label for=\"bg-blur\">Wallpaper blur (" +
+            std::to_string(settings_newtab_bg_blur()) + " px)</label>"
+            "<input id=\"bg-blur\" type=\"range\" min=\"0\" max=\"24\" name=\"background_blur\" value=\"" +
+            std::to_string(settings_newtab_bg_blur()) + "\"></div>"
+            "<div class=\"ai-settings-field\"><label for=\"newtab-greeting\">Custom greeting (optional)</label>"
+            "<input id=\"newtab-greeting\" type=\"text\" name=\"greeting\" value=\"" +
+            html_escape(settings_newtab_greeting()) +
+            "\" placeholder=\"e.g. Welcome back!\" autocomplete=\"off\"></div></div>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"clock\" value=\"1\"" +
             std::string(settings_newtab_clock() ? " checked" : "") +
             "><span>Show a clock and today's date</span></label>"
@@ -2170,6 +3028,115 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             "<code>kite.desktop</code>; your desktop environment may show a confirmation.</p>"
             "<a class=\"btn primary\" href=\"kite://settings/default-browser\">Set Kite as default browser</a>"
             "</section>";
+
+    int sleep_mins = settings_tab_sleep_minutes();
+    std::string sleep_options;
+    const struct { int mins; const char *label; } sleep_choices[] = {
+        {0, "Off (never auto-sleep)"},
+        {10, "10 minutes"},
+        {15, "15 minutes"},
+        {30, "30 minutes (recommended)"},
+        {60, "60 minutes"},
+    };
+    bool matched_sleep = false;
+    for (const auto &choice : sleep_choices) {
+        bool selected = (sleep_mins == choice.mins);
+        if (selected)
+            matched_sleep = true;
+        sleep_options += "<option value=\"" + std::to_string(choice.mins) + "\"" +
+                         (selected ? " selected" : "") + ">" + choice.label + "</option>";
+    }
+    if (!matched_sleep) {
+        sleep_options += "<option value=\"" + std::to_string(sleep_mins) + "\" selected>" +
+                         std::to_string(sleep_mins) + " minutes</option>";
+    }
+
+    body += "<section class=\"settings-card\" id=\"performance-settings\"><h2>Performance</h2>"
+            "<p>Keep startup fast and memory usage low when browsing with many tabs open. Sleeping tabs "
+            "release their web process until you click them again; pinned tabs and tabs playing audio "
+            "are never put to sleep automatically.</p>"
+            "<form action=\"kite://settings/save-performance\" method=\"get\">"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"lazy_restore\" value=\"1\"" +
+            std::string(settings_lazy_restore() ? " checked" : "") +
+            "><span>Lazy session restore (load restored background tabs only when clicked)</span></label>"
+            "<div class=\"ai-settings-field\" style=\"margin-top:10px\">"
+            "<label for=\"tab-sleep-minutes\">Sleep inactive background tabs after</label>"
+            "<div class=\"settings-form\"><select id=\"tab-sleep-minutes\" name=\"tab_sleep_minutes\">" +
+            sleep_options +
+            "</select><button class=\"btn primary\" type=\"submit\">Save performance</button></div></div>"
+            "</form></section>";
+
+    std::string ai_provider = settings_ai_provider() ? settings_ai_provider() : KITE_DEFAULT_AI_PROVIDER;
+    AiProviderPreset active_preset = ai_provider_preset(ai_provider);
+    std::string ai_options;
+    std::string ai_presets_js = "{";
+    bool first_preset = true;
+    auto js_quote = [](const std::string &value) {
+        std::string out = "\"";
+        for (char c : value) {
+            if (c == '\\' || c == '"')
+                out.push_back('\\');
+            if (c == '\n')
+                out += "\\n";
+            else if (c == '\r')
+                out += "\\r";
+            else
+                out.push_back(c);
+        }
+        out.push_back('"');
+        return out;
+    };
+    for (const auto &preset : ai_provider_presets()) {
+        ai_options += "<option value=\"" + std::string(preset.id) + "\"" +
+                      (ai_provider == preset.id ? " selected" : "") + ">" + html_escape(preset.label) + "</option>";
+        if (!first_preset)
+            ai_presets_js += ",";
+        first_preset = false;
+        ai_presets_js += js_quote(preset.id) + ":{endpoint:" + js_quote(preset.default_endpoint) +
+                         ",model:" + js_quote(preset.default_model) + ",hint:" + js_quote(preset.hint) + "}";
+    }
+    ai_presets_js += "}";
+
+    body += "<section class=\"settings-card\" id=\"ai-settings\"><h2>AI chatbot</h2>"
+            "<p>Configure the free OpenAI-compatible AI assistant at <a href=\"kite://ai\">kite://ai</a>. "
+            "Defaults to <strong>Groq (Free Tier)</strong> for fast inference (get a free key at "
+            "<code>console.groq.com</code>), or switch to local <strong>Ollama</strong> or another provider.</p>"
+            "<form action=\"kite://settings/save-ai\" method=\"get\">"
+            "<div class=\"ai-settings-grid\">"
+            "<div class=\"ai-settings-field\"><label for=\"ai-provider\">Provider preset</label>"
+            "<select id=\"ai-provider\" name=\"provider\">" +
+            ai_options +
+            "</select><p class=\"ai-hint\" id=\"ai-provider-hint\">" + html_escape(active_preset.hint) +
+            "</p></div>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-endpoint\">Endpoint URL</label>"
+            "<input id=\"ai-endpoint\" type=\"text\" name=\"endpoint\" value=\"" +
+            html_escape(settings_ai_endpoint()) +
+            "\" placeholder=\"https://api.groq.com/openai/v1/chat/completions\" autocomplete=\"off\"></div>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-model\">Model</label>"
+            "<input id=\"ai-model\" type=\"text\" name=\"model\" value=\"" +
+            html_escape(settings_ai_model()) +
+            "\" placeholder=\"openai/gpt-oss-20b\" autocomplete=\"off\"></div>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-api-key\">API key (optional for Ollama)</label>"
+            "<input id=\"ai-api-key\" type=\"password\" name=\"api_key\" value=\"" +
+            html_escape(settings_ai_api_key()) +
+            "\" placeholder=\"Paste free API key (or set GROQ_API_KEY; leave empty for Ollama)\" "
+            "autocomplete=\"off\"></div>"
+            "</div>"
+            "<div class=\"profile-actions\" style=\"margin-top:12px\">"
+            "<button class=\"btn primary\" type=\"submit\">Save AI settings</button>"
+            "<a class=\"btn\" href=\"kite://ai\">Open AI Chat</a>"
+            "</div></form>"
+            "<script>(function(){var presets=" +
+            ai_presets_js +
+            ";var sel=document.getElementById('ai-provider');"
+            "var ep=document.getElementById('ai-endpoint');"
+            "var md=document.getElementById('ai-model');"
+            "var hint=document.getElementById('ai-provider-hint');"
+            "if(!sel)return;"
+            "sel.addEventListener('change',function(){"
+            "var p=presets[sel.value];if(!p)return;"
+            "ep.value=p.endpoint;md.value=p.model;if(hint)hint.textContent=p.hint;"
+            "});})();</script></section>";
     body += "<section class=\"settings-card\"><h2>About the Google fallback</h2>"
             "<p>Google sometimes treats automated WebKit browsers as suspicious and redirects a search to "
             "<code>/sorry/</code>. By default Kite asks before sending the blocked query to DuckDuckGo. "
@@ -2448,6 +3415,754 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
     return page_shell("Sync", body, "content-page", false);
 }
 
+static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar *query) {
+    bool sidebar = query_param(query, "sidebar") == "1";
+    std::string token = ai_chat_register_view(web_view);
+    std::string provider = settings_ai_provider() ? settings_ai_provider() : KITE_DEFAULT_AI_PROVIDER;
+    AiProviderPreset preset = ai_provider_preset(provider);
+    std::string model = settings_ai_model() ? settings_ai_model() : preset.default_model;
+    std::string endpoint = settings_ai_endpoint() ? settings_ai_endpoint() : preset.default_endpoint;
+    std::string cur_persona = settings_ai_persona() ? settings_ai_persona() : KITE_DEFAULT_AI_PERSONA;
+    std::string cur_font_size = settings_ai_font_size() ? settings_ai_font_size() : KITE_DEFAULT_AI_FONT_SIZE;
+    bool has_key = (settings_ai_api_key() && *settings_ai_api_key()) ||
+                   (provider == "groq" && g_getenv("GROQ_API_KEY") && *g_getenv("GROQ_API_KEY"));
+    bool missing_key = preset.requires_api_key && !has_key;
+
+    std::string persona_options;
+    std::string persona_map_js = "{";
+    bool first_persona = true;
+    for (const auto &p : ai_persona_presets()) {
+        persona_options += "<option value=\"" + std::string(p.id) + "\"" +
+                           (cur_persona == p.id ? " selected" : "") + ">" + html_escape(p.label) + "</option>";
+        if (!first_persona)
+            persona_map_js += ",";
+        first_persona = false;
+        persona_map_js += "\"" + std::string(p.id) + "\":\"" + html_escape(p.system_prompt) + "\"";
+    }
+    persona_map_js += "}";
+
+    std::string body;
+    if (!sidebar)
+        body += topbar(incognito);
+
+    body += "<div class=\"ai-shell\">";
+    body += "<div class=\"ai-bar\"><div class=\"ai-bar-left\">";
+    if (sidebar)
+        body += std::string(KITE_MARK_SVG);
+    body += "<span class=\"ai-title\">Kite AI</span>"
+            "<span class=\"ai-pill\" id=\"ai-model-pill\" title=\"" +
+            html_escape(std::string(preset.label) + " — " + endpoint) + "\">" + html_escape(preset.id) + " · " +
+            html_escape(model) + "</span></div><div class=\"ai-bar-actions\">"
+            "<select class=\"ai-select\" id=\"ai-persona\" title=\"AI persona\">" +
+            persona_options +
+            "</select>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-font-btn\" title=\"Cycle message text size\">A</button>";
+    if (!incognito)
+        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-btn\" title=\"Saved chats\">History</button>";
+    body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-clear\">New</button>";
+    if (sidebar) {
+        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-expand\" title=\"Open in full tab\">Tab</button>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-settings-btn\" title=\"AI settings\">Settings</button>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-close-sidebar\" title=\"Close sidebar\">×</button>";
+    } else {
+        body += "<a class=\"btn ai-btn-sm\" href=\"kite://settings\">Settings</a>";
+    }
+    body += "</div></div>";
+
+    if (!incognito) {
+        body += "<div class=\"ai-history-drawer\" id=\"ai-history-drawer\" hidden>"
+                "<div class=\"ai-history-head\"><span>Saved conversations</span>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-close\">Close</button></div>"
+                "<div class=\"ai-history-list\" id=\"ai-history-list\"></div></div>";
+    }
+
+    body += "<div class=\"ai-messages\" id=\"ai-messages\">"
+            "<div class=\"ai-empty\" id=\"ai-empty\">"
+            "<h2>Ask Kite AI</h2>"
+            "<p>" +
+            (missing_key
+                 ? ("Selected provider <strong>" + html_escape(preset.label) +
+                    "</strong> needs a free API key" +
+                    (provider == "groq" ? " from <code>console.groq.com</code>" : "") +
+                    ". Add it in Settings (or switch to local Ollama).")
+                 : (provider == "ollama"
+                        ? ("Running locally via <strong>Ollama</strong> (<code>" + html_escape(model) +
+                           "</code>). 100% free &amp; private — make sure <code>ollama serve</code> is running.")
+                        : ("Connected to <strong>" + html_escape(preset.label) + "</strong> using <code>" +
+                           html_escape(model) + "</code>."))) +
+            "</p>"
+            "<div class=\"ai-chips\">"
+            "<button type=\"button\" class=\"ai-chip\" data-action=\"summarize\">Summarize current page</button>"
+            "<button type=\"button\" class=\"ai-chip\" data-action=\"ask-page\">Ask about current page</button>"
+            "<button type=\"button\" class=\"ai-chip\" data-prompt=\"Explain how HTTPS works in 5 bullet points.\">Explain a topic</button>"
+            "</div></div></div>";
+
+    body += "<div class=\"ai-context-bar\" id=\"ai-context-bar\" hidden>"
+            "<span class=\"ai-context-info\" id=\"ai-context-info\"></span>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-context-clear\">Remove</button>"
+            "</div>";
+
+    body += "<div class=\"ai-composer-wrap\">"
+            "<div class=\"ai-page-actions\">"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-summarize-btn\">Summarize page</button>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-attach-page-btn\">Ask about page</button>"
+            "</div>"
+            "<form class=\"ai-composer\" id=\"ai-form\">"
+            "<textarea id=\"ai-input\" rows=\"1\" placeholder=\"Message Kite AI… (Enter to send, Shift+Enter for newline)\"></textarea>"
+            "<button type=\"submit\" class=\"btn primary ai-btn-sm\" id=\"ai-send\">Send</button>"
+            "</form></div></div>";
+
+    body += "<script>(function(){\n"
+            "const TOKEN = \"" +
+            html_escape(token) +
+            "\";\n"
+            "const PROVIDER_ID = \"" +
+            html_escape(preset.id) +
+            "\";\n"
+            "const PERSONA_PROMPTS = " +
+            persona_map_js +
+            ";\n"
+            "const INITIAL_FONT_SIZE = \"" +
+            html_escape(cur_font_size) +
+            "\";\n"
+            "const IS_INCOGNITO = " +
+            std::string(incognito ? "true" : "false") +
+            ";\n"
+            "const IS_SIDEBAR = " +
+            std::string(sidebar ? "true" : "false") +
+            ";\n";
+    body += R"JS(
+const messagesEl = document.getElementById('ai-messages');
+const emptyEl = document.getElementById('ai-empty');
+const formEl = document.getElementById('ai-form');
+const inputEl = document.getElementById('ai-input');
+const sendBtn = document.getElementById('ai-send');
+const clearBtn = document.getElementById('ai-clear');
+const personaEl = document.getElementById('ai-persona');
+const fontBtn = document.getElementById('ai-font-btn');
+const historyBtn = document.getElementById('ai-history-btn');
+const historyDrawer = document.getElementById('ai-history-drawer');
+const historyListEl = document.getElementById('ai-history-list');
+const historyCloseBtn = document.getElementById('ai-history-close');
+const summarizeBtn = document.getElementById('ai-summarize-btn');
+const attachPageBtn = document.getElementById('ai-attach-page-btn');
+const ctxBar = document.getElementById('ai-context-bar');
+const ctxInfo = document.getElementById('ai-context-info');
+const ctxClearBtn = document.getElementById('ai-context-clear');
+const modelPillEl = document.getElementById('ai-model-pill');
+const expandBtn = document.getElementById('ai-expand');
+const settingsBtn = document.getElementById('ai-settings-btn');
+const closeSidebarBtn = document.getElementById('ai-close-sidebar');
+
+let history = [];
+let currentChatId = '';
+let attachedContext = null;
+let streaming = false;
+let currentRequestId = null;
+let currentAssistantBubble = null;
+let currentAssistantRaw = '';
+let lastUserPrompt = '';
+let reqCounter = 0;
+let renderFrameId = 0;
+let fontSize = INITIAL_FONT_SIZE || 'medium';
+
+function applyFontSize(size) {
+  fontSize = size;
+  document.body.setAttribute('data-font-size', size);
+  if (fontBtn) fontBtn.textContent = size === 'small' ? 'A-' : (size === 'large' ? 'A+' : 'A');
+}
+applyFontSize(fontSize);
+
+window.__kiteAiSetAccent = function (p) {
+  if (!p) return;
+  let tag = document.getElementById('kite-dynamic-accent');
+  if (!tag) {
+    tag = document.createElement('style');
+    tag.id = 'kite-dynamic-accent';
+    document.head.appendChild(tag);
+  }
+  tag.textContent = ':root{--accent:' + p.light + ';--accent-strong:' + p.lightStrong +
+    ';--accent-soft:' + p.lightSoft + ';--glow:' + p.lightGlow +
+    ';}html[data-theme="dark"]{--accent:' + p.dark + ';--accent-strong:' + p.darkStrong +
+    ';--accent-soft:' + p.darkSoft + ';--glow:' + p.darkGlow + ';}';
+};
+
+function flushAssistantRender() {
+  if (renderFrameId) {
+    cancelAnimationFrame(renderFrameId);
+    renderFrameId = 0;
+  }
+  if (currentAssistantBubble) {
+    currentAssistantBubble.innerHTML = renderMarkdown(currentAssistantRaw);
+    scrollToBottom();
+  }
+}
+
+function scheduleAssistantRender() {
+  if (renderFrameId) return;
+  renderFrameId = requestAnimationFrame(() => {
+    renderFrameId = 0;
+    if (currentAssistantBubble) {
+      currentAssistantBubble.innerHTML = renderMarkdown(currentAssistantRaw);
+      scrollToBottom();
+    }
+  });
+}
+
+function postNative(payload) {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kiteAi) {
+    window.webkit.messageHandlers.kiteAi.postMessage(Object.assign({ token: TOKEN }, payload));
+    return true;
+  }
+  return false;
+}
+
+window.__kiteAiSetTheme = function (dark) {
+  if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+  else document.documentElement.removeAttribute('data-theme');
+};
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderInlineMarkdown(escaped) {
+  let s = escaped;
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>');
+  return s;
+}
+
+function renderMarkdown(raw) {
+  if (!raw) return '';
+  const parts = [];
+  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+  let last = 0;
+  let match;
+  while ((match = fenceRe.exec(raw)) !== null) {
+    if (match.index > last) {
+      parts.push({ type: 'text', value: raw.slice(last, match.index) });
+    }
+    parts.push({ type: 'code', lang: match[1] || 'code', value: match[2] });
+    last = fenceRe.lastIndex;
+  }
+  if (last < raw.length) {
+    parts.push({ type: 'text', value: raw.slice(last) });
+  }
+
+  return parts.map(part => {
+    if (part.type === 'code') {
+      const codeHtml = escapeHtml(part.value.replace(/\n$/, ''));
+      return '<div class="ai-code-wrap"><div class="ai-code-head"><span>' +
+        escapeHtml(part.lang) +
+        '</span><button type="button" class="ai-code-copy">Copy</button></div><pre><code>' +
+        codeHtml + '</code></pre></div>';
+    }
+    const lines = part.value.split('\n');
+    let html = '';
+    let inUl = false;
+    let inOl = false;
+    const closeLists = () => {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      if (inOl) { html += '</ol>'; inOl = false; }
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      const ul = line.match(/^\s*[-*]\s+(.+)$/);
+      const ol = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (heading) {
+        closeLists();
+        const lvl = heading[1].length;
+        html += '<h' + lvl + '>' + renderInlineMarkdown(escapeHtml(heading[2])) + '</h' + lvl + '>';
+      } else if (ul) {
+        if (inOl) { html += '</ol>'; inOl = false; }
+        if (!inUl) { html += '<ul>'; inUl = true; }
+        html += '<li>' + renderInlineMarkdown(escapeHtml(ul[1])) + '</li>';
+      } else if (ol) {
+        if (inUl) { html += '</ul>'; inUl = false; }
+        if (!inOl) { html += '<ol>'; inOl = true; }
+        html += '<li>' + renderInlineMarkdown(escapeHtml(ol[1])) + '</li>';
+      } else if (line.trim() === '') {
+        closeLists();
+      } else {
+        closeLists();
+        html += '<p>' + renderInlineMarkdown(escapeHtml(line)) + '</p>';
+      }
+    }
+    closeLists();
+    return html;
+  }).join('');
+}
+
+messagesEl.addEventListener('click', function (e) {
+  const copyBtn = e.target.closest('.ai-code-copy');
+  if (copyBtn) {
+    const code = copyBtn.closest('.ai-code-wrap').querySelector('pre code');
+    if (code && navigator.clipboard) {
+      navigator.clipboard.writeText(code.textContent).then(() => {
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1400);
+      }).catch(() => {});
+    }
+    return;
+  }
+  const chip = e.target.closest('.ai-chip');
+  if (chip) {
+    const act = chip.getAttribute('data-action');
+    const prompt = chip.getAttribute('data-prompt');
+    if (act === 'summarize') requestPageContext(true);
+    else if (act === 'ask-page') requestPageContext(false);
+    else if (prompt) sendMessage(prompt);
+  }
+});
+
+function scrollToBottom() {
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function setStreaming(active) {
+  streaming = active;
+  sendBtn.textContent = active ? 'Stop' : 'Send';
+  sendBtn.classList.toggle('danger', active);
+  sendBtn.classList.toggle('primary', !active);
+}
+
+function hideEmpty() {
+  if (emptyEl) emptyEl.style.display = 'none';
+}
+
+function appendMessageEl(role, label, content, isMarkdown) {
+  hideEmpty();
+  const wrap = document.createElement('div');
+  wrap.className = 'ai-msg ' + role;
+  const roleEl = document.createElement('div');
+  roleEl.className = 'ai-msg-role';
+  roleEl.textContent = label;
+  const bubble = document.createElement('div');
+  bubble.className = 'ai-bubble';
+  if (isMarkdown) bubble.innerHTML = renderMarkdown(content);
+  else bubble.textContent = content;
+  wrap.appendChild(roleEl);
+  wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollToBottom();
+  return bubble;
+}
+
+function appendError(message, canRetry, models) {
+  hideEmpty();
+  const wrap = document.createElement('div');
+  wrap.className = 'ai-msg error';
+  const roleEl = document.createElement('div');
+  roleEl.className = 'ai-msg-role';
+  roleEl.textContent = 'Error';
+  const bubble = document.createElement('div');
+  bubble.className = 'ai-bubble';
+  bubble.innerHTML = renderMarkdown(message);
+
+  if (Array.isArray(models) && models.length > 0) {
+    const modelsHint = document.createElement('p');
+    modelsHint.className = 'ai-hint';
+    modelsHint.style.marginTop = '8px';
+    modelsHint.textContent = 'Available models on this endpoint (click to switch & retry):';
+    bubble.appendChild(modelsHint);
+
+    const modelActions = document.createElement('div');
+    modelActions.className = 'ai-error-actions';
+    models.forEach(modelId => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn ai-btn-sm';
+      btn.textContent = modelId;
+      btn.addEventListener('click', () => {
+        postNative({ action: 'set_model', model: modelId });
+        if (modelPillEl) modelPillEl.textContent = PROVIDER_ID + ' · ' + modelId;
+        wrap.remove();
+        if (lastUserPrompt) sendMessage(lastUserPrompt, true);
+      });
+      modelActions.appendChild(btn);
+    });
+    bubble.appendChild(modelActions);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'ai-error-actions';
+  const openSettings = document.createElement('button');
+  openSettings.type = 'button';
+  openSettings.className = 'btn ai-btn-sm';
+  openSettings.textContent = 'Open AI Settings';
+  openSettings.addEventListener('click', () => {
+    if (IS_SIDEBAR) postNative({ action: 'open_settings' });
+    else window.location.href = 'kite://settings';
+  });
+  actions.appendChild(openSettings);
+
+  if (canRetry && lastUserPrompt) {
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn primary ai-btn-sm';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', () => {
+      wrap.remove();
+      sendMessage(lastUserPrompt, true);
+    });
+    actions.appendChild(retry);
+  }
+  bubble.appendChild(actions);
+  wrap.appendChild(roleEl);
+  wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollToBottom();
+}
+
+function updateContextBar() {
+  if (!attachedContext) {
+    ctxBar.hidden = true;
+    ctxInfo.textContent = '';
+    return;
+  }
+  const count = (attachedContext.text || '').length;
+  const selNote = attachedContext.selection ? ' (includes selection)' : '';
+  ctxInfo.textContent = 'Page context: ' + attachedContext.title + ' · ' + count.toLocaleString() + ' chars' + selNote;
+  ctxBar.hidden = false;
+}
+
+function buildPayloadMessages() {
+  const personaKey = personaEl ? personaEl.value : 'concise';
+  const sysPrompt = PERSONA_PROMPTS[personaKey] || 'You are Kite AI, a concise and helpful assistant built into Kite Browser.';
+  const msgs = [
+    { role: 'system', content: sysPrompt }
+  ];
+  if (attachedContext) {
+    let ctxMsg = 'Current browser page context:\nTitle: ' + attachedContext.title + '\nURL: ' + attachedContext.url + '\n';
+    if (attachedContext.selection) {
+      ctxMsg += '\nSelected text:\n' + attachedContext.selection + '\n';
+    }
+    if (attachedContext.text) {
+      ctxMsg += '\nPage text:\n' + attachedContext.text;
+    }
+    msgs.push({ role: 'system', content: ctxMsg });
+  }
+  for (const item of history.slice(-20)) {
+    msgs.push({ role: item.role, content: item.content });
+  }
+  return msgs;
+}
+
+function sendMessage(text, isRetry) {
+  const prompt = (text || '').trim();
+  if (!prompt) return;
+  if (streaming) cancelStream();
+
+  lastUserPrompt = prompt;
+  if (!isRetry) {
+    appendMessageEl('user', 'You', prompt, false);
+    history.push({ role: 'user', content: prompt });
+  } else if (history.length === 0 || history[history.length - 1].role !== 'user') {
+    history.push({ role: 'user', content: prompt });
+  }
+
+  currentRequestId = 'req-' + (++reqCounter);
+  currentAssistantRaw = '';
+  currentAssistantBubble = appendMessageEl('assistant', 'Kite AI', '', true);
+  currentAssistantBubble.classList.add('ai-cursor');
+  setStreaming(true);
+
+  if (!postNative({ action: 'chat', requestId: currentRequestId, messages: buildPayloadMessages() })) {
+    currentAssistantBubble.closest('.ai-msg').remove();
+    currentAssistantBubble = null;
+    setStreaming(false);
+    appendError('The Kite AI bridge is unavailable in this view.', false);
+  }
+}
+
+function cancelStream() {
+  if (!streaming) return;
+  postNative({ action: 'cancel' });
+  flushAssistantRender();
+  if (currentAssistantBubble) {
+    currentAssistantBubble.classList.remove('ai-cursor');
+    if (currentAssistantRaw) {
+      history.push({ role: 'assistant', content: currentAssistantRaw });
+    } else {
+      currentAssistantBubble.closest('.ai-msg').remove();
+    }
+  }
+  currentAssistantBubble = null;
+  currentRequestId = null;
+  setStreaming(false);
+}
+
+function saveCurrentChat() {
+  if (IS_INCOGNITO || history.length === 0) return;
+  if (!currentChatId)
+    currentChatId = 'chat-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const firstUser = history.find(m => m.role === 'user');
+  const title = firstUser ? firstUser.content.replace(/\s+/g, ' ').trim().slice(0, 64) : 'Chat';
+  postNative({
+    action: 'history_save',
+    id: currentChatId,
+    title: title || 'Chat',
+    messagesJson: JSON.stringify(history.slice(-40))
+  });
+}
+
+function renderHistoryDrawer(chats) {
+  if (!historyListEl) return;
+  historyListEl.innerHTML = '';
+  if (!Array.isArray(chats) || chats.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'ai-hint';
+    empty.textContent = 'No saved conversations yet.';
+    historyListEl.appendChild(empty);
+    return;
+  }
+  chats.forEach(c => {
+    const row = document.createElement('div');
+    row.className = 'ai-history-row';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ai-history-item' + (c.id === currentChatId ? ' active' : '');
+    btn.textContent = c.title || 'Untitled chat';
+    btn.title = c.title || '';
+    btn.addEventListener('click', () => {
+      postNative({ action: 'history_load', id: c.id });
+      if (historyDrawer) historyDrawer.hidden = true;
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn ai-btn-sm';
+    del.textContent = '×';
+    del.title = 'Delete conversation';
+    del.addEventListener('click', () => {
+      if (c.id === currentChatId) currentChatId = '';
+      postNative({ action: 'history_delete', id: c.id });
+    });
+    row.appendChild(btn);
+    row.appendChild(del);
+    historyListEl.appendChild(row);
+  });
+}
+
+function requestPageContext(autoSummarize) {
+  postNative({ action: 'page_context', autoSummarize: !!autoSummarize });
+}
+
+window.__kiteAiOnEvent = function (ev) {
+  if (!ev || !ev.type) return;
+
+  if (ev.type === 'page_context') {
+    attachedContext = {
+      title: ev.title || ev.url || 'Current page',
+      url: ev.url || '',
+      text: ev.text || '',
+      selection: ev.selection || ''
+    };
+    updateContextBar();
+    if (ev.autoSummarize) {
+      sendMessage('Summarize this page clearly with key bullet points.');
+    } else {
+      inputEl.focus();
+      inputEl.placeholder = 'Ask anything about "' + attachedContext.title.slice(0, 48) + '"…';
+    }
+    return;
+  }
+
+  if (ev.type === 'page_context_error') {
+    appendError(ev.message || 'Could not read the active page.', false);
+    return;
+  }
+
+  if (ev.type === 'model_updated') {
+    if (modelPillEl && ev.model) modelPillEl.textContent = PROVIDER_ID + ' · ' + ev.model;
+    return;
+  }
+
+  if (ev.type === 'history_list') {
+    renderHistoryDrawer(ev.chats || []);
+    return;
+  }
+
+  if (ev.type === 'history_loaded') {
+    if (streaming) cancelStream();
+    currentChatId = ev.id || '';
+    history = [];
+    Array.from(messagesEl.children).forEach(child => {
+      if (child !== emptyEl) child.remove();
+    });
+    try {
+      const loaded = JSON.parse(ev.messagesJson || '[]');
+      if (Array.isArray(loaded) && loaded.length > 0) {
+        loaded.forEach(m => {
+          if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+            history.push({ role: m.role, content: m.content });
+            appendMessageEl(m.role, m.role === 'user' ? 'You' : 'Kite AI', m.content, m.role === 'assistant');
+          }
+        });
+      } else if (emptyEl) {
+        emptyEl.style.display = '';
+      }
+    } catch (e) {}
+    return;
+  }
+
+  if (ev.type === 'notice') {
+    if (ev.message) {
+      const note = document.createElement('div');
+      note.className = 'ai-hint';
+      note.style.textAlign = 'center';
+      note.textContent = ev.message;
+      messagesEl.appendChild(note);
+      scrollToBottom();
+    }
+    return;
+  }
+
+  if (ev.requestId && ev.requestId !== currentRequestId) return;
+
+  if (ev.type === 'delta') {
+    currentAssistantRaw += (ev.text || '');
+    scheduleAssistantRender();
+    return;
+  }
+
+  if (ev.type === 'done') {
+    flushAssistantRender();
+    if (currentAssistantBubble) {
+      currentAssistantBubble.classList.remove('ai-cursor');
+      if (currentAssistantRaw) {
+        history.push({ role: 'assistant', content: currentAssistantRaw });
+        saveCurrentChat();
+      } else {
+        currentAssistantBubble.closest('.ai-msg').remove();
+      }
+    }
+    currentAssistantBubble = null;
+    currentRequestId = null;
+    setStreaming(false);
+    scrollToBottom();
+    return;
+  }
+
+  if (ev.type === 'error') {
+    flushAssistantRender();
+    if (currentAssistantBubble) {
+      currentAssistantBubble.classList.remove('ai-cursor');
+      if (!currentAssistantRaw) {
+        currentAssistantBubble.closest('.ai-msg').remove();
+      } else {
+        history.push({ role: 'assistant', content: currentAssistantRaw });
+      }
+    }
+    currentAssistantBubble = null;
+    currentRequestId = null;
+    setStreaming(false);
+    appendError(ev.message || 'AI request failed.', true, ev.models);
+  }
+};
+
+function autoResizeInput() {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + 'px';
+}
+
+inputEl.addEventListener('input', autoResizeInput);
+inputEl.addEventListener('keydown', function (e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    if (streaming) return;
+    const text = inputEl.value;
+    if (text.trim()) {
+      inputEl.value = '';
+      autoResizeInput();
+      sendMessage(text);
+    }
+  }
+});
+
+formEl.addEventListener('submit', function (e) {
+  e.preventDefault();
+  if (streaming) {
+    cancelStream();
+    return;
+  }
+  const text = inputEl.value;
+  if (text.trim()) {
+    inputEl.value = '';
+    autoResizeInput();
+    sendMessage(text);
+  }
+});
+
+clearBtn.addEventListener('click', function () {
+  if (streaming) cancelStream();
+  history = [];
+  currentChatId = '';
+  attachedContext = null;
+  lastUserPrompt = '';
+  updateContextBar();
+  inputEl.placeholder = 'Message Kite AI… (Enter to send, Shift+Enter for newline)';
+  Array.from(messagesEl.children).forEach(child => {
+    if (child !== emptyEl) child.remove();
+  });
+  if (emptyEl) emptyEl.style.display = '';
+  inputEl.focus();
+});
+
+if (personaEl) {
+  personaEl.addEventListener('change', () => {
+    postNative({ action: 'set_persona', persona: personaEl.value });
+  });
+}
+
+if (fontBtn) {
+  fontBtn.addEventListener('click', () => {
+    const next = fontSize === 'small' ? 'medium' : (fontSize === 'medium' ? 'large' : 'small');
+    applyFontSize(next);
+    postNative({ action: 'set_font_size', fontSize: next });
+  });
+}
+
+if (historyBtn && historyDrawer) {
+  historyBtn.addEventListener('click', () => {
+    const open = historyDrawer.hidden;
+    historyDrawer.hidden = !open;
+    if (open) postNative({ action: 'history_list' });
+  });
+}
+if (historyCloseBtn && historyDrawer) {
+  historyCloseBtn.addEventListener('click', () => { historyDrawer.hidden = true; });
+}
+
+summarizeBtn.addEventListener('click', () => requestPageContext(true));
+attachPageBtn.addEventListener('click', () => requestPageContext(false));
+ctxClearBtn.addEventListener('click', () => {
+  attachedContext = null;
+  updateContextBar();
+  inputEl.placeholder = 'Message Kite AI… (Enter to send, Shift+Enter for newline)';
+});
+
+if (expandBtn) expandBtn.addEventListener('click', () => postNative({ action: 'open_tab' }));
+if (settingsBtn) settingsBtn.addEventListener('click', () => postNative({ action: 'open_settings' }));
+if (closeSidebarBtn) closeSidebarBtn.addEventListener('click', () => postNative({ action: 'close_sidebar' }));
+
+postNative({ action: 'ready' });
+inputEl.focus();
+})();</script>
+)JS";
+
+    std::string classes = sidebar ? "ai-page ai-sidebar" : "ai-page";
+    if (incognito)
+        classes += " incognito-page";
+    return page_shell("Kite AI", body, classes, incognito);
+}
+
 static std::string not_found_page() {
     return page_shell("Page not found",
                       topbar(false) +
@@ -2512,6 +4227,8 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
     std::string html;
     if (host_name.empty() || host_name == "newtab")
         html = newtab_page(incognito, path_name, query);
+    else if (host_name == "flash")
+        html = page_shell("Flash games", topbar(incognito) + flash_player_content(), "content-page", incognito);
     else if (host_name == "history")
         html = history_page(incognito, path_name, query);
     else if (host_name == "bookmarks")
@@ -2524,6 +4241,8 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
         html = sync_page(incognito, path_name, query);
     else if (host_name == "settings")
         html = settings_page(incognito, path_name, query);
+    else if (host_name == "ai")
+        html = ai_page(web_view, incognito, query);
     else
         html = not_found_page();
 
@@ -2543,5 +4262,6 @@ void init_kite_pages(WebKitWebContext *context) {
         return;
     if (!kite_action_token)
         kite_action_token = g_uuid_string_random();
+    flash_register_runtime(context);
     webkit_web_context_register_uri_scheme(context, "kite", on_kite_request, nullptr, nullptr);
 }

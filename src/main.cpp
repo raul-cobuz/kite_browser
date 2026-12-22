@@ -11,6 +11,7 @@
 #include "dark_mode.h"
 #include "downloads.h"
 #include "extensions.h"
+#include "flash.h"
 #include "history.h"
 #include "kite_pages.h"
 #include "privacy.h"
@@ -91,38 +92,38 @@ int main(int argc, char *argv[]) {
     save_settings();
 
     static const std::string BROWSER_CSS = std::string(R"CSS(
-        window.kite-window { background-color: #f1f3f4; }
+        window.kite-window { background-color: #e7edf7; }
         .kite-toolbar {
-            background-color: #f8f9fa;
+            background-color: #eef3fb;
             border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-            padding: 7px 10px;
+            padding: 8px 12px;
         }
         .kite-toolbar button {
             background: transparent;
             background-image: none;
             border: none;
             box-shadow: none;
-            border-radius: 999px;
+            border-radius: 10px;
             padding: 6px;
             min-width: 16px;
             min-height: 16px;
-            color: #3c4043;
+            color: #414f66;
         }
         .kite-toolbar button:hover { background-color: rgba(60, 64, 67, 0.08); }
         .kite-toolbar button:active,
-        .kite-toolbar button:checked { background-color: rgba(26, 115, 232, 0.12); color: #1a73e8; }
+        .kite-toolbar button:checked { background-color: rgba(26, 115, 232, 0.12); color: #295ed8; }
         .kite-toolbar entry.kite-omnibox {
             background-color: #ffffff;
             background-image: none;
-            color: #202124;
-            border: 1px solid #dadce0;
-            border-radius: 999px;
-            padding: 6px 15px;
+            color: #17243c;
+            border: 1px solid #cbd6e8;
+            border-radius: 10px;
+            padding: 5px 13px;
             min-height: 26px;
             box-shadow: none;
         }
         .kite-toolbar entry.kite-omnibox:focus {
-            border-color: #1a73e8;
+            border-color: #295ed8;
             box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
         }
         .kite-toolbar entry.kite-omnibox image { color: #5f6368; }
@@ -132,7 +133,7 @@ int main(int argc, char *argv[]) {
             border-color: #8e44ad;
         }
         notebook.kite-notebook > header {
-            background-color: #f8f9fa;
+            background-color: #eef3fb;
             border-bottom: 1px solid rgba(0, 0, 0, 0.06);
         }
         notebook.kite-notebook > header > tabs > tab {
@@ -140,15 +141,15 @@ int main(int argc, char *argv[]) {
             background-image: none;
             border: none;
             box-shadow: none;
-            border-radius: 8px 8px 0 0;
-            padding: 5px 9px;
-            margin: 3px 2px 0 2px;
+            border-radius: 9px;
+            padding: 2px 10px;
+            margin: 4px 2px;
             min-height: 27px;
         }
         notebook.kite-notebook > header > tabs > tab:hover { background-color: rgba(60, 64, 67, 0.07); }
         notebook.kite-notebook > header > tabs > tab:checked {
             background-color: #ffffff;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+            box-shadow: inset 0 -2px #295ed8, 0 1px 3px rgba(25, 50, 90, 0.13);
         }
         notebook.kite-notebook > header > tabs > tab button {
             background: transparent;
@@ -160,50 +161,65 @@ int main(int argc, char *argv[]) {
             min-height: 15px;
         }
         notebook.kite-notebook > header > tabs > tab button:hover { background-color: rgba(60, 64, 67, 0.12); }
-        notebook.kite-notebook > header > tabs > tab label { color: #3c4043; }
+        notebook.kite-notebook > header > tabs > tab label { color: #414f66; }
+        notebook.kite-notebook > header > tabs > tab .tab-suspended { opacity: 0.58; }
+        notebook.kite-notebook.vertical-tabs > header {
+            border-bottom: none;
+            border-right: 1px solid rgba(0, 0, 0, 0.08);
+            min-width: 196px;
+            padding: 6px 4px;
+        }
+        window.kite-dark notebook.kite-notebook.vertical-tabs > header {
+            border-right-color: #303d53;
+        }
+        notebook.kite-notebook.vertical-tabs > header > tabs > tab {
+            margin: 2px 4px;
+            padding: 5px 10px;
+            min-height: 30px;
+        }
         notebook.kite-split-notebook { border-left: 1px solid rgba(0, 0, 0, 0.08); }
         paned.kite-split-pane > separator { background-color: rgba(0, 0, 0, 0.10); min-width: 1px; }
-        window.kite-dark notebook.kite-notebook > header > tabs > tab label { color: #e8eaed; }
+        window.kite-dark notebook.kite-notebook > header > tabs > tab label { color: #e6efff; }
         window.kite-dark notebook.kite-notebook > header > tabs > tab button { color: #9aa0a6; }
         progressbar.kite-progress { min-height: 3px; }
         progressbar.kite-progress trough { min-height: 3px; background: transparent; border: none; box-shadow: none; }
-        progressbar.kite-progress progress { min-height: 3px; background-color: #1a73e8; border-radius: 0; }
+        progressbar.kite-progress progress { min-height: 3px; background-color: #295ed8; border-radius: 0; }
 
         window.kite-dark.kite-window { background-color: #121214; }
         window.kite-dark .kite-toolbar {
-            background-color: #1b1b1f;
-            border-bottom-color: #303036;
+            background-color: #161e2d;
+            border-bottom-color: #303d53;
         }
-        window.kite-dark .kite-toolbar button { color: #e8eaed; }
+        window.kite-dark .kite-toolbar button { color: #e6efff; }
         window.kite-dark .kite-toolbar button:hover { background-color: rgba(232, 234, 237, 0.10); }
         window.kite-dark .kite-toolbar button:active,
         window.kite-dark .kite-toolbar button:checked {
             background-color: rgba(138, 180, 248, 0.18);
-            color: #8ab4f8;
+            color: #8bbaff;
         }
         window.kite-dark .kite-toolbar entry.kite-omnibox {
-            background-color: #202125;
-            color: #e8eaed;
-            border-color: #3c4043;
+            background-color: #243045;
+            color: #e6efff;
+            border-color: #414f66;
         }
         window.kite-dark .kite-toolbar entry.kite-omnibox:focus {
-            border-color: #8ab4f8;
+            border-color: #8bbaff;
             box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.20);
         }
         window.kite-dark .kite-toolbar entry.kite-omnibox image { color: #9aa0a6; }
         window.kite-dark notebook.kite-notebook > header {
-            background-color: #1b1b1f;
-            border-bottom-color: #303036;
+            background-color: #161e2d;
+            border-bottom-color: #303d53;
         }
         window.kite-dark notebook.kite-notebook > header > tabs > tab:hover {
             background-color: rgba(232, 234, 237, 0.08);
         }
         window.kite-dark notebook.kite-notebook > header > tabs > tab:checked {
-            background-color: #202125;
-            box-shadow: 0 -1px 2px rgba(0, 0, 0, 0.35);
+            background-color: #243045;
+            box-shadow: inset 0 -2px #8bbaff;
         }
-        window.kite-dark notebook.kite-split-notebook { border-left-color: #303036; }
-        window.kite-dark paned.kite-split-pane > separator { background-color: #303036; }
+        window.kite-dark notebook.kite-split-notebook { border-left-color: #303d53; }
+        window.kite-dark paned.kite-split-pane > separator { background-color: #303d53; }
 
         /* Profile avatar in the toolbar */
         .kite-toolbar label.profile-avatar {
@@ -225,15 +241,15 @@ int main(int argc, char *argv[]) {
         .kite-command-window .kite-command-entry {
             min-height: 34px;
             padding: 6px 12px;
-            border: 1px solid #dadce0;
+            border: 1px solid #cbd6e8;
             border-radius: 10px;
             background-image: none;
-            background-color: #f8f9fa;
-            color: #202124;
+            background-color: #eef3fb;
+            color: #17243c;
             box-shadow: none;
         }
         .kite-command-window .kite-command-entry:focus {
-            border-color: #1a73e8;
+            border-color: #295ed8;
             box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.18);
         }
         .kite-command-window .command-list { background-color: transparent; }
@@ -243,7 +259,7 @@ int main(int argc, char *argv[]) {
             margin: 1px 8px;
         }
         .kite-command-window .command-list row:selected { background-color: rgba(26, 115, 232, 0.12); }
-        .kite-command-window .command-title { color: #202124; font-size: 13.5px; font-weight: 600; }
+        .kite-command-window .command-title { color: #17243c; font-size: 13.5px; font-weight: 600; }
         .kite-command-window .command-detail { color: #5f6368; font-size: 12px; }
         .kite-command-window .command-kind {
             color: #5f6368;
@@ -253,25 +269,60 @@ int main(int argc, char *argv[]) {
         }
         .kite-command-window .command-footer { color: #80868b; font-size: 11.5px; }
         window.kite-command-window.kite-dark {
-            background-color: #1f2023;
-            border-color: #3c4043;
+            background-color: #161e2d;
+            border-color: #414f66;
         }
         window.kite-command-window.kite-dark .kite-command-entry {
-            background-color: #292a2d;
-            color: #e8eaed;
-            border-color: #3c4043;
+            background-color: #243045;
+            color: #e6efff;
+            border-color: #414f66;
         }
         window.kite-command-window.kite-dark .kite-command-entry:focus {
-            border-color: #8ab4f8;
+            border-color: #8bbaff;
             box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.20);
         }
         window.kite-command-window.kite-dark .command-list row:selected {
             background-color: rgba(138, 180, 248, 0.16);
         }
-        window.kite-command-window.kite-dark .command-title { color: #e8eaed; }
+        window.kite-command-window.kite-dark .command-title { color: #e6efff; }
         window.kite-command-window.kite-dark .command-detail,
         window.kite-command-window.kite-dark .command-kind,
         window.kite-command-window.kite-dark .command-footer { color: #9aa0a6; }
+
+        .kite-toolbar button:disabled { opacity: 0.38; }
+        .kite-toolbar button, .tab-actions button, notebook.kite-notebook > header > tabs > tab {
+            transition: background-color 140ms ease, box-shadow 140ms ease;
+        }
+        .kite-toolbar button:focus, .tab-actions button:focus { outline-color: #548af7; }
+        .kite-toolbar separator { margin: 8px 0; background-color: rgba(125,145,180,.35); }
+        .tab-actions { margin: 4px 8px; }
+        .tab-actions button {
+            background: transparent;
+            color: #35527c;
+            border: none;
+            border-radius: 8px;
+            padding: 3px 8px;
+            font-size: 12px;
+            box-shadow: none;
+        }
+        .tab-actions button:last-child { background-color: rgba(70,126,235,.10); }
+        window.kite-dark .tab-actions button { color: #bed6ff; }
+        .tab-actions button:hover, .kite-command-window .command-list row:hover {
+            background-color: rgba(70,126,235,.19);
+        }
+        notebook.kite-notebook.inactive-pane > header > tabs > tab:checked,
+        window.kite-dark notebook.kite-notebook.inactive-pane > header > tabs > tab:checked {
+            box-shadow: inset 0 -2px rgba(128,144,167,.4);
+        }
+        paned.kite-split-pane > separator:hover, window.kite-dark paned.kite-split-pane > separator:hover {
+            background-color: #548af7;
+        }
+        .kite-toolbar entry.kite-omnibox.incognito-mode,
+        window.kite-dark .kite-toolbar entry.kite-omnibox.incognito-mode {
+            background-color: #302041;
+            color: #eadbff;
+            border-color: #ab80de;
+        }
     )CSS") + kAvatarCss;
 
     GtkCssProvider *css_provider = gtk_css_provider_new();
@@ -280,6 +331,7 @@ int main(int argc, char *argv[]) {
                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     init_adblocker();
+    flash_init_embeds();
     tracking_protection_init();
     init_dark_mode();
 

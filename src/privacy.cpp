@@ -7,6 +7,7 @@
 #include "adblock.h"
 #include "app_context.h"
 #include "browser_window.h"
+#include "dark_mode.h"
 #include "profile.h"
 #include "settings.h"
 #include "tracking_protection.h"
@@ -15,6 +16,7 @@
 static GtkWidget *privacy_button = nullptr;
 static GtkWidget *global_switch = nullptr;
 static GtkWidget *site_switch = nullptr;
+static GtkWidget *site_dark_switch = nullptr;
 static GtkWidget *site_label = nullptr;
 static GtkWidget *clear_button = nullptr;
 static GtkWidget *status_label = nullptr;
@@ -241,6 +243,7 @@ void update_privacy_button(WebKitWebView *web_view) {
 
     gboolean global = settings_block_ads();
     gboolean site_allowed = !host.empty() && settings_site_adblock_enabled(host.c_str());
+    gboolean site_dark = !host.empty() && settings_site_dark_mode_enabled(host.c_str());
 
     updating_controls = true;
     gtk_switch_set_active(GTK_SWITCH(global_switch), global);
@@ -248,6 +251,8 @@ void update_privacy_button(WebKitWebView *web_view) {
         gtk_switch_set_active(GTK_SWITCH(site_switch), global);
     else
         gtk_switch_set_active(GTK_SWITCH(site_switch), site_allowed);
+    if (site_dark_switch)
+        gtk_switch_set_active(GTK_SWITCH(site_dark_switch), incognito ? settings_dark_mode() : site_dark);
     if (strip_check)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(strip_check), settings_strip_tracking_params());
     if (clear_on_exit_check)
@@ -258,14 +263,24 @@ void update_privacy_button(WebKitWebView *web_view) {
         gtk_label_set_text(GTK_LABEL(site_label), "Incognito tab");
         gtk_widget_set_sensitive(site_switch, FALSE);
         gtk_widget_set_tooltip_text(site_switch, "Site controls are not saved in incognito");
+        if (site_dark_switch)
+            gtk_widget_set_sensitive(site_dark_switch, FALSE);
     } else if (host.empty()) {
         gtk_label_set_text(GTK_LABEL(site_label), "This page");
         gtk_widget_set_sensitive(site_switch, FALSE);
         gtk_widget_set_tooltip_text(site_switch, "Open an http or https page to control ads");
+        if (site_dark_switch)
+            gtk_widget_set_sensitive(site_dark_switch, FALSE);
     } else {
         gtk_label_set_text(GTK_LABEL(site_label), host.c_str());
         gtk_widget_set_sensitive(site_switch, global);
         gtk_widget_set_tooltip_text(site_switch, NULL);
+        if (site_dark_switch) {
+            gtk_widget_set_sensitive(site_dark_switch, settings_dark_mode());
+            gtk_widget_set_tooltip_text(site_dark_switch,
+                                        settings_dark_mode() ? "Allow Kite's forced dark mode on this site"
+                                                             : "Enable global Dark Mode first");
+        }
     }
 
     gtk_widget_set_sensitive(clear_button, !host.empty() && !incognito);
@@ -301,6 +316,27 @@ static void on_site_switch_notify(GObject *object, GParamSpec *pspec, gpointer u
     save_settings();
     adblock_reload_exceptions();
     set_status("Reload the page to apply the site setting.");
+}
+
+static void on_site_dark_switch_notify(GObject *object, GParamSpec *pspec, gpointer user_data) {
+    (void)pspec;
+    (void)user_data;
+    if (updating_controls)
+        return;
+
+    WebKitWebView *web_view = get_active_webview();
+    if (!web_view || webview_is_incognito(web_view))
+        return;
+
+    std::string host = view_host(web_view);
+    if (host.empty())
+        return;
+
+    gboolean enabled = gtk_switch_get_active(GTK_SWITCH(object));
+    settings_set_site_dark_mode_enabled(host.c_str(), enabled);
+    save_settings();
+    dark_mode_sync_webview(web_view);
+    set_status(enabled ? "Dark mode enabled for this site." : "Dark mode disabled for this site.");
 }
 
 static void on_strip_check_toggled(GtkToggleButton *button, gpointer user_data) {
@@ -379,6 +415,8 @@ GtkWidget *create_privacy_button() {
     gtk_box_pack_start(GTK_BOX(content), site_label, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads on this site", &site_switch, nullptr), FALSE,
                        FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), make_switch_row("Dark mode on this site", &site_dark_switch, nullptr), FALSE,
+                       FALSE, 0);
 
     clear_button = gtk_button_new_with_label("Clear cookies and site data");
     gtk_style_context_add_class(gtk_widget_get_style_context(clear_button), "destructive-action");
@@ -406,6 +444,7 @@ GtkWidget *create_privacy_button() {
 
     g_signal_connect(global_switch, "notify::active", G_CALLBACK(on_global_switch_notify), nullptr);
     g_signal_connect(site_switch, "notify::active", G_CALLBACK(on_site_switch_notify), nullptr);
+    g_signal_connect(site_dark_switch, "notify::active", G_CALLBACK(on_site_dark_switch_notify), nullptr);
     g_signal_connect(clear_button, "clicked", G_CALLBACK(on_clear_site_data_clicked), nullptr);
     g_signal_connect(strip_check, "toggled", G_CALLBACK(on_strip_check_toggled), nullptr);
     g_signal_connect(clear_on_exit_check, "toggled", G_CALLBACK(on_clear_on_exit_toggled), nullptr);

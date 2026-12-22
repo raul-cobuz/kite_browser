@@ -19,3 +19,13 @@ bool session_clear();
 // Returns true if the previous process left an open-session marker.
 bool session_begin();
 void session_end();
+
+struct SavedTabGroup {
+    std::string name;
+    SessionState tabs;
+    int left_index = -1;
+    int right_index = -1;
+};
+
+std::vector<SavedTabGroup> saved_tab_groups();
+bool save_tab_group(const SavedTabGroup &group, std::string &error);

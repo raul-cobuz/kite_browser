@@ -1,9 +1,11 @@
+#include "bookmark_html.h"
 #include "history.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -23,6 +25,75 @@ static const HistoryEntry *find_entry(const std::vector<HistoryEntry> &entries, 
             return &entry;
     }
     return nullptr;
+}
+
+static void check_bookmark_html(const char *tmp) {
+    g_autofree gchar *input = g_build_filename(tmp, "input.html", nullptr);
+    g_autofree gchar *output = g_build_filename(tmp, "output.html", nullptr);
+    const char *html = R"HTML(<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+<DL><p>
+    <DT><H3>R&amp;D</H3>
+    <DL><p>
+        <DT><A HREF="https://example.com/a">Replacement title</A>
+        <DT><H3>Équipe</H3>
+        <DL><p>
+            <DT><A HREF="https://nested.test/?x=1&amp;y=2">Sam's &lt;notes&gt;</A>
+            <DT><A HREF="javascript:void(0)">Bookmarklet</A>
+        </DL><p>
+        <DT><H3>Empty</H3>
+        <DL><p></DL><p>
+        <DT><H3>Empty</H3>
+        <DL><p></DL><p>
+    </DL><p>
+    <DT><A HREF="https://nested.test/?x=1&amp;y=2">Later duplicate</A>
+    <DT><A HREF="https://root.test/">Root bookmark</A>
+</DL><p>
+)HTML";
+    check(g_file_set_contents(input, html, -1, nullptr), "bookmark HTML fixture written");
+
+    BookmarkImport preview;
+    std::string error;
+    check(bookmark_html_preview(input, preview, error), "browser bookmark HTML parses");
+    check(preview.new_bookmarks == 2 && preview.duplicates == 2 && preview.unsupported == 1 &&
+              preview.folders == 4,
+          "preview counts new, duplicate and unsupported links plus folders");
+    check(!bookmark_exists("https://root.test/") && bookmark_folders_list().empty(), "preview does not write");
+
+    size_t added = 0;
+    check(bookmark_html_import(preview, added, error) && added == 2, "import commits new bookmarks");
+    check(bookmark_html_import(preview, added, error) && added == 0, "repeated import adds no duplicates");
+    auto entries = bookmarks_list();
+    const auto *existing = find_entry(entries, "https://example.com/a");
+    check(existing && existing->title == "Example title" && existing->folder_id == 0,
+          "duplicate preserves existing title and folder");
+    const auto *nested = find_entry(entries, "https://nested.test/?x=1&y=2");
+    check(nested && nested->title == "Sam's <notes>" && nested->folder_id > 0,
+          "first occurrence keeps decoded URL, title and folder");
+    check(bookmark_folder_ensure(0, "R&D") > 0 && bookmark_folders_list().size() == 4,
+          "reimport reuses folders while keeping same-name siblings distinct");
+
+    check(bookmark_html_export(output, error), "bookmarks export to HTML");
+    BookmarkImport roundtrip;
+    check(bookmark_html_preview(output, roundtrip, error), "export parses as browser bookmark HTML");
+    check(roundtrip.new_bookmarks == 0 && roundtrip.duplicates == entries.size() && roundtrip.folders == 4,
+          "export retains all bookmarks and folders");
+    auto top = std::find_if(roundtrip.nodes.begin(), roundtrip.nodes.end(),
+                            [](const BookmarkNode &node) { return node.title == "R&D"; });
+    bool hierarchy = top != roundtrip.nodes.end() && top->children.size() == 3;
+    if (hierarchy) {
+        const auto &subfolder = top->children[0];
+        const auto &empty = top->children[1];
+        hierarchy = subfolder.title == "Équipe" && subfolder.children.size() == 1 &&
+                    subfolder.children[0].title == "Sam's <notes>" &&
+                    subfolder.children[0].url == "https://nested.test/?x=1&y=2" &&
+                    empty.title == "Empty" && empty.children.empty() &&
+                    top->children[2].title == "Empty" && top->children[2].children.empty();
+    }
+    check(hierarchy, "HTML round trip preserves nested folders and escaped content");
+    g_remove(input);
+    g_remove(output);
 }
 
 int main() {
@@ -149,6 +220,22 @@ int main() {
     check(bookmark_exists("https://saved.test/"), "bookmark survives reopen");
     check(bookmark_exists("https://example.com/a"), "bookmark kept for bookmarked URL");
     check(pinned_links_count() == KITE_MAX_PINNED_LINKS, "pinned links survive reopen");
+
+    // AI chat SQLite persistence.
+    check(ai_chat_db_save("chat-1", "First Chat", "[{\"role\":\"user\",\"content\":\"hi\"}]"), "AI chat saved");
+    check(ai_chat_db_save("chat-2", "Second Chat", "[{\"role\":\"user\",\"content\":\"hello\"}]"), "second AI chat saved");
+    auto ai_list = ai_chat_db_list(10);
+    check(ai_list.size() == 2, "two saved AI chats listed");
+    AiChatRecord loaded_chat;
+    check(ai_chat_db_get("chat-1", loaded_chat) && loaded_chat.title == "First Chat", "AI chat loaded by id");
+    check(ai_chat_db_save("chat-1", "Updated Chat", "[{\"role\":\"user\",\"content\":\"updated\"}]"), "AI chat upserted");
+    check(ai_chat_db_get("chat-1", loaded_chat) && loaded_chat.title == "Updated Chat", "AI chat update persisted");
+    check(ai_chat_db_delete("chat-2"), "AI chat deleted");
+    check(ai_chat_db_list(10).size() == 1, "one AI chat remains after delete");
+    ai_chat_db_clear();
+    check(ai_chat_db_list(10).empty(), "AI chats cleared");
+
+    check_bookmark_html(tmp);
     history_close();
 
     // A database created before search_text existed must be backfilled.
@@ -160,11 +247,17 @@ int main() {
                      "url TEXT PRIMARY KEY,title TEXT NOT NULL DEFAULT '',host TEXT NOT NULL DEFAULT '',"
                      "last_visit INTEGER NOT NULL,visit_count INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID;"
                      "INSERT INTO history VALUES('https://legacy.test/','Legacy title','legacy.test',1,1);"
+                     "CREATE TABLE bookmarks(url TEXT PRIMARY KEY,title TEXT NOT NULL DEFAULT '',"
+                     "created INTEGER NOT NULL) WITHOUT ROWID;"
+                     "INSERT INTO bookmarks VALUES('https://saved-before-folders.test/','Saved bookmark',1);"
                      "WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<50002) "
                      "INSERT INTO history SELECT 'https://prune.test/' || i,'','prune.test',i,1 FROM seq;",
                      nullptr, nullptr, nullptr);
         sqlite3_close(old_db);
         check(history_init(old_path), "old database migrates");
+        auto legacy_bookmarks = bookmarks_list();
+        check(legacy_bookmarks.size() == 1 && legacy_bookmarks[0].folder_id == 0,
+              "legacy bookmarks stay in the root folder");
         entries = history_completions("legacy", 10);
         check(find_entry(entries, "https://legacy.test/") != nullptr, "migrated rows are searchable");
         while (g_main_context_iteration(nullptr, FALSE)) {}

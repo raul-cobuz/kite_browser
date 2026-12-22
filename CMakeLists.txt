@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(kite_browser VERSION 0.1.0 LANGUAGES CXX)
+project(kite_browser VERSION 0.1.0 LANGUAGES CXX ASM)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,9 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
+pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
 pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
 pkg_check_modules(WEBKIT2 REQUIRED IMPORTED_TARGET webkit2gtk-4.1)
 pkg_check_modules(JSC REQUIRED IMPORTED_TARGET javascriptcoregtk-4.1)
+pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3>=3.34)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -30,6 +32,8 @@ add_library(kite_core STATIC
     "${generated_dir}/tracking_params.inc"
     "${generated_dir}/avatar_colors_gen.h"
     src/adblock_rules.cpp
+    src/ai_logic.cpp
+    src/bookmark_html.cpp
     src/bridge_logic.cpp
     src/history.cpp
     src/suggestions.cpp
@@ -38,14 +42,24 @@ add_library(kite_core STATIC
     src/session.cpp
     src/settings.cpp
     src/sync.cpp
+    src/tab_sleep_logic.cpp
+    src/theme_logic.cpp
     src/url_utils.cpp
 )
 target_include_directories(kite_core PUBLIC src "${generated_dir}")
-target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC)
+target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
+                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2)
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
 
+configure_file(src/flash_assets.S.in flash_assets.S @ONLY)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/flash_assets.S" PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/LICENSE_MIT;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle.js;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web_bg.QDRSAAAZ.wasm;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm")
+
 set(KITE_UI_SOURCES
+    "${CMAKE_CURRENT_BINARY_DIR}/flash_assets.S"
+    src/flash.cpp
     src/adblock.cpp
+    src/ai_chat.cpp
     src/app_context.cpp
     src/browser_window.cpp
     src/command_palette.cpp
@@ -136,6 +150,21 @@ if(BUILD_TESTING)
     target_link_libraries(test_bridge_logic PRIVATE kite_core)
     target_compile_options(test_bridge_logic PRIVATE -Wall -Wextra)
     add_test(NAME bridge_logic COMMAND test_bridge_logic)
+
+    add_executable(test_ai_logic tests/test_ai_logic.cpp)
+    target_link_libraries(test_ai_logic PRIVATE kite_core)
+    target_compile_options(test_ai_logic PRIVATE -Wall -Wextra)
+    add_test(NAME ai_logic COMMAND test_ai_logic)
+
+    add_executable(test_tab_sleep tests/test_tab_sleep.cpp)
+    target_link_libraries(test_tab_sleep PRIVATE kite_core)
+    target_compile_options(test_tab_sleep PRIVATE -Wall -Wextra)
+    add_test(NAME tab_sleep COMMAND test_tab_sleep)
+
+    add_executable(test_theme_logic tests/test_theme_logic.cpp)
+    target_link_libraries(test_theme_logic PRIVATE kite_core)
+    target_compile_options(test_theme_logic PRIVATE -Wall -Wextra)
+    add_test(NAME theme_logic COMMAND test_theme_logic)
 
     add_test(NAME adblock_filters COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filters.py)
     set_tests_properties(adblock_filters PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

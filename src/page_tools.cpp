@@ -7,6 +7,8 @@
 #include <string>
 
 #include "browser_window.h"
+#include "settings.h"
+#include "tabs.h"
 
 namespace {
 
@@ -148,4 +150,187 @@ void screenshot_active_page(bool full_page) {
     webkit_web_view_get_snapshot(
         web_view, full_page ? WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT : WEBKIT_SNAPSHOT_REGION_VISIBLE,
         WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr, on_snapshot_ready, request);
+}
+
+void toggle_reader_mode() {
+    WebKitWebView *web_view = get_active_webview();
+    if (!web_view || tab_is_suspended(web_view))
+        return;
+
+    const gchar *uri = webkit_web_view_get_uri(web_view);
+    if (!uri || !(g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://") ||
+                  g_str_has_prefix(uri, "file://"))) {
+        return;
+    }
+
+    const char *default_theme = settings_dark_mode() ? "dark" : "light";
+    std::string script = std::string("(function(DEFAULT_THEME){\n") + R"JS(
+  'use strict';
+  const OVERLAY_ID = '__kite_reader_overlay';
+  const existing = document.getElementById(OVERLAY_ID);
+  if (existing) {
+    existing.remove();
+    if (document.documentElement.dataset.kitePrevOverflow !== undefined) {
+      document.documentElement.style.overflow = document.documentElement.dataset.kitePrevOverflow;
+      delete document.documentElement.dataset.kitePrevOverflow;
+    }
+    return;
+  }
+
+  function pickRoot() {
+    const preferred = document.querySelector('article, [role="main"], main');
+    if (preferred && (preferred.innerText || '').trim().length > 200) return preferred;
+    let best = document.body;
+    let bestScore = 0;
+    const candidates = document.querySelectorAll('article, main, section, div');
+    for (let i = 0; i < candidates.length && i < 400; i++) {
+      const el = candidates[i];
+      if (/^(NAV|HEADER|FOOTER|ASIDE)$/i.test(el.tagName)) continue;
+      const pCount = el.querySelectorAll('p').length;
+      if (pCount < 2) continue;
+      const textLen = (el.innerText || '').trim().length;
+      const linkLen = Array.from(el.querySelectorAll('a')).reduce((a, b) => a + (b.innerText || '').length, 0);
+      const density = textLen > 0 ? 1 - Math.min(1, linkLen / textLen) : 0;
+      const score = textLen * density + pCount * 40;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best || document.body;
+  }
+
+  function cleanClone(node) {
+    const clone = node.cloneNode(true);
+    clone.querySelectorAll('script,style,noscript,iframe,nav,aside,footer,form,button,input,select,textarea,svg,[role="navigation"],[aria-hidden="true"]').forEach(el => el.remove());
+    clone.querySelectorAll('*').forEach(el => {
+      el.removeAttribute('style');
+      el.removeAttribute('class');
+      el.removeAttribute('width');
+      el.removeAttribute('height');
+    });
+    return clone;
+  }
+
+  const root = pickRoot();
+  const content = cleanClone(root);
+  const title = document.title || location.hostname || 'Reader';
+  const host = location.hostname || '';
+
+  let state = { theme: DEFAULT_THEME, font: 'serif', size: 19 };
+  try {
+    const saved = JSON.parse(localStorage.getItem('__kite_reader_prefs') || '{}');
+    if (saved.theme) state.theme = saved.theme;
+    if (saved.font) state.font = saved.font;
+    if (saved.size) state.size = Math.max(14, Math.min(28, Number(saved.size) || 19));
+  } catch (e) {}
+
+  const overlay = document.createElement('div');
+  overlay.id = OVERLAY_ID;
+  const shadow = overlay.attachShadow({ mode: 'open' });
+
+  const style = document.createElement('style');
+  style.textContent = `
+    :host { all: initial; position: fixed; inset: 0; z-index: 2147483647; display: block; }
+    .wrap { position: fixed; inset: 0; overflow-y: auto; font-family: Georgia, "Times New Roman", serif;
+            transition: background .15s, color .15s; }
+    .wrap[data-theme="light"] { background: #fbfbfd; color: #1f2430; --bar: #f1f4f9; --border: #dce3ee; --muted: #5f6675; --link: #295ed8; --code: #eef2f8; }
+    .wrap[data-theme="sepia"] { background: #f6efe2; color: #36291a; --bar: #ede2cf; --border: #d9c8ad; --muted: #6e5a44; --link: #8f4f12; --code: #eadcc5; }
+    .wrap[data-theme="dark"]  { background: #141821; color: #e4e8f0; --bar: #1c2230; --border: #2f3a50; --muted: #9aa7bd; --link: #8bbaff; --code: #1f2736; }
+    .wrap[data-font="sans"]  article { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .wrap[data-font="serif"] article { font-family: Georgia, "Liberation Serif", serif; }
+    .wrap[data-font="mono"]  article { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .bar { position: sticky; top: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+           gap: 10px; padding: 10px 20px; background: var(--bar); border-bottom: 1px solid var(--border);
+           font-family: system-ui, -apple-system, sans-serif; font-size: 13px; }
+    .controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .btn { appearance: none; border: 1px solid var(--border); background: transparent; color: inherit;
+           border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer; }
+    .btn:hover, .btn.active { background: var(--border); font-weight: 600; }
+    article { max-width: 68ch; margin: 36px auto 80px; padding: 0 24px; line-height: 1.72; }
+    .meta { font-family: system-ui, -apple-system, sans-serif; color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+    h1.reader-title { font-size: 1.9em; line-height: 1.25; margin: 0 0 24px; }
+    article h1, article h2, article h3 { line-height: 1.3; margin: 1.5em 0 .6em; }
+    article p { margin: 0 0 1.05em; }
+    article a { color: var(--link); }
+    article img { max-width: 100%; height: auto; border-radius: 8px; margin: 16px 0; display: block; }
+    article blockquote { margin: 16px 0; padding: 8px 16px; border-left: 3px solid var(--border); color: var(--muted); }
+    article pre { padding: 12px 14px; border-radius: 8px; background: var(--code); overflow-x: auto; font-size: 0.85em; }
+    article code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 0.9em; }
+    article pre code { background: transparent; padding: 0; }
+  `;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'wrap';
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+
+  const left = document.createElement('div');
+  left.className = 'controls';
+  const label = document.createElement('strong');
+  label.textContent = 'Kite Reader';
+  left.appendChild(label);
+
+  const controls = document.createElement('div');
+  controls.className = 'controls';
+
+  function makeBtn(text, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    controls.appendChild(b);
+    return b;
+  }
+
+  const art = document.createElement('article');
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = host;
+  const h1 = document.createElement('h1');
+  h1.className = 'reader-title';
+  h1.textContent = title;
+  art.appendChild(meta);
+  art.appendChild(h1);
+  while (content.firstChild) art.appendChild(content.firstChild);
+
+  function saveAndApply() {
+    wrap.dataset.theme = state.theme;
+    wrap.dataset.font = state.font;
+    art.style.fontSize = state.size + 'px';
+    try { localStorage.setItem('__kite_reader_prefs', JSON.stringify(state)); } catch (e) {}
+  }
+
+  makeBtn('A-', () => { state.size = Math.max(14, state.size - 2); saveAndApply(); });
+  makeBtn('A+', () => { state.size = Math.min(28, state.size + 2); saveAndApply(); });
+  makeBtn('Serif', () => { state.font = 'serif'; saveAndApply(); });
+  makeBtn('Sans', () => { state.font = 'sans'; saveAndApply(); });
+  makeBtn('Mono', () => { state.font = 'mono'; saveAndApply(); });
+  makeBtn('Light', () => { state.theme = 'light'; saveAndApply(); });
+  makeBtn('Sepia', () => { state.theme = 'sepia'; saveAndApply(); });
+  makeBtn('Dark', () => { state.theme = 'dark'; saveAndApply(); });
+  makeBtn('Exit Reader', () => {
+    overlay.remove();
+    if (document.documentElement.dataset.kitePrevOverflow !== undefined) {
+      document.documentElement.style.overflow = document.documentElement.dataset.kitePrevOverflow;
+      delete document.documentElement.dataset.kitePrevOverflow;
+    }
+  });
+
+  bar.appendChild(left);
+  bar.appendChild(controls);
+  wrap.appendChild(bar);
+  wrap.appendChild(art);
+  shadow.appendChild(style);
+  shadow.appendChild(wrap);
+
+  document.documentElement.dataset.kitePrevOverflow = document.documentElement.style.overflow || '';
+  document.documentElement.style.overflow = 'hidden';
+  document.documentElement.appendChild(overlay);
+  saveAndApply();
+})JS" + ")(\"" + default_theme + "\");";
+
+    webkit_web_view_evaluate_javascript(web_view, script.c_str(), static_cast<gssize>(script.size()), nullptr, nullptr,
+                                        nullptr, nullptr, nullptr);
 }

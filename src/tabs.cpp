@@ -1,11 +1,13 @@
 #include "tabs.h"
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "adblock.h"
 #include "app_context.h"
 #include "browser_window.h"
+#include "dark_mode.h"
 #include "downloads.h"
 #include "errors.h"
 #include "extensions.h"
@@ -15,6 +17,7 @@
 #include "permissions.h"
 #include "privacy.h"
 #include "settings.h"
+#include "tab_sleep_logic.h"
 #include "url_utils.h"
 
 static WebKitWebContext *incognito_context = nullptr;
@@ -23,6 +26,8 @@ static const size_t max_closed_tabs = 10;
 static int next_tab_id = 1;
 static gboolean session_dirty = FALSE;
 static guint session_save_timeout = 0;
+static guint tab_sleep_timer_id = 0;
+static std::unordered_map<WebKitWebView *, gint64> tab_last_active_us;
 
 static gboolean on_session_save_timeout(gpointer user_data) {
     (void)user_data;
@@ -50,9 +55,183 @@ static void schedule_session_save() {
 }
 
 static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebKitWebView *related,
-                                      gboolean load_url);
+                                      gboolean load_url, gboolean select_tab = TRUE);
 static void update_tab_visuals(WebKitWebView *web_view);
 static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event);
+
+static bool tab_is_visible_in_window(WebKitWebView *web_view) {
+    if (!web_view)
+        return false;
+    if (web_view == get_active_webview())
+        return true;
+    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+        if (!nb || !gtk_widget_get_visible(nb))
+            continue;
+        gint current = gtk_notebook_get_current_page(GTK_NOTEBOOK(nb));
+        if (current >= 0 && gtk_notebook_get_nth_page(GTK_NOTEBOOK(nb), current) == GTK_WIDGET(web_view))
+            return true;
+    }
+    return false;
+}
+
+static void on_tab_destroyed(GtkWidget *widget, gpointer user_data) {
+    (void)user_data;
+    tab_last_active_us.erase(WEBKIT_WEB_VIEW(widget));
+}
+
+bool tab_is_suspended(WebKitWebView *web_view) {
+    if (!web_view)
+        return false;
+    const gchar *deferred = static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_deferred_url"));
+    return deferred && *deferred;
+}
+
+const gchar *tab_effective_uri(WebKitWebView *web_view) {
+    if (!web_view)
+        return nullptr;
+    const gchar *deferred = static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_deferred_url"));
+    if (deferred && *deferred)
+        return deferred;
+    const gchar *uri = webkit_web_view_get_uri(web_view);
+    if (uri && *uri)
+        return uri;
+    return static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_requested_url"));
+}
+
+const gchar *tab_effective_title(WebKitWebView *web_view) {
+    if (!web_view)
+        return nullptr;
+    if (tab_is_suspended(web_view)) {
+        const gchar *saved = static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_suspended_title"));
+        if (saved && *saved)
+            return saved;
+    }
+    const gchar *title = webkit_web_view_get_title(web_view);
+    if (title && *title)
+        return title;
+    return static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_suspended_title"));
+}
+
+void tab_mark_active(WebKitWebView *web_view) {
+    if (!web_view)
+        return;
+    tab_last_active_us[web_view] = g_get_monotonic_time();
+}
+
+static void set_tab_suspended_style(WebKitWebView *web_view, bool suspended) {
+    GtkWidget *tab_box = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_box"));
+    if (!tab_box)
+        return;
+    GtkStyleContext *ctx = gtk_widget_get_style_context(tab_box);
+    if (suspended)
+        gtk_style_context_add_class(ctx, "tab-suspended");
+    else
+        gtk_style_context_remove_class(ctx, "tab-suspended");
+}
+
+bool tab_suspend(WebKitWebView *web_view) {
+    if (!web_view || tab_is_suspended(web_view) || tab_is_visible_in_window(web_view))
+        return false;
+    const gchar *uri = tab_effective_uri(web_view);
+    if (!uri || !tab_url_is_suspendable(uri))
+        return false;
+
+    const gchar *title = webkit_web_view_get_title(web_view);
+    std::string display_title = (title && *title) ? title : tab_fallback_title_for_url(uri);
+
+    g_object_set_data_full(G_OBJECT(web_view), "kite_deferred_url", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(web_view), "kite_requested_url", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(web_view), "kite_suspended_title", g_strdup(display_title.c_str()), g_free);
+
+    GtkWidget *label = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_label"));
+    if (label && !tab_is_pinned(web_view))
+        gtk_label_set_text(GTK_LABEL(label), display_title.c_str());
+
+    set_tab_suspended_style(web_view, true);
+    webkit_web_view_terminate_web_process(web_view);
+    update_tab_visuals(web_view);
+    return true;
+}
+
+bool tab_wake_if_suspended(WebKitWebView *web_view) {
+    if (!web_view)
+        return false;
+    tab_mark_active(web_view);
+    const gchar *deferred = static_cast<const gchar *>(g_object_get_data(G_OBJECT(web_view), "kite_deferred_url"));
+    if (!deferred || !*deferred)
+        return false;
+
+    std::string url = deferred;
+    g_object_set_data(G_OBJECT(web_view), "kite_deferred_url", nullptr);
+    set_tab_suspended_style(web_view, false);
+    webkit_web_view_load_uri(web_view, url.c_str());
+    update_tab_visuals(web_view);
+    return true;
+}
+
+static gboolean on_tab_sleep_timer(gpointer user_data) {
+    (void)user_data;
+    int minutes = settings_tab_sleep_minutes();
+    if (minutes <= 0)
+        return G_SOURCE_CONTINUE;
+
+    const gint64 now_us = g_get_monotonic_time();
+    const gint64 timeout_us = static_cast<gint64>(minutes) * 60LL * G_USEC_PER_SEC;
+
+    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+        if (!nb)
+            continue;
+        gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
+        for (gint i = 0; i < pages; i++) {
+            GtkWidget *child = gtk_notebook_get_nth_page(GTK_NOTEBOOK(nb), i);
+            if (!child || !WEBKIT_IS_WEB_VIEW(child))
+                continue;
+            WebKitWebView *view = WEBKIT_WEB_VIEW(child);
+            const gchar *uri = tab_effective_uri(view);
+            TabSleepCandidate candidate;
+            candidate.active = tab_is_visible_in_window(view);
+            candidate.suspended = tab_is_suspended(view);
+            candidate.pinned = tab_is_pinned(view);
+            candidate.playing_audio = webkit_web_view_is_playing_audio(view) != FALSE;
+            candidate.loading = webkit_web_view_is_loading(view) != FALSE;
+            candidate.incognito = webview_is_incognito(view) != FALSE;
+            candidate.url = uri ? uri : "";
+            auto it = tab_last_active_us.find(view);
+            candidate.last_active_us = it != tab_last_active_us.end() ? it->second : 0;
+
+            if (tab_should_auto_suspend(candidate, now_us, timeout_us))
+                tab_suspend(view);
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+int tabs_sleep_inactive() {
+    int count = 0;
+    for (GtkWidget *nb : {browser.notebook, browser.split_notebook}) {
+        if (!nb)
+            continue;
+        gint pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(nb));
+        for (gint i = 0; i < pages; i++) {
+            GtkWidget *child = gtk_notebook_get_nth_page(GTK_NOTEBOOK(nb), i);
+            if (!child || !WEBKIT_IS_WEB_VIEW(child))
+                continue;
+            WebKitWebView *view = WEBKIT_WEB_VIEW(child);
+            if (tab_is_visible_in_window(view) || tab_is_suspended(view) || tab_is_pinned(view) ||
+                webkit_web_view_is_playing_audio(view) || webview_is_incognito(view))
+                continue;
+            if (tab_suspend(view))
+                count++;
+        }
+    }
+    return count;
+}
+
+void tabs_start_sleep_timer() {
+    if (tab_sleep_timer_id)
+        return;
+    tab_sleep_timer_id = g_timeout_add_seconds(60, on_tab_sleep_timer, nullptr);
+}
 
 static bool is_trackable_url(const gchar *uri) {
     return uri && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://") ||
@@ -62,6 +241,7 @@ static bool is_trackable_url(const gchar *uri) {
 static WebKitWebContext *get_incognito_context() {
     if (!incognito_context) {
         incognito_context = webkit_web_context_new_ephemeral();
+        app_configure_webkit_context(incognito_context);
         privacy_apply_context(incognito_context);
         init_kite_pages(incognito_context);
         extensions_register_scheme(incognito_context);
@@ -107,6 +287,7 @@ static void apply_webview_settings(WebKitWebView *web_view) {
     webkit_settings_set_enable_developer_extras(web_settings, TRUE);
     webkit_settings_set_hardware_acceleration_policy(web_settings, WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND);
     webkit_settings_set_enable_webgl(web_settings, TRUE);
+    webkit_settings_set_enable_fullscreen(web_settings, TRUE);
     webkit_settings_set_enable_smooth_scrolling(web_settings, TRUE);
     webkit_web_view_set_settings(web_view, web_settings);
 }
@@ -138,38 +319,59 @@ static void update_tab_visuals(WebKitWebView *web_view) {
     bool pinned = tab_is_pinned(web_view);
     bool muted = webkit_web_view_get_is_muted(web_view) != FALSE;
 
+    bool suspended = tab_is_suspended(web_view);
+    auto set_site_favicon = [&](GtkWidget *icon_widget) -> bool {
+        if (!icon_widget)
+            return false;
+        cairo_surface_t *surface = webkit_web_view_get_favicon(web_view);
+        if (!surface)
+            return false;
+        int width = cairo_image_surface_get_width(surface);
+        int height = cairo_image_surface_get_height(surface);
+        if (width <= 0 || height <= 0)
+            return false;
+        GdkPixbuf *pixbuf = gdk_pixbuf_get_from_surface(surface, 0, 0, width, height);
+        if (!pixbuf)
+            return false;
+        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, 16, 16, GDK_INTERP_BILINEAR);
+        g_object_unref(pixbuf);
+        if (!scaled)
+            return false;
+        gtk_image_set_from_pixbuf(GTK_IMAGE(icon_widget), scaled);
+        g_object_unref(scaled);
+        return true;
+    };
+
     if (pinned) {
         if (label)
             gtk_widget_hide(label);
         if (close_btn)
             gtk_widget_hide(close_btn);
         if (favicon) {
-            cairo_surface_t *surface = webkit_web_view_get_favicon(web_view);
-            bool set = false;
-            if (surface) {
-                int width = cairo_image_surface_get_width(surface);
-                int height = cairo_image_surface_get_height(surface);
-                if (width > 0 && height > 0) {
-                    GdkPixbuf *pixbuf = gdk_pixbuf_get_from_surface(surface, 0, 0, width, height);
-                    if (pixbuf) {
-                        GdkPixbuf *scaled =
-                            gdk_pixbuf_scale_simple(pixbuf, 16, 16, GDK_INTERP_BILINEAR);
-                        if (scaled) {
-                            gtk_image_set_from_pixbuf(GTK_IMAGE(favicon), scaled);
-                            g_object_unref(scaled);
-                            set = true;
-                        }
-                        g_object_unref(pixbuf);
-                    }
-                }
-            }
-            if (!set)
+            if (suspended) {
+                gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "weather-clear-night-symbolic", GTK_ICON_SIZE_MENU);
+            } else if (!set_site_favicon(favicon)) {
                 gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "text-html-symbolic", GTK_ICON_SIZE_MENU);
-            gtk_widget_show(favicon);
+            }
+            gtk_widget_set_visible(favicon, !webkit_web_view_is_loading(web_view));
         }
     } else {
-        if (favicon)
-            gtk_widget_hide(favicon);
+        if (favicon) {
+            bool show_icon = false;
+            if (suspended) {
+                gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "weather-clear-night-symbolic", GTK_ICON_SIZE_MENU);
+                show_icon = true;
+            } else if (!muted && webkit_web_view_is_playing_audio(web_view)) {
+                gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "audio-volume-high-symbolic", GTK_ICON_SIZE_MENU);
+                show_icon = true;
+            } else if (webview_is_incognito(web_view)) {
+                gtk_image_set_from_icon_name(GTK_IMAGE(favicon), "user-invisible-symbolic", GTK_ICON_SIZE_MENU);
+                show_icon = true;
+            } else if (set_site_favicon(favicon)) {
+                show_icon = true;
+            }
+            gtk_widget_set_visible(favicon, !webkit_web_view_is_loading(web_view) && show_icon);
+        }
         if (label)
             gtk_widget_show(label);
         if (close_btn)
@@ -183,10 +385,18 @@ static void update_tab_visuals(WebKitWebView *web_view) {
             gtk_widget_hide(mute);
     }
 
-    const gchar *title = webkit_web_view_get_title(web_view);
-    const gchar *uri = webkit_web_view_get_uri(web_view);
+    const gchar *title = tab_effective_title(web_view);
+    const gchar *uri = tab_effective_uri(web_view);
     const gchar *label_text = title && *title ? title : (uri && *uri ? uri : "New Tab");
-    gchar *tooltip = pinned ? g_strdup_printf("%s — pinned", label_text) : g_strdup(label_text);
+    gchar *tooltip = nullptr;
+    if (suspended && pinned)
+        tooltip = g_strdup_printf("%s — pinned, sleeping", label_text);
+    else if (suspended)
+        tooltip = g_strdup_printf("%s — sleeping (click to load)", label_text);
+    else if (pinned)
+        tooltip = g_strdup_printf("%s — pinned", label_text);
+    else
+        tooltip = g_strdup(label_text);
     if (label)
         gtk_widget_set_tooltip_text(label, tooltip);
     GtkWidget *tab_box = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_box"));
@@ -204,7 +414,7 @@ static void on_favicon_changed(WebKitWebView *web_view, GParamSpec *pspec, gpoin
 static void remember_closed_tab(WebKitWebView *web_view) {
     if (!web_view || webview_is_incognito(web_view))
         return;
-    const gchar *uri = webkit_web_view_get_uri(web_view);
+    const gchar *uri = tab_effective_uri(web_view);
     if (!uri || !*uri || g_str_has_prefix(uri, "kite://newtab") || g_str_has_prefix(uri, "about:"))
         return;
 
@@ -307,6 +517,7 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
         if (!webview_is_incognito(web_view))
             schedule_session_save();
         apply_site_zoom(web_view);
+        dark_mode_sync_webview(web_view);
         update_bookmark_button(web_view);
         update_tab_visuals(web_view);
     }
@@ -363,8 +574,10 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
 
     if (load_event == WEBKIT_LOAD_STARTED || load_event == WEBKIT_LOAD_FINISHED ||
         load_event == WEBKIT_LOAD_COMMITTED) {
-        update_reload_button(web_view);
-        update_progress(web_view);
+        if (web_view == get_active_webview()) {
+            update_reload_button(web_view);
+            update_progress(web_view);
+        }
         update_window_title(web_view);
         if (web_view == get_active_webview())
             update_privacy_button(web_view);
@@ -443,6 +656,17 @@ static void on_menu_move_split(GtkMenuItem *item, gpointer user_data) {
     move_tab_to_split(WEBKIT_WEB_VIEW(user_data));
 }
 
+static void on_menu_sleep_toggle(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    WebKitWebView *view = WEBKIT_WEB_VIEW(user_data);
+    if (tab_is_suspended(view)) {
+        tab_wake_if_suspended(view);
+        activate_webview(view);
+    } else {
+        tab_suspend(view);
+    }
+}
+
 static GtkWidget *add_menu_item(GtkWidget *menu, const char *label, GCallback callback,
                                 WebKitWebView *web_view) {
     GtkWidget *item = gtk_menu_item_new_with_label(label);
@@ -466,6 +690,11 @@ static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event
     add_menu_item(menu, "Copy URL", G_CALLBACK(on_menu_copy_url), web_view);
     add_menu_item(menu, muted ? "Unmute tab" : "Mute tab", G_CALLBACK(on_menu_mute), web_view);
     add_menu_item(menu, pinned ? "Unpin tab" : "Pin tab", G_CALLBACK(on_menu_pin), web_view);
+    bool suspended = tab_is_suspended(web_view);
+    const gchar *tab_uri = tab_effective_uri(web_view);
+    if (suspended || (!tab_is_visible_in_window(web_view) && tab_uri && tab_url_is_suspendable(tab_uri))) {
+        add_menu_item(menu, suspended ? "Wake tab" : "Sleep tab", G_CALLBACK(on_menu_sleep_toggle), web_view);
+    }
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
     add_menu_item(menu, "Close other tabs", G_CALLBACK(on_menu_close_others), web_view);
@@ -581,7 +810,7 @@ static GtkWidget *on_create_tab(WebKitWebView *web_view, WebKitNavigationAction 
 }
 
 static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebKitWebView *related,
-                                      gboolean load_url) {
+                                      gboolean load_url, gboolean select_tab) {
     if (!url || !*url)
         url = KITE_NEWTAB_URL;
 
@@ -598,6 +827,8 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_object_set_data(G_OBJECT(web_view), "is_incognito", GINT_TO_POINTER(incognito ? 1 : 0));
     g_object_set_data(G_OBJECT(web_view), "kite_tab_id", GINT_TO_POINTER(next_tab_id++));
     g_object_set_data_full(G_OBJECT(web_view), "kite_requested_url", g_strdup(url), g_free);
+    tab_mark_active(web_view);
+    g_signal_connect(web_view, "destroy", G_CALLBACK(on_tab_destroyed), nullptr);
 
     apply_webview_settings(web_view);
 
@@ -609,6 +840,16 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     gtk_widget_set_no_show_all(tab_mute, TRUE);
     gtk_widget_set_valign(tab_mute, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(tab_mute, "Tab is muted");
+
+    GtkWidget *spinner = gtk_spinner_new();
+    gtk_widget_set_no_show_all(spinner, TRUE);
+    gtk_box_pack_start(GTK_BOX(tab_box), spinner, FALSE, FALSE, 0);
+    g_signal_connect_object(web_view, "notify::is-loading",
+                     G_CALLBACK(+[](WebKitWebView *view, GParamSpec *, GtkWidget *indicator) {
+                         bool loading = webkit_web_view_is_loading(view);
+                         g_object_set(indicator, "active", loading, "visible", loading, nullptr);
+                         update_tab_visuals(view);
+                     }), spinner, G_CONNECT_DEFAULT);
 
     GtkWidget *tab_label = gtk_label_new(incognito ? "Incognito" : "Loading...");
     gtk_label_set_ellipsize(GTK_LABEL(tab_label), PANGO_ELLIPSIZE_END);
@@ -636,6 +877,7 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_signal_connect(web_view, "permission-request", G_CALLBACK(on_permission_request), NULL);
     g_signal_connect(web_view, "notify::estimated-load-progress", G_CALLBACK(on_progress_changed), NULL);
     g_signal_connect(web_view, "notify::title", G_CALLBACK(on_title_changed), tab_label);
+    g_signal_connect(web_view, "notify::is-playing-audio", G_CALLBACK(on_favicon_changed), NULL);
     g_signal_connect(web_view, "notify::favicon", G_CALLBACK(on_favicon_changed), NULL);
     g_signal_connect(web_view, "create", G_CALLBACK(on_create_tab), NULL);
     g_signal_connect(web_view, "focus-in-event", G_CALLBACK(on_webview_focus_in), NULL);
@@ -649,22 +891,38 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
 
     gint index = gtk_notebook_append_page(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(web_view), tab_box);
     gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(browser.notebook), GTK_WIDGET(web_view), TRUE);
-    gtk_notebook_set_current_page(GTK_NOTEBOOK(browser.notebook), index);
+    if (select_tab)
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(browser.notebook), index);
     if (load_url)
         webkit_web_view_load_uri(web_view, url);
     return web_view;
 }
 
-static void create_tab(const gchar *url, gboolean incognito) {
-    create_tab_view(url, incognito, nullptr, TRUE);
+WebKitWebView *create_new_tab(const gchar *url) {
+    return create_tab_view(url, FALSE, nullptr, TRUE, TRUE);
 }
 
-void create_new_tab(const gchar *url) {
-    create_tab(url, FALSE);
+WebKitWebView *create_lazy_tab(const gchar *url) {
+    if (!url || !*url)
+        url = KITE_NEWTAB_URL;
+    WebKitWebView *web_view = create_tab_view(url, FALSE, nullptr, FALSE, FALSE);
+    if (!web_view)
+        return nullptr;
+
+    std::string title = tab_fallback_title_for_url(url);
+    g_object_set_data_full(G_OBJECT(web_view), "kite_deferred_url", g_strdup(url), g_free);
+    g_object_set_data_full(G_OBJECT(web_view), "kite_suspended_title", g_strdup(title.c_str()), g_free);
+
+    GtkWidget *label = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_label"));
+    if (label)
+        gtk_label_set_text(GTK_LABEL(label), title.c_str());
+    set_tab_suspended_style(web_view, true);
+    update_tab_visuals(web_view);
+    return web_view;
 }
 
 void create_incognito_tab(const gchar *url) {
-    create_tab(url, TRUE);
+    create_tab_view(url, TRUE, nullptr, TRUE, TRUE);
 }
 
 bool tab_is_pinned(WebKitWebView *web_view) {
@@ -734,14 +992,14 @@ void tab_toggle_pinned(WebKitWebView *web_view) {
 void tab_duplicate(WebKitWebView *web_view) {
     if (!web_view)
         return;
-    const gchar *uri = webkit_web_view_get_uri(web_view);
-    create_tab_view(uri && *uri ? uri : KITE_NEWTAB_URL, webview_is_incognito(web_view), nullptr, TRUE);
+    const gchar *uri = tab_effective_uri(web_view);
+    create_tab_view(uri && *uri ? uri : KITE_NEWTAB_URL, webview_is_incognito(web_view), nullptr, TRUE, TRUE);
 }
 
 void tab_copy_url(WebKitWebView *web_view) {
     if (!web_view)
         return;
-    const gchar *uri = webkit_web_view_get_uri(web_view);
+    const gchar *uri = tab_effective_uri(web_view);
     if (!uri || !*uri)
         return;
     GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
@@ -890,8 +1148,9 @@ std::vector<KiteTabInfo> tabs_list() {
             info.incognito = webview_is_incognito(web_view) != FALSE;
             info.pinned = tab_is_pinned(web_view);
             info.muted = webkit_web_view_get_is_muted(web_view) != FALSE;
-            const gchar *uri = webkit_web_view_get_uri(web_view);
-            const gchar *title = webkit_web_view_get_title(web_view);
+            info.suspended = tab_is_suspended(web_view);
+            const gchar *uri = tab_effective_uri(web_view);
+            const gchar *title = tab_effective_title(web_view);
             info.url = uri ? uri : "";
             info.title = title ? title : "";
             tabs.push_back(info);

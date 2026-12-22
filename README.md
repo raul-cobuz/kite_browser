@@ -5,7 +5,7 @@ A lightweight Linux browser built with GTK3 and WebKitGTK.
 ## Dependencies (Ubuntu / Debian)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev python3
+sudo apt install build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
 ```
 
 ## Build
@@ -75,6 +75,7 @@ settings panel.
 - Tab context menu with Duplicate, Copy URL, Mute, Pin, Close other tabs, Close tabs to the right, and Move to split pane
 - Pinned tabs shrink to their favicon and stay at the left of the tab strip; pinned state is saved in the session
 - Command palette on Ctrl+K or Ctrl+Shift+A that searches open tabs, history, bookmarks, and actions such as “New incognito tab” or “Toggle dark mode”
+- Saved tab groups in the command palette with pinned tabs, focus, and split pairs
 - Screenshots (visible area or the full page) to PNG and native printing through WebKit's GTK print dialog
 - Named profiles at `kite://profiles`: avatar initials/colours, isolated history, bookmarks, settings, extensions, and website data; switching relaunches Kite
 - Guest profile at `kite://profiles`: a throwaway profile whose history, cookies, and settings are deleted when Kite closes
@@ -84,7 +85,7 @@ settings panel.
 - Search settings at `kite://settings` for Google, DuckDuckGo, Startpage, or Brave, plus an automatic Google verification fallback
 - Permission prompts (camera/microphone, location, notifications, clipboard, and more) with optional per-site memory
 - Friendly error pages for network failures, TLS certificate errors, and renderer crashes
-- Persistent dark mode that recolors page colors while preserving hue instead of inverting them, with a Google Search fallback that handles gradient result cards
+- Persistent dark mode that respects native site themes and adjusts light pages for readable text, darker surfaces, and preserved media colors
 - Find bar with match count and per-tab search state
 - Omnibox normalization: `localhost`/IP addresses use `http://`, domains use `https://`, absolute paths open as `file://`, everything else searches Google
 - Omnibox completion from history and bookmarks
@@ -157,6 +158,44 @@ History, bookmarks, and pinned start-page links live in
 restore is enabled. Incognito tabs do not write history, bookmarks, pinned links,
 session state, permission decisions, or per-site zoom, and they do not see your
 regular history or bookmarks.
+
+## Flash games
+
+Open `kite://flash` or press Ctrl+K and choose **Play Flash games**. Choose
+**Open SWF…** or drop a local SWF onto the player. The player runs offline,
+pauses in background tabs, and disables network and script access for local games.
+Use standalone SWFs that contain their own assets.
+
+Kite also detects Flash object and embed tags on web pages. Site content policies,
+missing servers and emulator compatibility can affect playback.
+
+The executable includes [Ruffle](https://ruffle.rs/) 0.8.0 from the
+`@ruffle-rs/ruffle` npm package under its MIT license. The bundled script
+falls back to English for text direction when WebKit supplies an invalid locale.
+
+## Bookmark import and export
+
+Open `kite://bookmarks` and choose **Import HTML** to preview a bookmark file
+exported by another browser. The preview shows the folder tree, new bookmarks,
+duplicate URLs, and the number of unsupported links. Nothing is saved until you
+choose **Import**. Kite imports HTTP, HTTPS, and file links, keeps the first
+occurrence of each new URL, and preserves existing bookmarks when a URL matches.
+Matching folder paths are reused, and nested and empty folders are kept.
+
+Choose **Export HTML** on the same page to save your profile's bookmarks and folder
+tree as a browser bookmark HTML file. The folder layout is stored locally in the
+profile. Folder-based sync continues to share bookmarks by URL.
+
+## Saved tab groups
+
+Press Ctrl+K, choose **Save tab group**, and enter a unique name. Kite saves
+the regular tabs in the current window to the active profile. To reopen the group,
+search for its name in the command palette and select the **Tab group** result.
+
+Reopening adds fresh tabs and restores the group's pinned tabs, focused tab, and
+left/right split pair when both panes were showing regular tabs. Existing tabs stay
+open. Saved groups persist across restarts and are unavailable in incognito and
+guest mode.
 
 ## Profiles and sync
 

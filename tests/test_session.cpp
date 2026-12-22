@@ -82,6 +82,36 @@ int main() {
     check(!g_file_test(session_file, G_FILE_TEST_EXISTS), "empty session removes file");
     check(!session_load(&loaded), "empty session is not loaded");
 
+    SavedTabGroup group{"Research [A/B]", {}, 0, 2};
+    group.tabs.urls = {"https://example.test/left;part", "kite://newtab", "https://example.test/right"};
+    group.tabs.pinned = {true, false, false};
+    group.tabs.active_index = 2;
+    std::string group_error;
+    check(save_tab_group(group, group_error), "save a named split tab group");
+    SavedTabGroup single{"Reading", {}, -1, -1};
+    single.tabs.urls = {"https://example.test/"};
+    single.tabs.pinned = {false};
+    check(save_tab_group(single, group_error), "save a second group without a split");
+    check(!save_tab_group(group, group_error), "duplicate name cannot overwrite a group");
+
+    auto groups = saved_tab_groups();
+    check(groups.size() == 2, "both named groups survive session clear");
+    if (groups.size() == 2) {
+        check(groups[0].name == group.name && groups[0].tabs.urls == group.tabs.urls,
+              "group name and URLs round trip");
+        check(groups[0].tabs.pinned == group.tabs.pinned && groups[0].tabs.active_index == 2,
+              "group pin and focus state round trip");
+        check(groups[0].left_index == 0 && groups[0].right_index == 2, "split sides round trip");
+        check(groups[1].left_index == -1 && groups[1].right_index == -1, "single-pane group round trips");
+    }
+    group.right_index = 99;
+    check(!save_tab_group(group, group_error), "invalid split index is rejected");
+    g_autofree gchar *groups_file = g_build_filename(tmp, "kite", "tab-groups.ini", nullptr);
+    GStatBuf file_stat;
+    check(g_stat(groups_file, &file_stat) == 0 && (file_stat.st_mode & 0777) == 0600,
+          "saved group file is private");
+    g_remove(groups_file);
+
     session_clear();
     session_end();
     g_free(session_file);

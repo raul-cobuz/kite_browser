@@ -2,27 +2,17 @@
 
 #include "adblock.h"
 #include "browser_window.h"
+#include "kite_urls.h"
 #include "settings.h"
+#include "tabs.h"
+#include "theme_logic.h"
+#include "url_utils.h"
 
-// Dark mode is applied in two layers:
-//
-//   1. WebKit is told to prefer a dark color scheme (through the GTK theme and
-//      through a small matchMedia patch), so sites with a native dark theme
-//      use it instead of being recolored by us.
-//   2. For light-only sites, a small color transformer walks the DOM and maps
-//      light backgrounds, dark text and light borders to dark equivalents. It
-//      keeps hues instead of blindly inverting the page, so photos, logos and
-//      brand colors stay recognizable.
-//
-// Google Search is handled separately: its result cards use gradients,
-// pseudo-elements and partially dark native themes that the DOM transformer
-// cannot recolor reliably. Google therefore keeps its native dark theme when
-// it is really active, and otherwise gets a full-surface inversion (with
-// images re-inverted) that keeps every card legible.
-//
-// The same script is injected into every frame at document-start and can also
-// be evaluated on already-loaded pages when the toolbar toggle is used.
+#include <gio/gio.h>
+#include <string>
 
+// WebKit gets the native scheme from GTK. The page script checks the authored
+// palette, then supplies a dark palette only when the page is light.
 static const char *DARK_MODE_JS = R"JS(
 (function () {
   'use strict';
@@ -35,425 +25,399 @@ static const char *DARK_MODE_JS = R"JS(
     return;
   }
 
-  var STYLE_ID = 'kite-dark-mode-style';
-  var googleMode = /(^|\.)google\.[a-z.]+$/i.test(location.hostname || '');
-  var originalMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
-  var originalInline = new WeakMap();
-  var trackedElements = new Set();
-  var observer = null;
-  var enabled = false;
-  var MAX_QUEUE = 5000;
-  var queue = [];
-  var queueCapped = false;
-  var debounceTimer = null;
-  var frame = null;
-  var manageWholePage = false;
+  const root = () => document.documentElement;
+  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+  const attribute = 'data-kite-dark-color';
+  const base = [25, 26, 29, 1];
+  const white = [255, 255, 255, 1];
+  const textContrast = 6;
+  const media = /^(img|picture|svg|video|canvas|iframe|embed|object)$/;
+  const ignored = /^(head|script|style|link|meta|title|base|noscript|template|source|track)$/;
+  const borders = ['border-top', 'border-right', 'border-bottom', 'border-left', 'outline'];
+  const gradient = /(?:repeating-)?(?:linear|radial|conic)-gradient\(/i;
+  const imageURL = /\burl\(/i;
+  const colorToken = /url\("(?:\\.|[^"\\])*"\)|(?:rgba?|color|oklch|oklab|lch|lab)\([^()]*\)|#[\da-f]{3,8}\b/gi;
+  const colors = new Map();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
 
-  function mediaList(query, matches) {
-    return {
-      matches: matches,
-      media: query,
-      onchange: null,
-      addListener: function () {},
-      removeListener: function () {},
-      addEventListener: function () {},
-      removeEventListener: function () {},
-      dispatchEvent: function () { return false; }
-    };
-  }
-
-  function patchedMatchMedia(query) {
-    if (!enabled || !originalMatchMedia || googleMode)
-      return originalMatchMedia ? originalMatchMedia(query) : mediaList(query, false);
-    var text = String(query || '');
-    if (/prefers-color-scheme\s*:\s*dark/i.test(text)) return mediaList(query, true);
-    if (/prefers-color-scheme\s*:\s*light/i.test(text)) return mediaList(query, false);
-    return originalMatchMedia(query);
-  }
+  let enabled = false;
+  let sheet = null;
+  let rules = new Map();
+  const pending = new Set();
+  let frame = null;
+  let themeDirty = false;
+  let nativeDark = null;
 
   function parseColor(value) {
-    if (!value || value === 'transparent' || value === 'none') return null;
-    var match = value.match(/^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i);
-    if (!match) return null;
-    var alpha = match[4] === undefined ? 1 : parseFloat(match[4]);
-    if (String(match[4]).slice(-1) === '%') alpha /= 100;
-    return {
-      r: Math.max(0, Math.min(255, parseInt(match[1], 10))),
-      g: Math.max(0, Math.min(255, parseInt(match[2], 10))),
-      b: Math.max(0, Math.min(255, parseInt(match[3], 10))),
-      a: isNaN(alpha) ? 1 : Math.max(0, Math.min(1, alpha))
-    };
-  }
-
-  function rgbToHsl(color) {
-    var r = color.r / 255, g = color.g / 255, b = color.b / 255;
-    var max = Math.max(r, g, b), min = Math.min(r, g, b);
-    var h = 0, s = 0, l = (max + min) / 2;
-    if (max !== min) {
-      var d = max - min;
-      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-      else if (max === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h /= 6;
+    if (!value || value === 'none' || value === 'transparent') return null;
+    if (colors.has(value)) return colors.get(value);
+    const match = value.match(/^rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)$/i);
+    let color = null;
+    if (match) {
+      color = [+match[1], +match[2], +match[3], match[4] === undefined ? 1 : +match[4]];
+    } else if (context && CSS.supports('color', value)) {
+      // Normalize modern CSS color spaces to the WebView's sRGB output.
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = value;
+      context.fillRect(0, 0, 1, 1);
+      const pixel = context.getImageData(0, 0, 1, 1).data;
+      color = [pixel[0], pixel[1], pixel[2], pixel[3] / 255];
     }
-    return { h: h * 360, s: s, l: l };
+    if (colors.size >= 2048) colors.clear();
+    colors.set(value, color);
+    return color;
   }
 
-  function hueToRgb(p, q, t) {
-    if (t < 0) t += 1;
-    if (t > 1) t -= 1;
-    if (t < 1 / 6) return p + (q - p) * 6 * t;
-    if (t < 1 / 2) return q;
-    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-    return p;
+  function cssColor([r, g, b, a]) {
+    return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`;
   }
 
-  function hslToRgb(h, s, l) {
-    h = ((h % 360) + 360) % 360 / 360;
-    if (s === 0) {
-      var gray = Math.round(l * 255);
-      return [gray, gray, gray];
-    }
-    var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-    var p = 2 * l - q;
+  function blend(color, background) {
+    const [r, g, b, a] = color;
     return [
-      Math.round(hueToRgb(p, q, h + 1 / 3) * 255),
-      Math.round(hueToRgb(p, q, h) * 255),
-      Math.round(hueToRgb(p, q, h - 1 / 3) * 255)
+      r * a + background[0] * (1 - a),
+      g * a + background[1] * (1 - a),
+      b * a + background[2] * (1 - a),
+      1
     ];
   }
 
-  function cssColor(rgb, alpha) {
-    return 'rgba(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ', ' + alpha + ')';
+  function linearChannel(channel) {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   }
 
-  // White and other light surfaces become a very dark version of the same hue.
-  function darkBackground(color) {
-    if (!color || color.a < 0.05) return null;
-    var hsl = rgbToHsl(color);
-    if (hsl.l <= 0.30) return null;
-    var l = 0.10 + (1 - hsl.l) * 0.08;
-    return cssColor(hslToRgb(hsl.h, Math.min(hsl.s, 0.45), l), color.a);
+  function luminance([r, g, b]) {
+    return 0.2126 * linearChannel(r) + 0.7152 * linearChannel(g) + 0.0722 * linearChannel(b);
   }
 
-  // Dark text becomes a light, slightly tinted version of its original color.
-  function lightForeground(color) {
-    if (!color || color.a < 0.05) return null;
-    var hsl = rgbToHsl(color);
-    if (hsl.l >= 0.82) return null;
-    var l = Math.min(0.95, 0.92 - hsl.l * 0.08);
-    return cssColor(hslToRgb(hsl.h, Math.min(hsl.s, 0.55), l), color.a);
+  function contrast(first, second) {
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
   }
 
-  // Borders need to stay visible against the new dark surfaces.
-  function darkBorder(color) {
-    if (!color || color.a < 0.05) return null;
-    var hsl = rgbToHsl(color);
-    if (hsl.l < 0.32)
-      return cssColor(hslToRgb(hsl.h, Math.min(hsl.s, 0.30), 0.38), Math.max(color.a, 0.55));
-    if (hsl.l > 0.50)
-      return cssColor(hslToRgb(hsl.h, Math.min(hsl.s, 0.30), 0.28), color.a);
-    return null;
+  function mix(color, target, amount) {
+    return [
+      color[0] + (target[0] - color[0]) * amount,
+      color[1] + (target[1] - color[1]) * amount,
+      color[2] + (target[2] - color[2]) * amount,
+      color[3]
+    ];
   }
 
-  function remember(element, prop) {
-    var saved = originalInline.get(element);
-    if (!saved) {
-      saved = {};
-      originalInline.set(element, saved);
-      trackedElements.add(element);
+  function darkSurface(color) {
+    if (!color) return color;
+    const brightness = luminance(color);
+    if (brightness <= 0.10) return color;
+    const [r, g, b, a] = color;
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    // Keep colored surfaces tinted and retain some separation between cards and canvas.
+    const multiplier = 0.11 + 0.28 * spread / 255 + 0.13 * (1 - brightness);
+    return [r * multiplier, g * multiplier, b * multiplier, a];
+  }
+
+  function readable(color, background, minimum) {
+    if (!color || color[3] === 0) return color;
+    const brightness = luminance(background);
+    const ratio = candidate => contrast(luminance(blend(candidate, background)), brightness);
+    if (ratio(color) >= minimum) return color;
+    const target = contrast(1, brightness) >= minimum ? white : [0, 0, 0, 1];
+    let low = 0, high = 1;
+    for (let i = 0; i < 8; ++i) {
+      const amount = (low + high) / 2;
+      if (ratio(mix(color, target, amount)) < minimum)
+        low = amount;
+      else
+        high = amount;
     }
-    if (!Object.prototype.hasOwnProperty.call(saved, prop))
-      saved[prop] = [element.style.getPropertyValue(prop), element.style.getPropertyPriority(prop)];
+    const result = mix(color, target, high);
+    if (minimum > 3 && ratio(result) < minimum)
+      result[3] = 1;
+    return result;
   }
 
-  function apply(element, prop, value) {
-    if (!value) return;
-    if (element.style.getPropertyValue(prop) === value &&
-        element.style.getPropertyPriority(prop) === 'important')
+  function mapGradient(value, transform) {
+    return value.replace(colorToken, token => {
+      const color = parseColor(token);
+      if (!color) return token;
+      const mapped = transform(color);
+      return mapped === color ? token : cssColor(mapped);
+    });
+  }
+
+  function surface(style, parent, convert) {
+    const original = parseColor(style.backgroundColor);
+    const image = style.backgroundImage;
+    const usesImage = imageURL.test(image);
+    const textClip = style.backgroundClip.includes('text');
+    const changed = convert && !usesImage && !textClip;
+    const color = changed ? darkSurface(original) : original;
+    let background = color ? blend(color, parent.background) : parent.background;
+    let mappedImage = image;
+    const stops = [];
+    if (!textClip && !usesImage && gradient.test(image)) {
+      mappedImage = mapGradient(image, stop => {
+        const mapped = changed ? darkSurface(stop) : stop;
+        stops.push(blend(mapped, background));
+        return mapped;
+      });
+      if (stops.length) background = stops.reduce((a, b) => luminance(a) > luminance(b) ? a : b);
+    }
+    const photo = !textClip && (usesImage || (parent.photo && (!color || color[3] < 0.95) && !stops.length));
+    return { original, color, background, mappedImage, photo, textClip };
+  }
+
+  // Inspect the page with our stylesheet disabled. Large app shells can paint
+  // the viewport while both HTML and BODY are transparent.
+  function pageIsDark() {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const schemes = getComputedStyle(root()).colorScheme.split(' ');
+    const darkCanvas = schemes.includes('dark') && (scheme.matches || !schemes.includes('light'));
+    const defaultSurface = { background: darkCanvas ? base : white, photo: false };
+    const cache = new WeakMap();
+    function originalSurface(element) {
+      if (!element) return defaultSurface;
+      if (!cache.has(element))
+        cache.set(element, surface(getComputedStyle(element), originalSurface(element.parentElement), false));
+      return cache.get(element);
+    }
+
+    const canvas = originalSurface(document.body || root()).background;
+    let dark = 0, light = 0;
+    for (const x of [0.2, 0.5, 0.8]) {
+      for (const y of [0.2, 0.5, 0.8]) {
+        const hit = document.elementFromPoint(width * x, height * y);
+        const painted = originalSurface(hit || document.body || root()).background;
+        if (luminance(painted) < 0.12) ++dark;
+        else ++light;
+      }
+    }
+    if (dark >= 6) return true;
+    return luminance(canvas) < 0.12 && dark >= light;
+  }
+
+  function declarations(style, info, pseudo = false) {
+    const properties = [];
+    const set = (property, value) => properties.push(`${property}:${value}!important`);
+
+    if (info.color !== info.original) set('background-color', cssColor(info.color));
+    if (info.mappedImage !== style.backgroundImage) set('background-image', info.mappedImage);
+
+    if (info.photo) return properties.join(';');
+    if (info.textClip && gradient.test(style.backgroundImage)) {
+      const image = mapGradient(style.backgroundImage, color => readable(color, info.background, textContrast));
+      if (image !== style.backgroundImage) set('background-image', image);
+    }
+    const foreground = parseColor(style.color);
+    const text = readable(foreground, info.background, textContrast);
+    if (text !== foreground) set('color', cssColor(text));
+
+    const fill = parseColor(style.webkitTextFillColor);
+    // The computed value of currentColor already follows the color override.
+    if (style.webkitTextFillColor !== style.color) {
+      const readableFill = readable(fill, info.background, textContrast);
+      if (readableFill !== fill) set('-webkit-text-fill-color', cssColor(readableFill));
+    }
+
+    const placeholder = pseudo && style.opacity > 0 && style.opacity < 1;
+    if (placeholder && text !== foreground) set('opacity', '1');
+    for (const border of borders) {
+      if (parseFloat(style.getPropertyValue(border + '-width')) <= 0 ||
+          style.getPropertyValue(border + '-style') === 'none') continue;
+      const original = parseColor(style.getPropertyValue(border + '-color'));
+      const color = readable(original, info.background, border === 'outline' ? 3 : 1.7);
+      if (color !== original) set(border + '-color', cssColor(color));
+    }
+    return properties.join(';');
+  }
+
+  function readElement(element, cache) {
+    if (!element.isConnected || ignored.test(element.localName) || element.namespaceURI !== 'http://www.w3.org/1999/xhtml')
+      return null;
+
+    function convertedSurface(node) {
+      if (!node) return { background: base, photo: false };
+      if (!cache.has(node)) {
+        const parent = convertedSurface(node.parentElement);
+        cache.set(node, surface(getComputedStyle(node), parent, !media.test(node.localName)));
+      }
+      return cache.get(node);
+    }
+
+    const style = getComputedStyle(element);
+    if (style.display === 'none') return null;
+    const info = convertedSurface(element);
+    // Media can inherit currentColor from its parent, but keeps its own paint.
+    const normal = media.test(element.localName) ? '' : declarations(style, info);
+    const pseudos = [];
+    if (!media.test(element.localName)) {
+      for (const pseudo of ['::before', '::after', '::placeholder']) {
+        if (pseudo === '::placeholder' && !element.matches('input[placeholder],textarea[placeholder]')) continue;
+        const computed = getComputedStyle(element, pseudo);
+        if (pseudo !== '::placeholder' && (computed.content === 'none' || computed.content === 'normal')) continue;
+        const css = declarations(computed, surface(computed, info, true), pseudo === '::placeholder');
+        if (css) pseudos.push([pseudo, css]);
+      }
+    }
+    return [normal, pseudos];
+  }
+
+  function writeElement(element, paint) {
+    if (!paint || (!paint[0] && !paint[1].length)) {
+      element.removeAttribute(attribute);
       return;
-    remember(element, prop);
-    element.style.setProperty(prop, value, 'important');
+    }
+    const [normal, pseudos] = paint;
+    const key = JSON.stringify(paint);
+    if (!rules.has(key)) {
+      const id = String(rules.size);
+      // Specificity wins over ordinary site rules while the page retains its
+      // inline declarations and can keep updating them through JS.
+      const selector = `[${attribute}="${id}"]:not(#kite-dark-specificity#kite-dark-specificity#kite-dark-specificity)`;
+      if (normal) sheet.insertRule(`${selector}{${normal}}`, sheet.cssRules.length);
+      for (const [pseudo, css] of pseudos)
+        sheet.insertRule(`${selector}${pseudo}{${css}}`, sheet.cssRules.length);
+      rules.set(key, id);
+    }
+    const id = rules.get(key);
+    if (element.getAttribute(attribute) !== id) element.setAttribute(attribute, id);
   }
 
-  var SKIP_TAGS = {
-    HEAD: 1, SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TITLE: 1, BASE: 1,
-    NOSCRIPT: 1, TEMPLATE: 1, IMG: 1, VIDEO: 1, CANVAS: 1, IFRAME: 1,
-    PICTURE: 1, SOURCE: 1, TRACK: 1, EMBED: 1, OBJECT: 1
-  };
-
-  var SVG_TAGS = {
-    SVG: 1, PATH: 1, CIRCLE: 1, ELLIPSE: 1, LINE: 1, POLYGON: 1,
-    POLYLINE: 1, RECT: 1, TEXT: 1, TSPAN: 1, G: 1, USE: 1
-  };
-
-  function processElement(element) {
-    if (!enabled || !element || element.nodeType !== 1) return;
-    var tag = element.tagName ? element.tagName.toUpperCase() : '';
-    if (SKIP_TAGS[tag]) return;
-
-    if (tag !== 'HTML' && tag !== 'BODY') {
-      var rects = element.getClientRects();
-      if (!rects || rects.length === 0) return;
-    }
-
-    var style;
-    try { style = getComputedStyle(element); } catch (error) { return; }
-    if (!style) return;
-
-    var background = darkBackground(parseColor(style.backgroundColor));
-    if (background) apply(element, 'background-color', background);
-
-    // background-color alone leaves light gradients (cards, hero banners)
-    // untouched while text becomes light. Layer a dark wash over gradients,
-    // but not over gradient text, which would erase the glyphs.
-    var backgroundImage = style.backgroundImage;
-    var backgroundClip = style.backgroundClip || style.webkitBackgroundClip || '';
-    if (backgroundImage && backgroundImage !== 'none' && /gradient\(/i.test(backgroundImage) &&
-        !/text/i.test(backgroundClip) &&
-        backgroundImage.indexOf('rgba(16, 17, 20, 0.88)') !== 0) {
-      apply(element, 'background-image',
-            'linear-gradient(rgba(16, 17, 20, 0.88), rgba(16, 17, 20, 0.88)), ' + backgroundImage);
-    }
-
-    var foreground = lightForeground(parseColor(style.color));
-    if (foreground) apply(element, 'color', foreground);
-
-    var borders = [
-      ['border-top-color', 'borderTopStyle', 'borderTopWidth'],
-      ['border-right-color', 'borderRightStyle', 'borderRightWidth'],
-      ['border-bottom-color', 'borderBottomStyle', 'borderBottomWidth'],
-      ['border-left-color', 'borderLeftStyle', 'borderLeftWidth']
-    ];
-    for (var i = 0; i < borders.length; i++) {
-      var border = borders[i];
-      if (style[border[1]] === 'none' || parseFloat(style[border[2]]) <= 0) continue;
-      var borderColor = darkBorder(parseColor(style.getPropertyValue(border[0])));
-      if (borderColor) apply(element, border[0], borderColor);
-    }
-
-    if (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) {
-      var outlineColor = darkBorder(parseColor(style.outlineColor));
-      if (outlineColor) apply(element, 'outline-color', outlineColor);
-    }
-
-    if (style.textDecorationLine && style.textDecorationLine !== 'none') {
-      var decoration = darkBorder(parseColor(style.textDecorationColor));
-      if (decoration) apply(element, 'text-decoration-color', decoration);
-    }
-
-    if (SVG_TAGS[tag]) {
-      var fill = lightForeground(parseColor(style.getPropertyValue('fill')));
-      if (fill) apply(element, 'fill', fill);
-      var stroke = lightForeground(parseColor(style.getPropertyValue('stroke')));
-      if (stroke) apply(element, 'stroke', stroke);
-    }
+  function clearPaint() {
+    document.querySelectorAll(`[${attribute}]`).forEach(element => element.removeAttribute(attribute));
+    sheet.replaceSync('');
+    rules.clear();
+    pending.clear();
   }
 
-  function enqueueNode(node) {
-    if (queue.length >= MAX_QUEUE) {
-      if (!queueCapped) console.warn('Kite dark mode: queue capped');
-      queueCapped = true;
-      return false;
-    }
-    queue.push(node);
-    return true;
+  function enqueue(element) {
+    if (element?.nodeType === Node.ELEMENT_NODE && element.isConnected) pending.add(element);
   }
 
-  function enqueueTree(root) {
-    if (!root || root.nodeType !== 1 || !enqueueNode(root)) return;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!enqueueNode(node)) break;
-    }
-  }
-
-  function runQueue() {
-    debounceTimer = null;
+  function run() {
     frame = null;
-    if (!enabled || document.hidden) return;
-    var started = Date.now();
-    while (queue.length && Date.now() - started < 14) {
-      var node = queue.shift();
-      if (node.isConnected) processElement(node);
+    if (!enabled) return;
+    sheet.disabled = true;
+    const updates = [];
+    try {
+      if (themeDirty) {
+        themeDirty = false;
+        const dark = pageIsDark();
+        if (nativeDark !== dark) {
+          clearPaint();
+          nativeDark = dark;
+          if (!dark) {
+            // Supply a canvas color for transparent documents. Authored root
+            // backgrounds are transformed by the same rules as other surfaces.
+            sheet.replaceSync(`:root{color-scheme:dark!important;background-color:${cssColor(base)}}`);
+            enqueue(root());
+          }
+        }
+      }
+      if (!nativeDark) {
+        const cache = new WeakMap();
+        // Take one snapshot of authored styles and paint it atomically. A
+        // partial pass can leave dark text on a newly darkened ancestor.
+        for (const subtree of pending) {
+          if (!subtree.isConnected) continue;
+          let parent = subtree.parentElement;
+          while (parent && !pending.has(parent)) parent = parent.parentElement;
+          if (parent) continue;
+          const walker = document.createTreeWalker(subtree, NodeFilter.SHOW_ELEMENT, {
+            acceptNode: element => ignored.test(element.localName) || media.test(element.localName) ||
+              element.namespaceURI !== 'http://www.w3.org/1999/xhtml' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+          });
+          for (let element = subtree; element; element = walker.nextNode()) {
+            updates.push([element, readElement(element, cache)]);
+          }
+        }
+        pending.clear();
+      }
+    } finally {
+      sheet.disabled = nativeDark !== false;
     }
-    if (queue.length) frame = window.requestAnimationFrame(runQueue);
-    else queueCapped = false;
+    for (const [element, paint] of updates) writeElement(element, paint);
   }
 
   function schedule() {
-    if (!enabled || document.hidden || !queue.length || frame !== null) return;
-    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-    debounceTimer = window.setTimeout(runQueue, 100);
+    if (enabled && frame === null) frame = requestAnimationFrame(run);
   }
 
-  function clearQueue() {
-    if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-    if (frame !== null) window.cancelAnimationFrame(frame);
-    debounceTimer = null;
-    frame = null;
-    queue.length = 0;
-    queueCapped = false;
+  function refresh() {
+    if (!sheet) return;
+    themeDirty = true;
+    if (nativeDark === false) enqueue(root());
+    schedule();
   }
 
-  // Check body first: a dark html backdrop with a light body is still a light
-  // page, and treating it as dark leaves light text on the body's white cards.
-  function pageLuminance() {
-    var roots = [document.body, document.documentElement];
-    for (var i = 0; i < roots.length; i++) {
-      if (!roots[i]) continue;
-      var color = parseColor(getComputedStyle(roots[i]).backgroundColor);
-      if (color && color.a >= 0.5)
-        return 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+  function stylesheetLoaded(event) {
+    if (event.target.matches?.('link[rel~="stylesheet"]')) refresh();
+  }
+
+  const observer = new MutationObserver(mutations => {
+    for (const { type, target, attributeName, addedNodes } of mutations) {
+      if (attributeName === attribute) continue;
+      const element = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+      if (!element) continue;
+      if (element.closest('head,style') || element === root() ||
+          (element === document.body && type === 'attributes')) {
+        refresh();
+      } else if (type === 'attributes') {
+        if (!/^(class|id|style|hidden|open|data-)/.test(attributeName)) continue;
+        if (nativeDark === false) enqueue(element);
+        // A theme switch can also be implemented on an outer app wrapper.
+        if (element.parentElement === document.body || element.parentElement?.parentElement === document.body)
+          themeDirty = true;
+      } else {
+        for (const node of addedNodes) {
+          if (node.nodeType === Node.ELEMENT_NODE && node.matches('style,link[rel~="stylesheet"]')) refresh();
+          else if (nativeDark === false) enqueue(node);
+        }
+        if (element === document.body || element.parentElement === document.body) themeDirty = true;
+      }
     }
-    return null;
-  }
-
-  function pageIsDark() {
-    var luminance = pageLuminance();
-    return luminance !== null && luminance < 70;
-  }
-
-  function installStyle(alreadyDark) {
-    var css =
-      ':root{color-scheme:dark!important}' +
-      'html{background-color:#101114!important}' +
-      '::selection{background:#3b5bdb!important;color:#ffffff!important}' +
-      '::-webkit-scrollbar{width:14px;height:14px}' +
-      '::-webkit-scrollbar-track{background:#18181b}' +
-      '::-webkit-scrollbar-thumb{background:#5f6368;border:3px solid #18181b;border-radius:8px}' +
-      '::-webkit-scrollbar-thumb:hover{background:#80868b}';
-    if (!alreadyDark)
-      css += 'body{background-color:#101114!important}';
-    var style = document.getElementById(STYLE_ID);
-    if (!style) {
-      style = document.createElement('style');
-      style.id = STYLE_ID;
-      (document.head || document.documentElement).appendChild(style);
-    }
-    style.textContent = css;
-  }
-
-  // Google renders many surfaces with gradients and pseudo-elements, which
-  // inline background-color overrides cannot reach. Inverting the whole
-  // surface handles those consistently; media is inverted a second time so
-  // images and the logo keep their real colors.
-  function installGoogleFilterStyle() {
-    var css =
-      'html{filter:invert(1) hue-rotate(180deg)!important;background-color:#fff!important}' +
-      'img,video,canvas{filter:invert(1) hue-rotate(180deg)!important}' +
-      '::selection{background:#3b5bdb!important;color:#ffffff!important}';
-    var style = document.getElementById(STYLE_ID);
-    if (!style) {
-      style = document.createElement('style');
-      style.id = STYLE_ID;
-      (document.head || document.documentElement).appendChild(style);
-    }
-    style.textContent = css;
-  }
+    if (themeDirty || pending.size) schedule();
+  });
 
   function start() {
-    if (!enabled || !document.documentElement) return;
-
-    if (googleMode) {
-      var luminance = pageLuminance();
-      var schemeDark = originalMatchMedia &&
-                       originalMatchMedia('(prefers-color-scheme: dark)').matches;
-      var nativeDark = luminance !== null ? luminance < 70 : schemeDark;
-      if (nativeDark)
-        installStyle(true);
-      else
-        installGoogleFilterStyle();
-      document.documentElement.setAttribute('data-kite-dark', 'true');
-      return;
-    }
-
-    var alreadyDark = pageIsDark();
-    installStyle(alreadyDark);
-    document.documentElement.setAttribute('data-kite-dark', 'true');
-
-    manageWholePage = !alreadyDark;
-    if (manageWholePage && !document.hidden) {
-      enqueueTree(document.documentElement);
-      schedule();
-    }
-
-    observer = new MutationObserver(function (mutations) {
-      if (!enabled || document.hidden) return;
-      var previousLength = queue.length;
-      for (var i = 0; i < mutations.length; i++) {
-        if (queue.length === MAX_QUEUE && queueCapped) break;
-        var mutation = mutations[i];
-        if (mutation.type === 'childList') {
-          for (var j = 0; j < mutation.addedNodes.length; j++) {
-            if (mutation.addedNodes[j].nodeType === 1) enqueueTree(mutation.addedNodes[j]);
-            if (queue.length === MAX_QUEUE && queueCapped) break;
-          }
-        } else if (mutation.type === 'attributes' && mutation.target) {
-          enqueueNode(mutation.target);
-        }
-      }
-      if (queue.length > previousLength) schedule();
-    });
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['class', 'id']
-    });
+    if (!enabled || !root() || !document.body || document.body.localName !== 'body') return;
+    sheet = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    observer.observe(root(), { subtree: true, childList: true, attributes: true, characterData: true });
+    document.addEventListener('load', stylesheetLoaded, true);
+    scheme.addEventListener('change', refresh);
+    window.addEventListener('resize', refresh);
+    refresh();
   }
 
   function enable() {
     if (enabled) return;
     enabled = true;
-    if (originalMatchMedia) window.matchMedia = patchedMatchMedia;
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', start, { once: true });
-    } else {
-      start();
-    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+    else start();
   }
 
   function disable() {
     enabled = false;
     document.removeEventListener('DOMContentLoaded', start);
-    if (observer) {
-      observer.disconnect();
-      observer = null;
+    document.removeEventListener('load', stylesheetLoaded, true);
+    scheme.removeEventListener('change', refresh);
+    window.removeEventListener('resize', refresh);
+    observer.disconnect();
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    if (sheet) {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet);
+      clearPaint();
+      sheet = null;
     }
-    clearQueue();
-    manageWholePage = false;
-
-    var style = document.getElementById(STYLE_ID);
-    if (style && style.parentNode) style.parentNode.removeChild(style);
-    if (document.documentElement) document.documentElement.removeAttribute('data-kite-dark');
-
-    trackedElements.forEach(function (element) {
-      var saved = originalInline.get(element);
-      if (!saved) return;
-      Object.keys(saved).forEach(function (prop) {
-        var previous = saved[prop];
-        if (previous[0]) element.style.setProperty(prop, previous[0], previous[1]);
-        else element.style.removeProperty(prop);
-      });
-      if (!element.getAttribute('style')) element.removeAttribute('style');
-    });
-    trackedElements.clear();
-
-    if (originalMatchMedia) window.matchMedia = originalMatchMedia;
+    nativeDark = null;
+    themeDirty = false;
   }
 
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) {
-      clearQueue();
-    } else if (enabled && manageWholePage) {
-      enqueueTree(document.documentElement);
-      schedule();
-    }
-  });
-
-  window.__kiteDarkMode = { enable: enable, disable: disable };
+  window.__kiteDarkMode = { enable, disable };
   enable();
 })();
 )JS";
@@ -464,9 +428,71 @@ static const char *DARK_MODE_DISABLE_JS =
 static WebKitUserScript *dark_mode_script = nullptr;
 static bool dark_script_added = false;
 
+static bool webview_allows_dark_mode(WebKitWebView *web_view) {
+    if (!web_view)
+        return false;
+    const gchar *uri = webkit_web_view_get_uri(web_view);
+    if (!uri || !*uri)
+        return true;
+    std::string host = url_host(uri);
+    if (host.empty())
+        return true;
+    return settings_site_dark_mode_enabled(host.c_str());
+}
+
 static void set_webview_dark_mode(WebKitWebView *web_view, bool enable) {
-    webkit_web_view_evaluate_javascript(web_view, enable ? DARK_MODE_JS : DARK_MODE_DISABLE_JS, -1, NULL, NULL, NULL,
-                                        NULL, NULL);
+    bool effective = enable && webview_allows_dark_mode(web_view);
+    webkit_web_view_evaluate_javascript(web_view, effective ? DARK_MODE_JS : DARK_MODE_DISABLE_JS, -1, NULL, NULL,
+                                        NULL, NULL, NULL);
+}
+
+bool dark_mode_detect_system_preference() {
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    if (source) {
+        GSettingsSchema *schema = g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE);
+        if (schema) {
+            GSettings *iface = g_settings_new("org.gnome.desktop.interface");
+            if (g_settings_schema_has_key(schema, "color-scheme")) {
+                gchar *scheme = g_settings_get_string(iface, "color-scheme");
+                bool prefer_dark = scheme && g_strcmp0(scheme, "prefer-dark") == 0;
+                g_free(scheme);
+                g_object_unref(iface);
+                g_settings_schema_unref(schema);
+                return prefer_dark;
+            }
+            if (g_settings_schema_has_key(schema, "gtk-theme")) {
+                gchar *theme = g_settings_get_string(iface, "gtk-theme");
+                gchar *lower = theme ? g_ascii_strdown(theme, -1) : nullptr;
+                bool prefer_dark = lower && std::string(lower).find("dark") != std::string::npos;
+                g_free(lower);
+                g_free(theme);
+                g_object_unref(iface);
+                g_settings_schema_unref(schema);
+                return prefer_dark;
+            }
+            g_object_unref(iface);
+            g_settings_schema_unref(schema);
+        }
+    }
+    GtkSettings *gtk_settings = gtk_settings_get_default();
+    if (gtk_settings) {
+        gboolean prefer_dark = FALSE;
+        g_object_get(gtk_settings, "gtk-application-prefer-dark-theme", &prefer_dark, NULL);
+        return prefer_dark != FALSE;
+    }
+    return false;
+}
+
+void dark_mode_sync_webview(WebKitWebView *web_view) {
+    if (!web_view || tab_is_suspended(web_view))
+        return;
+    const gchar *uri = webkit_web_view_get_uri(web_view);
+    if (!uri || g_str_has_prefix(uri, "kite:") || g_str_has_prefix(uri, "about:"))
+        return;
+    if (settings_dark_mode() && !webview_allows_dark_mode(web_view))
+        webkit_web_view_evaluate_javascript(web_view, DARK_MODE_DISABLE_JS, -1, NULL, NULL, NULL, NULL, NULL);
+    else if (settings_dark_mode() && webview_allows_dark_mode(web_view))
+        webkit_web_view_evaluate_javascript(web_view, DARK_MODE_JS, -1, NULL, NULL, NULL, NULL, NULL);
 }
 
 static void set_dark_mode_script(bool enable) {
@@ -519,13 +545,21 @@ void apply_dark_mode(bool enable) {
                 continue;
 
             WebKitWebView *web_view = WEBKIT_WEB_VIEW(child);
+            if (tab_is_suspended(web_view))
+                continue;
             const gchar *uri = webkit_web_view_get_uri(web_view);
             if (!uri)
                 uri = (const gchar *)g_object_get_data(G_OBJECT(web_view), "kite_requested_url");
 
             if (uri_is_internal(uri)) {
-                // Internal pages generate their palette on the server side.
-                webkit_web_view_reload(web_view);
+                if (uri && g_str_has_prefix(uri, KITE_AI_URL)) {
+                    const char *theme_js = enable ? "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(true);"
+                                                  : "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(false);";
+                    webkit_web_view_evaluate_javascript(web_view, theme_js, -1, NULL, NULL, NULL, NULL, NULL);
+                } else {
+                    // Internal pages generate their palette on the server side.
+                    webkit_web_view_reload(web_view);
+                }
             } else {
                 set_webview_dark_mode(web_view, enable);
             }
@@ -533,21 +567,50 @@ void apply_dark_mode(bool enable) {
     };
     apply_to_notebook(browser.notebook);
     apply_to_notebook(browser.split_notebook);
+    if (browser.ai_webview) {
+        const char *theme_js = enable ? "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(true);"
+                                      : "if (window.__kiteAiSetTheme) window.__kiteAiSetTheme(false);";
+        webkit_web_view_evaluate_javascript(browser.ai_webview, theme_js, -1, NULL, NULL, NULL, NULL, NULL);
+    }
     save_settings();
+}
+
+void apply_theme_mode(const char *mode) {
+    settings_set_theme_mode(mode);
+    const char *normalized = settings_theme_mode();
+    bool enable_dark = false;
+    if (g_strcmp0(normalized, "dark") == 0)
+        enable_dark = true;
+    else if (g_strcmp0(normalized, "system") == 0)
+        enable_dark = dark_mode_detect_system_preference();
+
+    if (browser.btn_dark && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(browser.btn_dark)) != enable_dark) {
+        g_signal_handlers_block_by_func(browser.btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser.btn_dark), enable_dark);
+        g_signal_handlers_unblock_by_func(browser.btn_dark, (gpointer)on_dark_mode_toggled, nullptr);
+    }
+    apply_dark_mode(enable_dark);
 }
 
 void init_dark_mode() {
     if (!dark_mode_script)
         dark_mode_script = webkit_user_script_new(DARK_MODE_JS, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
                                                   WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    const char *mode = settings_theme_mode();
     bool enabled = settings_dark_mode();
+    if (g_strcmp0(mode, "system") == 0) {
+        enabled = dark_mode_detect_system_preference();
+        settings_set_dark_mode(enabled);
+    }
     if (enabled)
         set_dark_mode_script(true);
     sync_native_theme(enabled);
 }
 
 void on_dark_mode_toggled(GtkToggleButton *button, gpointer user_data) {
-    apply_dark_mode(gtk_toggle_button_get_active(button));
+    bool enabled = gtk_toggle_button_get_active(button) != FALSE;
+    settings_set_theme_mode(enabled ? "dark" : "light");
+    apply_dark_mode(enabled);
 }
 
 void toggle_dark_mode() {

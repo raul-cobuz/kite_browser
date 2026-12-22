@@ -142,8 +142,15 @@ bool history_init(const gchar *database_path) {
         !exec_sql("CREATE TABLE IF NOT EXISTS bookmarks("
                   "url TEXT PRIMARY KEY,"
                   "title TEXT NOT NULL DEFAULT '',"
-                  "created INTEGER NOT NULL"
+                  "created INTEGER NOT NULL,"
+                  "folder_id INTEGER NOT NULL DEFAULT 0"
                   ") WITHOUT ROWID;") ||
+        !exec_sql("CREATE TABLE IF NOT EXISTS bookmark_folders("
+                  "id INTEGER PRIMARY KEY,"
+                  "parent_id INTEGER NOT NULL,"
+                  "name TEXT NOT NULL,"
+                  "occurrence INTEGER NOT NULL,"
+                  "UNIQUE(parent_id,name,occurrence));") ||
         !exec_sql("CREATE INDEX IF NOT EXISTS bookmarks_created ON bookmarks(created DESC);") ||
         !exec_sql("CREATE TABLE IF NOT EXISTS pinned_links("
                   "url TEXT PRIMARY KEY,"
@@ -156,7 +163,20 @@ bool history_init(const gchar *database_path) {
                   "url TEXT NOT NULL,"
                   "deleted_at INTEGER NOT NULL,"
                   "PRIMARY KEY(kind,url)"
-                  ") WITHOUT ROWID;")) {
+                  ") WITHOUT ROWID;") ||
+        !exec_sql("CREATE TABLE IF NOT EXISTS ai_chats("
+                  "id TEXT PRIMARY KEY,"
+                  "title TEXT NOT NULL DEFAULT '',"
+                  "updated_at INTEGER NOT NULL,"
+                  "messages_json TEXT NOT NULL DEFAULT '[]'"
+                  ") WITHOUT ROWID;") ||
+        !exec_sql("CREATE INDEX IF NOT EXISTS ai_chats_updated ON ai_chats(updated_at DESC);")) {
+        history_close();
+        return false;
+    }
+
+    if (!table_has_column("bookmarks", "folder_id") &&
+        !exec_sql("ALTER TABLE bookmarks ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0;")) {
         history_close();
         return false;
     }
@@ -395,12 +415,12 @@ void history_clear() {
         sync_record_deletion("history", "*", now);
 }
 
-bool bookmark_add(const gchar *url, const gchar *title) {
+bool bookmark_add(const gchar *url, const gchar *title, gint64 folder_id) {
     if (!db || !url || !*url)
         return false;
 
     static const char *sql =
-        "INSERT INTO bookmarks(url,title,created) VALUES(?1,?2,?3) "
+        "INSERT INTO bookmarks(url,title,created,folder_id) VALUES(?1,?2,?3,?4) "
         "ON CONFLICT(url) DO UPDATE SET title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE bookmarks.title END";
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -410,11 +430,58 @@ bool bookmark_add(const gchar *url, const gchar *title) {
     sqlite3_bind_text(stmt, 1, url, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, title ? title : "", -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(stmt, 3, g_get_real_time());
+    sqlite3_bind_int64(stmt, 4, folder_id);
     bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
     if (ok)
         sync_clear_deletion("bookmark", url);
     return ok;
+}
+
+gint64 bookmark_folder_ensure(gint64 parent_id, const std::string &name, int occurrence) {
+    if (!db || name.empty())
+        return 0;
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db,
+                           "INSERT INTO bookmark_folders(parent_id,name,occurrence) VALUES(?1,?2,?3) "
+                           "ON CONFLICT(parent_id,name,occurrence) DO NOTHING",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    sqlite3_bind_int64(stmt, 1, parent_id);
+    sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, occurrence);
+    bool inserted = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    if (!inserted)
+        return 0;
+    if (sqlite3_changes(db) == 1)
+        return sqlite3_last_insert_rowid(db);
+
+    if (sqlite3_prepare_v2(db, "SELECT id FROM bookmark_folders WHERE parent_id=?1 AND name=?2 AND occurrence=?3",
+                           -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    sqlite3_bind_int64(stmt, 1, parent_id);
+    sqlite3_bind_text(stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 3, occurrence);
+    gint64 id = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    return id;
+}
+
+std::vector<BookmarkFolder> bookmark_folders_list() {
+    std::vector<BookmarkFolder> folders;
+    sqlite3_stmt *stmt = nullptr;
+    if (!db || sqlite3_prepare_v2(db, "SELECT id,parent_id,name FROM bookmark_folders ORDER BY id", -1, &stmt,
+                                  nullptr) != SQLITE_OK)
+        return folders;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const auto *name = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
+        if (name)
+            folders.push_back({sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1), name});
+    }
+    sqlite3_finalize(stmt);
+    return folders;
 }
 
 bool bookmark_remove(const gchar *url) {
@@ -460,12 +527,13 @@ std::vector<HistoryEntry> bookmarks_list() {
         return entries;
 
     sqlite3_stmt *stmt = nullptr;
-    const char *sql = "SELECT url,title,'',created,0 FROM bookmarks ORDER BY created DESC";
+    const char *sql = "SELECT url,title,'',created,0,folder_id FROM bookmarks ORDER BY created DESC, url";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return entries;
 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         HistoryEntry entry = read_entry(stmt);
+        entry.folder_id = sqlite3_column_int64(stmt, 5);
         entry.host = url_host(entry.url.c_str());
         entries.push_back(entry);
     }
@@ -508,6 +576,85 @@ int pinned_links_count() {
     int count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
     sqlite3_finalize(stmt);
     return count;
+}
+
+bool ai_chat_db_save(const std::string &id, const std::string &title, const std::string &messages_json) {
+    if (!db || id.empty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = "INSERT INTO ai_chats(id, title, updated_at, messages_json) VALUES(?, ?, ?, ?) "
+                      "ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated_at=excluded.updated_at, "
+                      "messages_json=excluded.messages_json;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 3, g_get_real_time());
+    sqlite3_bind_text(stmt, 4, messages_json.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+std::vector<AiChatRecord> ai_chat_db_list(int limit) {
+    std::vector<AiChatRecord> list;
+    if (!db)
+        return list;
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = "SELECT id, title, updated_at FROM ai_chats ORDER BY updated_at DESC LIMIT ?;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return list;
+    sqlite3_bind_int(stmt, 1, capped_limit(limit));
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        AiChatRecord rec;
+        const unsigned char *id = sqlite3_column_text(stmt, 0);
+        const unsigned char *title = sqlite3_column_text(stmt, 1);
+        rec.id = id ? reinterpret_cast<const char *>(id) : "";
+        rec.title = title ? reinterpret_cast<const char *>(title) : "";
+        rec.updated_at = sqlite3_column_int64(stmt, 2);
+        list.push_back(std::move(rec));
+    }
+    sqlite3_finalize(stmt);
+    return list;
+}
+
+bool ai_chat_db_get(const std::string &id, AiChatRecord &out) {
+    if (!db || id.empty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = "SELECT id, title, updated_at, messages_json FROM ai_chats WHERE id = ?;";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    bool found = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *cid = sqlite3_column_text(stmt, 0);
+        const unsigned char *title = sqlite3_column_text(stmt, 1);
+        const unsigned char *msgs = sqlite3_column_text(stmt, 3);
+        out.id = cid ? reinterpret_cast<const char *>(cid) : "";
+        out.title = title ? reinterpret_cast<const char *>(title) : "";
+        out.updated_at = sqlite3_column_int64(stmt, 2);
+        out.messages_json = msgs ? reinterpret_cast<const char *>(msgs) : "[]";
+        found = true;
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool ai_chat_db_delete(const std::string &id) {
+    if (!db || id.empty())
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "DELETE FROM ai_chats WHERE id = ?;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+void ai_chat_db_clear() {
+    exec_sql("DELETE FROM ai_chats;");
 }
 
 bool pinned_link_exists(const gchar *url) {

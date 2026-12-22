@@ -1,0 +1,14 @@
+.section .rodata
+.macro asset symbol file
+.global \symbol
+.global \symbol\()_end
+\symbol:
+.incbin "@CMAKE_CURRENT_SOURCE_DIR@/third_party/ruffle/\file"
+\symbol\()_end:
+.endm
+
+asset kite_ruffle_license LICENSE_MIT
+asset kite_ruffle_js ruffle.js
+asset kite_ruffle_wasm ruffle_web_bg.QDRSAAAZ.wasm
+asset kite_ruffle_mvp ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm
+.section .note.GNU-stack,"",@progbits

@@ -1,8 +1,12 @@
 #include "errors.h"
 
 #include "browser_window.h"
+#include "offline_game.h"
+#include "settings.h"
+#include "tabs.h"
 
-static void show_error_page(WebKitWebView *web_view, const gchar *uri, const gchar *heading, const gchar *details) {
+static void show_error_page(WebKitWebView *web_view, const gchar *uri, const gchar *heading, const gchar *details,
+                            bool offer_game = false) {
     gchar *safe_uri = g_markup_escape_text(uri ? uri : "", -1);
     gchar *safe_heading = g_markup_escape_text(heading, -1);
     gchar *safe_details = g_markup_escape_text(details ? details : "", -1);
@@ -17,9 +21,10 @@ static void show_error_page(WebKitWebView *web_view, const gchar *uri, const gch
         ".box{max-width:640px;padding:32px}h1{font-size:24px;margin:0 0 12px}"
         "p{line-height:1.5;color:#5f6368}.url{font-family:monospace;word-break:break-all;"
         "background:#eee;padding:10px;border-radius:4px;color:#333}a{color:#1a73e8}"
-        "</style></head><body><div class=\"box\"><h1>%s</h1><p>%s</p>"
-        "<p class=\"url\">%s</p>%s</div></body></html>",
-        safe_heading, safe_heading, safe_details, safe_uri, retry);
+        "</style></head><body class=\"%s\"><div class=\"box\"><h1>%s</h1><p>%s</p>"
+        "<p class=\"url\">%s</p>%s%s</div></body></html>",
+        safe_heading, settings_dark_mode() ? "dark" : "", safe_heading, safe_details, safe_uri, retry,
+        offer_game ? OFFLINE_GAME : "");
 
     webkit_web_view_load_alternate_html(web_view, html, (uri && *uri) ? uri : "about:blank",
                                         (uri && *uri) ? uri : "about:blank");
@@ -46,9 +51,19 @@ gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_event, con
     if (error->domain == WEBKIT_POLICY_ERROR && error->code == WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
         return FALSE;
 
-    gchar *details = g_strdup_printf("Error: %s", error->message);
-    show_error_page(web_view, failing_uri, "This page could not be loaded", details);
-    g_free(details);
+    bool web_url = failing_uri && (g_ascii_strncasecmp(failing_uri, "https://", 8) == 0 ||
+                                   g_ascii_strncasecmp(failing_uri, "http://", 7) == 0);
+    bool offline = web_url && (!g_network_monitor_get_network_available(g_network_monitor_get_default()) ||
+                               g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NETWORK_UNREACHABLE));
+    // A connected interface can still have no Internet access.
+    bool connection_failure = web_url && (error->domain == G_RESOLVER_ERROR ||
+        error->domain == WEBKIT_NETWORK_ERROR ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_HOST_UNREACHABLE) ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND) ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
+    show_error_page(web_view, failing_uri, offline ? "You're offline" : "This page could not be loaded",
+                    offline ? "Check your connection or fly a kite while you wait." : error->message,
+                    offline || connection_failure);
 
     set_tab_error_label(web_view, "Failed to load", failing_uri);
     if (web_view == get_active_webview()) {
@@ -75,6 +90,9 @@ gboolean on_load_failed_with_tls_errors(WebKitWebView *web_view, const gchar *fa
 }
 
 void on_web_process_terminated(WebKitWebView *web_view, WebKitWebProcessTerminationReason reason, gpointer user_data) {
+    if (reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API && tab_is_suspended(web_view))
+        return;
+
     const gchar *message = "The web process crashed while loading this page.";
     if (reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT)
         message = "The web process ran out of memory while loading this page.";

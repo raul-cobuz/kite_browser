@@ -69,6 +69,9 @@ int main() {
     suggestions = omnibox_suggestions("settings", true, 10);
     check(kind_for(suggestions, KITE_SETTINGS_URL) == OmniboxKind::Page, "built-in settings page found");
 
+    suggestions = omnibox_suggestions("ai", true, 10);
+    check(kind_for(suggestions, KITE_AI_URL) == OmniboxKind::Page, "built-in AI chat page found");
+
     settings_set_search_engine("duckduckgo");
     suggestions = omnibox_suggestions("exam", true, 10);
     check(!suggestions.empty() && suggestions[0].kind == OmniboxKind::Search, "search row still comes first");

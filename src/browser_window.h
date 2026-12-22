@@ -10,10 +10,20 @@ struct BrowserState {
     GtkWidget *main_window = nullptr;
     GtkWidget *notebook = nullptr;
     GtkWidget *url_entry = nullptr;
+    GtkWidget *btn_back = nullptr;
+    GtkWidget *btn_forward = nullptr;
     GtkWidget *btn_reload = nullptr;
     GtkWidget *btn_dark = nullptr;
     GtkWidget *btn_bookmark = nullptr;
+    GtkWidget *btn_reader = nullptr;
     GtkWidget *btn_split = nullptr;
+    GtkWidget *btn_ai = nullptr;
+    GtkWidget *btn_extensions = nullptr;
+    GtkWidget *btn_downloads = nullptr;
+    GtkWidget *btn_tools = nullptr;
+    GtkWidget *ai_pane = nullptr;
+    GtkWidget *ai_sidebar = nullptr;
+    WebKitWebView *ai_webview = nullptr;
     GtkWidget *split_pane = nullptr;
     GtkWidget *split_notebook = nullptr;
     GtkWidget *progress_bar = nullptr;
@@ -30,6 +40,10 @@ struct BrowserState {
 };
 
 extern BrowserState browser;
+
+struct SavedTabGroup;
+SavedTabGroup capture_tab_group();
+void open_tab_group(const SavedTabGroup &group);
 
 WebKitWebView *get_active_webview();
 gboolean webview_is_incognito(WebKitWebView *web_view);
@@ -57,6 +71,13 @@ bool activate_webview(WebKitWebView *web_view);
 GtkNotebook *notebook_for_webview(WebKitWebView *web_view);
 void split_view_note_focus(WebKitWebView *web_view);
 void split_view_after_tab_removed(GtkNotebook *notebook);
+
+bool ai_sidebar_active();
+void show_ai_sidebar();
+void toggle_ai_sidebar();
+
+void apply_appearance_settings();
+void toggle_vertical_tabs();
 
 void setup_kite_window_icon(GtkWindow *window = nullptr);
 void create_browser_window(const gchar *startup_url = nullptr);

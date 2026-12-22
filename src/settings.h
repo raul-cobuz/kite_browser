@@ -23,6 +23,19 @@ void remember_permission_decision(const gchar *type, const gchar *origin, gboole
 
 bool settings_dark_mode();
 void settings_set_dark_mode(bool enabled);
+const gchar *settings_theme_mode();
+void settings_set_theme_mode(const gchar *mode);
+const gchar *settings_accent_color();
+void settings_set_accent_color(const gchar *accent);
+const gchar *settings_ui_density();
+void settings_set_ui_density(const gchar *density);
+bool settings_vertical_tabs();
+void settings_set_vertical_tabs(bool enabled);
+bool settings_site_dark_mode_enabled(const gchar *host);
+void settings_set_site_dark_mode_enabled(const gchar *host, bool enabled);
+gchar **settings_dark_mode_exception_hosts();
+bool settings_toolbar_button_visible(const gchar *name);
+void settings_set_toolbar_button_visible(const gchar *name, bool visible);
 
 const gchar *settings_homepage();
 void settings_set_homepage(const gchar *url);
@@ -75,9 +88,36 @@ const gchar *settings_newtab_weather_units();
 void settings_set_newtab_weather_units(const gchar *units);
 const gchar *settings_newtab_background();
 void settings_set_newtab_background(const gchar *value);
+int settings_newtab_bg_opacity();
+void settings_set_newtab_bg_opacity(int percent);
+int settings_newtab_bg_blur();
+void settings_set_newtab_bg_blur(int px);
+const gchar *settings_newtab_greeting();
+void settings_set_newtab_greeting(const gchar *greeting);
 bool settings_newtab_compact();
 void settings_set_newtab_compact(bool enabled);
 std::vector<NewTabLink> settings_newtab_links();
 void settings_set_newtab_links(const std::vector<NewTabLink> &links);
 bool settings_newtab_link_add(const gchar *title, const gchar *url);
 bool settings_newtab_link_remove(const gchar *url);
+bool settings_newtab_links_reorder(const std::vector<std::string> &ordered_urls);
+
+// AI chatbot settings stored under [ai] in settings.ini.
+const gchar *settings_ai_provider();
+void settings_set_ai_provider(const gchar *provider);
+const gchar *settings_ai_endpoint();
+void settings_set_ai_endpoint(const gchar *endpoint);
+const gchar *settings_ai_model();
+void settings_set_ai_model(const gchar *model);
+const gchar *settings_ai_api_key();
+void settings_set_ai_api_key(const gchar *api_key);
+const gchar *settings_ai_persona();
+void settings_set_ai_persona(const gchar *persona);
+const gchar *settings_ai_font_size();
+void settings_set_ai_font_size(const gchar *font_size);
+
+// Performance settings stored under [performance] in settings.ini.
+bool settings_lazy_restore();
+void settings_set_lazy_restore(bool enabled);
+int settings_tab_sleep_minutes();
+void settings_set_tab_sleep_minutes(int minutes);

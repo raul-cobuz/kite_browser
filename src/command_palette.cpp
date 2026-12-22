@@ -6,12 +6,15 @@
 #include <string>
 #include <vector>
 
+#include "ai_chat.h"
 #include "browser_window.h"
 #include "dark_mode.h"
 #include "find_bar.h"
 #include "kite_urls.h"
 #include "suggestions.h"
 #include "page_tools.h"
+#include "profile.h"
+#include "session.h"
 #include "settings.h"
 #include "tabs.h"
 #include "url_utils.h"
@@ -22,6 +25,7 @@ enum class CommandKind {
     Action,
     Url,
     Tab,
+    TabGroup,
 };
 
 struct CommandItem {
@@ -37,6 +41,7 @@ struct PaletteWidgets {
     GtkWidget *window = nullptr;
     GtkWidget *entry = nullptr;
     GtkWidget *list = nullptr;
+    std::vector<SavedTabGroup> groups;
 };
 
 PaletteWidgets palette;
@@ -58,8 +63,18 @@ std::vector<CommandItem> action_items() {
     add_action(items, "reopen-tab", "Reopen closed tab", "Ctrl+Shift+T");
     add_action(items, "reload", "Reload page", "Ctrl+R");
     add_action(items, "find", "Find in page", "Ctrl+F");
+    if (!profile_is_guest() && !webview_is_incognito(get_active_webview()))
+        add_action(items, "save-tab-group", "Save tab group", "Save regular tabs and the current split pair");
     add_action(items, "split", "Toggle split view", "Ctrl+\\");
+    add_action(items, "ai-chat", "Open AI chat", "Free local or cloud AI (kite://ai)");
+    add_action(items, "ai-sidebar", "Toggle AI sidebar", "Ctrl+Shift+L");
+    add_action(items, "ai-summarize", "Summarize current page with AI", "Extract page text and summarize");
+    add_action(items, "ai-ask-page", "Ask AI about current page", "Attach active page text to AI chat");
+    add_action(items, "sleep-tabs", "Sleep inactive tabs", "Suspend background tabs to free memory");
+    add_action(items, "reader-mode", "Toggle reader mode", "Distraction-free article view (F8)");
+    add_action(items, "vertical-tabs", "Toggle vertical tabs", "Move tab strip to the left side (Ctrl+Shift+B)");
     add_action(items, "dark-mode", "Toggle dark mode", "F9");
+    add_action(items, "flash", "Play Flash games", "Open a SWF file with Ruffle");
     add_action(items, "print", "Print page", "Ctrl+P");
     add_action(items, "screenshot-visible", "Screenshot visible area", "Save PNG");
     add_action(items, "screenshot-full", "Screenshot full page", "Save PNG");
@@ -83,6 +98,44 @@ void open_url(const std::string &url) {
         create_new_tab(url.c_str());
 }
 
+void prompt_save_tab_group() {
+    SavedTabGroup group = capture_tab_group();
+    if (group.tabs.urls.empty())
+        return;
+
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        "Save tab group", GTK_WINDOW(browser.main_window),
+        static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, nullptr);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 12);
+    GtkWidget *label = gtk_label_new_with_mnemonic("Group _name");
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_label_set_mnemonic_widget(GTK_LABEL(label), entry);
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    GtkWidget *message = gtk_label_new(nullptr);
+    gtk_label_set_xalign(GTK_LABEL(message), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(message), TRUE);
+    gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(content), entry, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(content), message, FALSE, FALSE, 4);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(content);
+    gtk_widget_grab_focus(entry);
+
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        g_autofree gchar *name = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
+        group.name = g_strstrip(name);
+        std::string error;
+        if (!group.name.empty() && save_tab_group(group, error))
+            break;
+        gtk_label_set_text(GTK_LABEL(message), group.name.empty() ? "Enter a group name." : error.c_str());
+        gtk_widget_grab_focus(entry);
+    }
+    gtk_widget_destroy(dialog);
+}
+
 void execute_item(const CommandItem &item) {
     switch (item.kind) {
     case CommandKind::Tab:
@@ -90,6 +143,14 @@ void execute_item(const CommandItem &item) {
         return;
     case CommandKind::Url:
         open_url(item.url);
+        return;
+    case CommandKind::TabGroup:
+        for (const auto &group : saved_tab_groups()) {
+            if (group.name == item.id) {
+                open_tab_group(group);
+                break;
+            }
+        }
         return;
     case CommandKind::Action:
         break;
@@ -119,10 +180,34 @@ void execute_item(const CommandItem &item) {
             if (query && *query && get_active_webview())
                 run_find(get_active_webview(), query);
         }
+    } else if (id == "save-tab-group") {
+        prompt_save_tab_group();
     } else if (id == "split") {
         toggle_split_view();
+    } else if (id == "ai-chat") {
+        if (webview_is_incognito(get_active_webview()))
+            create_incognito_tab(KITE_AI_URL);
+        else
+            create_new_tab(KITE_AI_URL);
+    } else if (id == "ai-sidebar") {
+        toggle_ai_sidebar();
+    } else if (id == "ai-summarize") {
+        ai_chat_summarize_active_page();
+    } else if (id == "ai-ask-page") {
+        ai_chat_ask_about_active_page();
+    } else if (id == "sleep-tabs") {
+        tabs_sleep_inactive();
+    } else if (id == "reader-mode") {
+        toggle_reader_mode();
+    } else if (id == "vertical-tabs") {
+        toggle_vertical_tabs();
     } else if (id == "dark-mode") {
         toggle_dark_mode();
+    } else if (id == "flash") {
+        if (webview_is_incognito(get_active_webview()))
+            create_incognito_tab(KITE_FLASH_URL);
+        else
+            create_new_tab(KITE_FLASH_URL);
     } else if (id == "print") {
         print_active_page();
     } else if (id == "screenshot-visible") {
@@ -162,6 +247,8 @@ std::vector<CommandItem> ranked_items(const std::string &query) {
             item.tab_id = tab.id;
             item.title = title;
             item.detail = incognito ? "Open tab" : (tab.url.empty() ? "Open tab" : tab.url);
+            if (tab.suspended)
+                item.detail = "Sleeping · " + item.detail;
             candidates.push_back({item, score + (tab.active ? 8 : 0)});
         }
     }
@@ -171,6 +258,23 @@ std::vector<CommandItem> ranked_items(const std::string &query) {
         int score = match_score(haystack, needle, 110, 70);
         if (score > 0)
             candidates.push_back({action, score});
+    }
+
+    if (!incognito) {
+        for (const auto &group : palette.groups) {
+            int score = match_score(group.name + " reopen tab group", needle, 145, 85);
+            if (score <= 0)
+                continue;
+            CommandItem item;
+            item.kind = CommandKind::TabGroup;
+            item.id = group.name;
+            item.title = group.name;
+            size_t count = group.tabs.urls.size();
+            item.detail = std::to_string(count) + (count == 1 ? " tab" : " tabs");
+            if (group.right_index >= 0)
+                item.detail += " · Split view";
+            candidates.push_back({item, score});
+        }
     }
 
     if (!incognito && !needle.empty()) {
@@ -193,7 +297,7 @@ std::vector<CommandItem> ranked_items(const std::string &query) {
             return "tab:" + std::to_string(item.tab_id);
         if (item.kind == CommandKind::Url)
             return "url:" + item.url;
-        return "action:" + item.id;
+        return (item.kind == CommandKind::TabGroup ? "group:" : "action:") + item.id;
     });
 }
 
@@ -214,6 +318,8 @@ const char *kind_label(CommandKind kind) {
         return "Go";
     case CommandKind::Tab:
         return "Tab";
+    case CommandKind::TabGroup:
+        return "Tab group";
     }
     return "";
 }
@@ -348,6 +454,7 @@ void on_palette_destroy(GtkWidget *widget, gpointer user_data) {
     palette.window = nullptr;
     palette.entry = nullptr;
     palette.list = nullptr;
+    palette.groups.clear();
 }
 
 } // namespace
@@ -359,6 +466,8 @@ void show_command_palette() {
         return;
     }
 
+    if (!webview_is_incognito(get_active_webview()))
+        palette.groups = saved_tab_groups();
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     palette.window = window;
     gtk_window_set_title(GTK_WINDOW(window), "Kite — Search tabs and commands");
@@ -379,7 +488,7 @@ void show_command_palette() {
 
     GtkWidget *entry = gtk_search_entry_new();
     palette.entry = entry;
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Search open tabs, history, bookmarks, and actions…");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Search tabs, tab groups, history, bookmarks, and actions…");
     gtk_widget_set_margin_start(entry, 14);
     gtk_widget_set_margin_end(entry, 14);
     gtk_widget_set_margin_top(entry, 14);

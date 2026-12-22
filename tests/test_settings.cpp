@@ -59,6 +59,24 @@ int main() {
     expect_str(settings_newtab_background(), "", "start page has no background by default");
     expect_str(settings_newtab_weather_units(), "celsius", "weather units default to Celsius");
     check(settings_newtab_links().empty(), "custom quick links start empty");
+    expect_str(settings_ai_provider(), "groq", "AI provider defaults to Groq");
+    expect_str(settings_ai_endpoint(), "https://api.groq.com/openai/v1/chat/completions",
+               "AI endpoint defaults to Groq");
+    expect_str(settings_ai_model(), "openai/gpt-oss-20b", "AI model defaults to openai/gpt-oss-20b");
+    expect_str(settings_ai_api_key(), "", "AI API key defaults to empty");
+    expect_str(settings_ai_persona(), "concise", "AI persona defaults to concise");
+    expect_str(settings_ai_font_size(), "medium", "AI font size defaults to medium");
+    expect_str(settings_theme_mode(), "light", "theme mode defaults to light");
+    expect_str(settings_accent_color(), "blue", "accent color defaults to blue");
+    expect_str(settings_ui_density(), "comfortable", "UI density defaults to comfortable");
+    check(!settings_vertical_tabs(), "vertical tabs default to off");
+    check(settings_site_dark_mode_enabled("example.com"), "site dark mode defaults to on");
+    check(settings_toolbar_button_visible("ai"), "toolbar buttons default to visible");
+    check(settings_newtab_bg_opacity() == 76, "newtab bg opacity defaults to 76");
+    check(settings_newtab_bg_blur() == 0, "newtab bg blur defaults to 0");
+    expect_str(settings_newtab_greeting(), "", "newtab greeting defaults to empty");
+    check(settings_lazy_restore(), "lazy session restore defaults to on");
+    check(settings_tab_sleep_minutes() == 30, "tab sleep timeout defaults to 30 minutes");
 
     settings_set_dark_mode(true);
     remember_permission_decision("media", "https://example.com:443", TRUE);
@@ -150,6 +168,40 @@ int main() {
     expect_str(exceptions[1], "news.test", "second exception listed");
     g_strfreev(exceptions);
 
+    settings_set_ai_provider("unknown-provider");
+    expect_str(settings_ai_provider(), "groq", "unknown AI provider falls back to Groq");
+    settings_set_ai_provider("Groq");
+    expect_str(settings_ai_provider(), "groq", "AI provider normalized case-insensitively");
+    settings_set_ai_endpoint("  https://api.groq.com/openai/v1/chat/completions  ");
+    settings_set_ai_model("  llama-3.3-70b-versatile  ");
+    settings_set_ai_api_key("  gsk_test_key_123  ");
+    expect_str(settings_ai_endpoint(), "https://api.groq.com/openai/v1/chat/completions", "AI endpoint is trimmed");
+    expect_str(settings_ai_model(), "llama-3.3-70b-versatile", "AI model is trimmed");
+    expect_str(settings_ai_api_key(), "gsk_test_key_123", "AI API key is trimmed");
+    settings_set_lazy_restore(false);
+    settings_set_tab_sleep_minutes(15);
+    settings_set_theme_mode("system");
+    settings_set_accent_color("violet");
+    settings_set_ui_density("compact");
+    settings_set_vertical_tabs(true);
+    settings_set_site_dark_mode_enabled("Bright.Example", false);
+    settings_set_toolbar_button_visible("tools", false);
+    settings_set_newtab_bg_opacity(50);
+    settings_set_newtab_bg_blur(12);
+    settings_set_newtab_greeting("  Hello Raul  ");
+    settings_set_ai_persona("developer");
+    settings_set_ai_font_size("large");
+    check(!settings_site_dark_mode_enabled("bright.example"), "site dark mode exception stored case-insensitively");
+    check(!settings_toolbar_button_visible("tools"), "toolbar button hidden in memory");
+    expect_str(settings_newtab_greeting(), "Hello Raul", "newtab greeting trimmed");
+    check(settings_newtab_links_reorder({"https://news.test", "https://example.com/docs"}),
+          "quick links reordered");
+    check(settings_newtab_links()[0].url == "https://news.test", "reordered quick link moved first");
+    check(settings_newtab_links_reorder({"https://example.com/docs", "https://news.test"}),
+          "quick links reordered back");
+    check(!settings_lazy_restore(), "lazy session restore updated in memory");
+    check(settings_tab_sleep_minutes() == 15, "tab sleep timeout updated in memory");
+
     save_settings();
 
     gchar *settings_path = g_build_filename(tmp, "kite", "settings.ini", NULL);
@@ -205,6 +257,21 @@ int main() {
     value = g_key_file_get_string(file, "newtab", "link0_url", nullptr);
     expect_str(value, "https://example.com/docs", "quick link URL persisted");
     g_free(value);
+    value = g_key_file_get_string(file, "ai", "provider", nullptr);
+    expect_str(value, "groq", "AI provider persisted");
+    g_free(value);
+    value = g_key_file_get_string(file, "ai", "endpoint", nullptr);
+    expect_str(value, "https://api.groq.com/openai/v1/chat/completions", "AI endpoint persisted");
+    g_free(value);
+    value = g_key_file_get_string(file, "ai", "model", nullptr);
+    expect_str(value, "llama-3.3-70b-versatile", "AI model persisted");
+    g_free(value);
+    value = g_key_file_get_string(file, "ai", "api_key", nullptr);
+    expect_str(value, "gsk_test_key_123", "AI API key persisted");
+    g_free(value);
+    check(!g_key_file_get_boolean(file, "performance", "lazy_restore", nullptr), "lazy restore persisted");
+    check(g_key_file_get_integer(file, "performance", "tab_sleep_minutes", nullptr) == 15,
+          "tab sleep minutes persisted");
     check(g_key_file_get_double(file, "zoom", "zoom|https:_2F_2Fexample.com", nullptr) == 1.25,
           "site zoom persisted");
     check(g_key_file_get_double(file, "zoom", "zoom|https:_2F_2Fa_5Fb.test", nullptr) == 2.0,
@@ -252,6 +319,41 @@ int main() {
     exceptions = settings_adblock_exception_hosts();
     check(g_strv_length(exceptions) == 2, "restored exception count");
     g_strfreev(exceptions);
+    expect_str(settings_ai_provider(), "groq", "AI provider restored");
+    expect_str(settings_ai_endpoint(), "https://api.groq.com/openai/v1/chat/completions", "AI endpoint restored");
+    expect_str(settings_ai_model(), "llama-3.3-70b-versatile", "AI model restored");
+    expect_str(settings_ai_api_key(), "gsk_test_key_123", "AI API key restored");
+    check(!settings_lazy_restore(), "lazy restore restored");
+    check(settings_tab_sleep_minutes() == 15, "tab sleep minutes restored");
+    expect_str(settings_theme_mode(), "system", "theme mode restored");
+    expect_str(settings_accent_color(), "violet", "accent color restored");
+    expect_str(settings_ui_density(), "compact", "UI density restored");
+    check(settings_vertical_tabs(), "vertical tabs restored");
+    check(!settings_site_dark_mode_enabled("bright.example"), "site dark mode exception restored");
+    check(!settings_toolbar_button_visible("tools"), "toolbar button visibility restored");
+    check(settings_newtab_bg_opacity() == 50, "newtab bg opacity restored");
+    check(settings_newtab_bg_blur() == 12, "newtab bg blur restored");
+    expect_str(settings_newtab_greeting(), "Hello Raul", "newtab greeting restored");
+    expect_str(settings_ai_persona(), "developer", "AI persona restored");
+    expect_str(settings_ai_font_size(), "large", "AI font size restored");
+    settings_set_tab_sleep_minutes(-5);
+    check(settings_tab_sleep_minutes() == 0, "negative sleep minutes normalized to 0");
+
+    settings_set_ai_provider("ollama");
+    settings_set_ai_endpoint("   ");
+    settings_set_ai_model("");
+    settings_set_ai_api_key("   ");
+    expect_str(settings_ai_endpoint(), "http://localhost:11434/v1/chat/completions",
+               "blank AI endpoint falls back to Ollama preset");
+    expect_str(settings_ai_model(), "llama3.2", "blank AI model falls back to Ollama preset");
+    expect_str(settings_ai_api_key(), "", "blank AI API key clears stored key");
+
+    settings_set_ai_provider("groq");
+    settings_set_ai_endpoint("");
+    settings_set_ai_model("");
+    expect_str(settings_ai_endpoint(), "https://api.groq.com/openai/v1/chat/completions",
+               "blank AI endpoint falls back to Groq preset");
+    expect_str(settings_ai_model(), "openai/gpt-oss-20b", "blank AI model falls back to Groq preset");
 
     settings_set_site_adblock_enabled("example.com", true);
     settings_set_site_adblock_enabled("news.test", true);
