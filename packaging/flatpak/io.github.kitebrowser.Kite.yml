@@ -1,0 +1,39 @@
+app-id: io.github.kitebrowser.Kite
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: kite
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --share=network
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+  - --filesystem=xdg-download
+
+modules:
+  - name: libsodium
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://download.libsodium.org/libsodium/releases/libsodium-1.0.20-stable.tar.gz
+        sha256: ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07efd3cd9969b223686
+
+  - name: kite
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+    post-install:
+      - mv /app/bin/mybrowser /app/bin/kite
+      - sed -e 's|@EXEC@|kite|g' -e 's|^Icon=kite$|Icon=io.github.kitebrowser.Kite|' data/kite.desktop.in > /app/share/applications/io.github.kitebrowser.Kite.desktop
+      - chmod 644 /app/share/applications/io.github.kitebrowser.Kite.desktop
+      - install -Dm644 data/kite.svg /app/share/icons/hicolor/scalable/apps/io.github.kitebrowser.Kite.svg
+      - sed 's|<launchable type="desktop-id">kite.desktop</launchable>|<launchable type="desktop-id">io.github.kitebrowser.Kite.desktop</launchable>|' packaging/flatpak/io.github.kitebrowser.Kite.metainfo.xml > /app/share/metainfo/io.github.kitebrowser.Kite.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

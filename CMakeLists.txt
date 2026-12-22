@@ -49,6 +49,7 @@ add_library(kite_core STATIC
     src/extension_dnr.cpp
     src/extension_zip.cpp
     src/history.cpp
+    src/i18n.cpp
     src/suggestions.cpp
     src/omnibox.cpp
     src/profile.cpp
@@ -59,12 +60,35 @@ add_library(kite_core STATIC
     src/sync.cpp
     src/tab_sleep_logic.cpp
     src/theme_logic.cpp
+    src/updater_logic.cpp
     src/url_utils.cpp
 )
+target_compile_definitions(kite_core PUBLIC KITE_VERSION="${PROJECT_VERSION}")
 target_include_directories(kite_core PUBLIC src "${generated_dir}" PRIVATE "${SODIUM_INCLUDE_DIR}" "${ARCHIVE_INCLUDE_DIR}")
 target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
                                    PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
+
+find_program(MSGFMT_EXECUTABLE msgfmt)
+set(KITE_MO_FILES)
+if(MSGFMT_EXECUTABLE)
+    file(GLOB KITE_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/po/*.po")
+    foreach(po_file ${KITE_PO_FILES})
+        get_filename_component(lang "${po_file}" NAME_WE)
+        set(mo_dir "${CMAKE_CURRENT_BINARY_DIR}/locale/${lang}/LC_MESSAGES")
+        set(mo_file "${mo_dir}/kite.mo")
+        add_custom_command(
+            OUTPUT "${mo_file}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${mo_dir}"
+            COMMAND "${MSGFMT_EXECUTABLE}" -o "${mo_file}" "${po_file}"
+            DEPENDS "${po_file}"
+            COMMENT "Compiling locale ${lang}"
+            VERBATIM
+        )
+        list(APPEND KITE_MO_FILES "${mo_file}")
+    endforeach()
+    add_custom_target(kite_locales ALL DEPENDS ${KITE_MO_FILES})
+endif()
 
 configure_file(src/flash_assets.S.in flash_assets.S @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/flash_assets.S" PROPERTIES
@@ -99,6 +123,9 @@ function(kite_add_browser target)
     add_executable(${target} src/main.cpp ${KITE_UI_SOURCES})
     target_link_libraries(${target} PRIVATE kite_core kite_secret PkgConfig::GTK3 PkgConfig::WEBKIT2 PkgConfig::JSC)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    if(TARGET kite_locales)
+        add_dependencies(${target} kite_locales)
+    endif()
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -110,6 +137,15 @@ kite_add_browser(mybrowser)
 kite_add_browser(mybrowser-debug)
 set_target_properties(mybrowser-debug PROPERTIES EXCLUDE_FROM_ALL TRUE)
 target_compile_options(mybrowser-debug PRIVATE -g -O0 -UNDEBUG)
+
+include(GNUInstallDirs)
+install(TARGETS mybrowser RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES filters.json DESTINATION "${CMAKE_INSTALL_DATADIR}/kite")
+install(FILES data/kite.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+install(FILES packaging/flatpak/io.github.kitebrowser.Kite.metainfo.xml DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo")
+if(TARGET kite_locales)
+    install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/locale/" DESTINATION "${CMAKE_INSTALL_DATADIR}/locale")
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -188,6 +224,19 @@ if(BUILD_TESTING)
     target_link_libraries(test_theme_logic PRIVATE kite_core)
     target_compile_options(test_theme_logic PRIVATE -Wall -Wextra)
     add_test(NAME theme_logic COMMAND test_theme_logic)
+
+    add_executable(test_i18n tests/test_i18n.cpp)
+    target_link_libraries(test_i18n PRIVATE kite_core)
+    target_compile_options(test_i18n PRIVATE -Wall -Wextra)
+    if(TARGET kite_locales)
+        add_dependencies(test_i18n kite_locales)
+    endif()
+    add_test(NAME i18n COMMAND test_i18n)
+
+    add_executable(test_updater tests/test_updater.cpp)
+    target_link_libraries(test_updater PRIVATE kite_core)
+    target_compile_options(test_updater PRIVATE -Wall -Wextra)
+    add_test(NAME updater COMMAND test_updater)
 
     add_test(NAME adblock_filters COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filters.py)
     set_tests_properties(adblock_filters PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

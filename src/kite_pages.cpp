@@ -18,6 +18,7 @@
 #include "extensions.h"
 #include "flash.h"
 #include "history.h"
+#include "i18n.h"
 #include "profile.h"
 #include "settings.h"
 #include "privacy_tools.h"
@@ -533,7 +534,32 @@ body.incognito-page {
   transition: background-color .15s, color .15s, transform .15s;
 }
 .btn:active, .shortcut:active, .search button:active { transform: scale(.96); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:focus-visible,
+a:focus-visible,
+button:focus-visible,
+.btn:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 1000;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+html[data-theme="dark"] .skip-link { color: #121214; }
+.skip-link:focus { left: 12px; text-decoration: none; }
 .bookmark-folder summary:hover { background: var(--bg-muted); border-radius: 8px; }
 .collection-tools { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
 .collection-tools input {
@@ -1750,34 +1776,42 @@ static const char *NEWTAB_JS = R"JS(
 </script>
 )JS";
 
+static std::string notice_box(const std::string &inner_html) {
+    return "<div class=\"notice\" role=\"status\" aria-live=\"polite\">" + inner_html + "</div>";
+}
+
 static std::string page_shell(const std::string &title, const std::string &body, const std::string &body_class = "",
                               bool force_dark = false) {
     bool dark = force_dark || settings_dark_mode();
-    return "<!DOCTYPE html><html lang=\"en\"" + std::string(dark ? " data-theme=\"dark\"" : "") +
+    return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"" +
+           std::string(dark ? " data-theme=\"dark\"" : "") +
            "><head><meta charset=\"utf-8\">"
            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
            "<meta name=\"color-scheme\" content=\"light dark\">"
            "<title>" +
            html_escape(title) + "</title><style>" + PAGE_CSS +
            theme_build_page_css(settings_accent_color()) +
-           "</style></head><body" + (body_class.empty() ? "" : " class=\"" + body_class + "\"") + ">" + body +
-           "</body></html>";
+           "</style></head><body" + (body_class.empty() ? "" : " class=\"" + body_class + "\"") + ">" +
+           "<a class=\"skip-link\" href=\"#main-content\">" + html_escape(kite_tr("Skip to main content")) +
+           "</a>" + body + "</body></html>";
 }
 
 static std::string topbar(bool incognito) {
     std::string html = "<header class=\"topbar\"><a class=\"brand\" href=\"kite://newtab\">" +
-                       std::string(KITE_MARK_SVG) + "<span>Kite</span></a>";
+                       std::string(KITE_MARK_SVG) + "<span>" + html_escape(kite_tr("Kite")) + "</span></a>";
     if (incognito) {
-        html += "<span class=\"badge\">Incognito</span>";
+        html += "<span class=\"badge\">" + html_escape(kite_tr("Incognito")) + "</span>";
     } else {
-        html += "<nav class=\"topnav\"><a href=\"kite://ai\">AI Chat</a>"
-                "<a href=\"kite://history\">History</a>"
-                "<a href=\"kite://bookmarks\">Bookmarks</a>"
-                "<a href=\"kite://reading\">Reading list</a>"
-                "<a href=\"kite://extensions\">Extensions</a>"
-                "<a href=\"kite://profiles\">Profiles</a>"
-                "<a href=\"kite://sync\">Sync</a>"
-                "<a href=\"kite://settings\">Settings</a></nav>";
+        html += "<nav class=\"topnav\" role=\"navigation\" aria-label=\"" +
+                html_escape(kite_tr("Kite navigation")) + "\">"
+                "<a href=\"kite://ai\">" + html_escape(kite_tr("AI Chat")) + "</a>"
+                "<a href=\"kite://history\">" + html_escape(kite_tr("History")) + "</a>"
+                "<a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) + "</a>"
+                "<a href=\"kite://reading\">" + html_escape(kite_tr("Reading list")) + "</a>"
+                "<a href=\"kite://extensions\">" + html_escape(kite_tr("Extensions")) + "</a>"
+                "<a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) + "</a>"
+                "<a href=\"kite://sync\">" + html_escape(kite_tr("Sync")) + "</a>"
+                "<a href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a></nav>";
     }
     return html + R"HTML(</header><script>
 document.querySelectorAll('.topnav a').forEach(link => {
@@ -1812,13 +1846,15 @@ static std::string search_form() {
     std::string shortcuts;
     for (const auto &[name, pattern] : search_bangs())
         shortcuts += "<span hidden data-bang=\"" + name + "\" data-pattern=\"" + html_escape(pattern) + "\"></span>";
-    std::string placeholder = "Search or type a URL";
+    std::string placeholder = kite_tr("Search or type a URL");
     return shortcuts + "<form class=\"search\" action=\"" + action + "\" method=\"get\" data-kite-search data-engine=\"" +
            html_escape(key) + "\">" + std::string(SEARCH_SVG) + "<input type=\"text\" name=\"" + param +
            "\" placeholder=\"" + html_escape(placeholder) + "\" autocomplete=\"off\" autocapitalize=\"off\" "
            "spellcheck=\"false\" enterkeyhint=\"go\" aria-label=\"" +
-           html_escape(placeholder) + "\"><select aria-label=\"Search engine for this tab\">" +
-           search_engine_options(key) + "</select><button type=\"submit\" aria-label=\"Go\">→</button></form>";
+           html_escape(placeholder) + "\"><select aria-label=\"" +
+           html_escape(kite_tr("Search engine for this tab")) + "\">" +
+           search_engine_options(key) + "</select><button type=\"submit\" aria-label=\"" +
+           html_escape(kite_tr("Go")) + "\">→</button></form>";
 }
 
 static std::string recent_searches_bar() {
@@ -1826,9 +1862,9 @@ static std::string recent_searches_bar() {
     if (hits.empty())
         return "";
 
-    std::string html = "<div class=\"recent-searches\" aria-label=\"Recent searches\">"
-                       "<span class=\"rs-label\">" +
-                       std::string(CLOCK_SVG) + "Recent searches</span><div class=\"rs-chips\">";
+    std::string html = "<div class=\"recent-searches\" aria-label=\"" + html_escape(kite_tr("Recent searches")) +
+                       "\"><span class=\"rs-label\">" + std::string(CLOCK_SVG) +
+                       html_escape(kite_tr("Recent searches")) + "</span><div class=\"rs-chips\">";
     for (const auto &hit : hits) {
         html += "<a class=\"search-chip\" href=\"" + html_escape(hit.url) + "\" title=\"" +
                 html_escape(hit.query) + " — " + html_escape(hit.engine) + "\"><span class=\"q\">" +
@@ -1849,25 +1885,28 @@ static std::string pinned_links_section(bool dark) {
     int max_pins = KITE_MAX_PINNED_LINKS;
 
     std::string html =
-        "<section class=\"quicklinks pinned-quicklinks\"><div class=\"quicklinks-head\"><h2>Pinned</h2>"
+        "<section class=\"quicklinks pinned-quicklinks\"><div class=\"quicklinks-head\"><h2>" +
+        html_escape(kite_tr("Pinned")) + "</h2>"
         "<div class=\"quicklinks-links\"><span class=\"quicklinks-note\">" +
-        std::to_string(count) + " of " + std::to_string(max_pins) + "</span>";
+        std::to_string(count) + " / " + std::to_string(max_pins) + "</span>";
     if (count < max_pins) {
-        html += "<details class=\"pin-add\"><summary><span class=\"plus\">+</span> Add pin</summary>"
+        html += "<details class=\"pin-add\"><summary><span class=\"plus\">+</span> " +
+                html_escape(kite_tr("Add pin")) + "</summary>"
                 "<form class=\"pin-form\" action=\"kite://newtab/pin\" method=\"get\">"
-                "<input type=\"text\" name=\"title\" placeholder=\"Title (optional)\" aria-label=\"Pin title\" "
-                "autocomplete=\"off\">"
-                "<input type=\"text\" name=\"url\" placeholder=\"https://example.com\" aria-label=\"Pin URL\" "
-                "autocomplete=\"off\" required>"
-                "<button class=\"btn primary\" type=\"submit\">Pin</button></form></details>";
+                "<input type=\"text\" name=\"title\" placeholder=\"" + html_escape(kite_tr("Title (optional)")) +
+                "\" aria-label=\"" + html_escape(kite_tr("Pin title")) + "\" autocomplete=\"off\">"
+                "<input type=\"text\" name=\"url\" placeholder=\"https://example.com\" aria-label=\"" +
+                html_escape(kite_tr("Pin URL")) + "\" autocomplete=\"off\" required>"
+                "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Pin")) + "</button></form></details>";
     } else {
-        html += "<span class=\"quicklinks-note\">Remove one to add another</span>";
+        html += "<span class=\"quicklinks-note\">" + html_escape(kite_tr("Remove one to add another")) + "</span>";
     }
     html += "</div></div>";
 
     if (pins.empty()) {
-        html += "<p class=\"quicklinks-empty\">Pin up to five favourite pages for one-click access. "
-                "Choose a title and a URL above.</p>";
+        html += "<p class=\"quicklinks-empty\">" +
+                html_escape(kite_tr("Pin up to five favourite pages for one-click access. Choose a title and a URL above.")) +
+                "</p>";
     } else {
         html += "<div class=\"shortcuts pinned-shortcuts\">";
         for (const auto &pin : pins) {
@@ -1877,7 +1916,8 @@ static std::string pinned_links_section(bool dark) {
                 label = pin.url;
             std::string initial(1, host_initial(host));
             html += "<div class=\"pin-card\"><a class=\"pin-remove\" href=\"" +
-                    html_escape(unpin_href(pin.url)) + "\" title=\"Unpin\" aria-label=\"Unpin " +
+                    html_escape(unpin_href(pin.url)) + "\" title=\"" + html_escape(kite_tr("Unpin")) +
+                    "\" aria-label=\"" + html_escape(kite_tr("Unpin")) + " " +
                     html_escape(label) + "\">&times;</a>";
             html += "<a class=\"shortcut\" href=\"" + html_escape(pin.url) + "\" title=\"" +
                     html_escape(pin.url) + "\"><span class=\"tile\" style=\"" + tile_style(host, dark) + "\">" +
@@ -1896,25 +1936,28 @@ static std::string newtab_links_section(bool dark) {
     int max_links = KITE_MAX_NEWTAB_LINKS;
 
     std::string html =
-        "<section class=\"quicklinks custom-quicklinks\"><div class=\"quicklinks-head\"><h2>Quick links</h2>"
+        "<section class=\"quicklinks custom-quicklinks\"><div class=\"quicklinks-head\"><h2>" +
+        html_escape(kite_tr("Quick links")) + "</h2>"
         "<div class=\"quicklinks-links\"><span class=\"quicklinks-note\">" +
-        std::to_string(count) + " of " + std::to_string(max_links) + "</span>";
+        std::to_string(count) + " / " + std::to_string(max_links) + "</span>";
     if (count < max_links) {
-        html += "<details class=\"pin-add\"><summary><span class=\"plus\">+</span> Add link</summary>"
+        html += "<details class=\"pin-add\"><summary><span class=\"plus\">+</span> " +
+                html_escape(kite_tr("Add link")) + "</summary>"
                 "<form class=\"pin-form\" action=\"kite://newtab/link-add\" method=\"get\">"
-                "<input type=\"text\" name=\"title\" placeholder=\"Title (optional)\" aria-label=\"Link title\" "
-                "autocomplete=\"off\">"
-                "<input type=\"text\" name=\"url\" placeholder=\"https://example.com\" aria-label=\"Link URL\" "
-                "autocomplete=\"off\" required>"
-                "<button class=\"btn primary\" type=\"submit\">Add</button></form></details>";
+                "<input type=\"text\" name=\"title\" placeholder=\"" + html_escape(kite_tr("Title (optional)")) +
+                "\" aria-label=\"" + html_escape(kite_tr("Link title")) + "\" autocomplete=\"off\">"
+                "<input type=\"text\" name=\"url\" placeholder=\"https://example.com\" aria-label=\"" +
+                html_escape(kite_tr("Link URL")) + "\" autocomplete=\"off\" required>"
+                "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Add")) + "</button></form></details>";
     } else {
-        html += "<span class=\"quicklinks-note\">Remove one to add another</span>";
+        html += "<span class=\"quicklinks-note\">" + html_escape(kite_tr("Remove one to add another")) + "</span>";
     }
     html += "</div></div>";
 
     if (links.empty()) {
-        html += "<p class=\"quicklinks-empty\">Add up to twelve custom shortcuts to this start page. "
-                "Named profiles and sync are not required.</p>";
+        html += "<p class=\"quicklinks-empty\">" +
+                html_escape(kite_tr("Add up to twelve custom shortcuts to this start page. Named profiles and sync are not required.")) +
+                "</p>";
     } else {
         html += "<div class=\"shortcuts pinned-shortcuts custom-shortcuts\" id=\"kite-custom-shortcuts\">";
         for (const auto &link : links) {
@@ -1927,7 +1970,8 @@ static std::string newtab_links_section(bool dark) {
                 "kite://newtab/link-remove?url=" + escape_query_value(link.url);
             html += "<div class=\"pin-card\" draggable=\"true\" data-link-url=\"" + html_escape(link.url) +
                     "\"><a class=\"pin-remove\" href=\"" +
-                    html_escape(remove_href) + "\" title=\"Remove link\" aria-label=\"Remove " +
+                    html_escape(remove_href) + "\" title=\"" + html_escape(kite_tr("Remove link")) +
+                    "\" aria-label=\"" + html_escape(kite_tr("Remove")) + " " +
                     html_escape(label) + "\">&times;</a>";
             html += "<a class=\"shortcut\" href=\"" + html_escape(link.url) + "\" title=\"" +
                     html_escape(link.url) + "\"><span class=\"tile\" style=\"" + tile_style(host, dark) + "\">" +
@@ -1976,17 +2020,18 @@ static std::string entry_row(const HistoryEntry &entry, bool show_time, const st
                        favicon(host, dark) + "<span class=\"meta\"><span class=\"title\">" + html_escape(title) +
                        "</span><span class=\"url\">" + meta + "</span></span></a>";
     if (!forget_href.empty())
-        html += "<a class=\"remove\" href=\"" + html_escape(forget_href) + "\">Forget</a>";
+        html += "<a class=\"remove\" href=\"" + html_escape(forget_href) + "\">" + html_escape(kite_tr("Forget")) + "</a>";
     html += "</li>";
     return html;
 }
 
 static std::string newtab_panel(const std::string &title, const std::vector<HistoryEntry> &entries,
-                                const char *more_url, bool dark) {
+                                const char *more_url, bool dark, bool is_recent) {
     std::string html = "<section class=\"panel\"><h2>" + html_escape(title) + "</h2>";
     if (entries.empty()) {
-        html += "<p class=\"empty\">" + html_escape(title == "Recent" ? "Pages you visit will appear here."
-                                                                     : "Press Ctrl+D on a page to save it.") +
+        html += "<p class=\"empty\">" +
+                html_escape(is_recent ? kite_tr("Pages you visit will appear here.")
+                                      : kite_tr("Press Ctrl+D on a page to save it.")) +
                 "</p>";
     } else {
         html += "<ul class=\"list\">";
@@ -2003,7 +2048,7 @@ static std::string newtab_panel(const std::string &title, const std::vector<Hist
         html += "</ul>";
     }
     if (more_url)
-        html += "<a class=\"more\" href=\"" + std::string(more_url) + "\">View all</a>";
+        html += "<a class=\"more\" href=\"" + std::string(more_url) + "\">" + html_escape(kite_tr("View all")) + "</a>";
     html += "</section>";
     return html;
 }
@@ -2023,49 +2068,48 @@ static std::string newtab_page(bool incognito, bool container, const std::string
             std::string raw_url = query_param(query, "url");
             std::string title = query_param(query, "title");
             if (raw_url.empty()) {
-                notice = "<div class=\"notice\">Enter a URL to pin.</div>";
+                notice = notice_box(html_escape(kite_tr("Enter a URL to pin.")));
             } else {
                 std::string url = normalize_url(raw_url);
                 if (pinned_link_exists(url.c_str())) {
                     if (title.empty()) {
-                        notice = "<div class=\"notice\">That link is already pinned.</div>";
+                        notice = notice_box(html_escape(kite_tr("That link is already pinned.")));
                     } else if (pinned_link_add(url.c_str(), title.c_str())) {
-                        notice = "<div class=\"notice\">Pinned link updated.</div>";
+                        notice = notice_box(html_escape(kite_tr("Pinned link updated.")));
                     }
                 } else if (pinned_links_count() >= KITE_MAX_PINNED_LINKS) {
-                    notice = "<div class=\"notice\">You can pin up to five links. Remove one first.</div>";
+                    notice = notice_box(html_escape(kite_tr("You can pin up to five links. Remove one first.")));
                 } else if (pinned_link_add(url.c_str(), title.c_str())) {
                     std::string host = url_host(url.c_str());
                     std::string label = display_host(host);
-                    notice = "<div class=\"notice\">Pinned <strong>" + html_escape(label.empty() ? url : label) +
-                             "</strong> to the start page.</div>";
+                    notice = notice_box(html_escape(kite_tr("Pinned")) + " <strong>" +
+                                        html_escape(label.empty() ? url : label) + "</strong>.");
                 } else {
-                    notice = "<div class=\"notice\">Could not pin that link.</div>";
+                    notice = notice_box(html_escape(kite_tr("Could not pin that link.")));
                 }
             }
         } else if (path == "/unpin") {
             std::string url = query_param(query, "url");
             if (!url.empty() && pinned_link_remove(url.c_str()))
-                notice = "<div class=\"notice\">Pinned link removed.</div>";
+                notice = notice_box(html_escape(kite_tr("Pinned link removed.")));
         } else if (path == "/link-add") {
             std::string raw_url = query_param(query, "url");
             std::string title = query_param(query, "title");
             if (raw_url.empty()) {
-                notice = "<div class=\"notice\">Enter a URL for the quick link.</div>";
+                notice = notice_box(html_escape(kite_tr("Enter a URL for the quick link.")));
             } else {
                 std::string url = normalize_url(raw_url);
                 if (settings_newtab_link_add(title.c_str(), url.c_str())) {
-                    notice = "<div class=\"notice\">Added that quick link to the start page.</div>";
+                    notice = notice_box(html_escape(kite_tr("Added that quick link to the start page.")));
                 } else {
-                    notice = "<div class=\"notice\">That link is already present, or the twelve-link limit "
-                             "has been reached.</div>";
+                    notice = notice_box(html_escape(kite_tr("That link is already present, or the twelve-link limit has been reached.")));
                 }
             }
         } else if (path == "/link-remove") {
             std::string url = query_param(query, "url");
             if (!url.empty() && settings_newtab_link_remove(url.c_str())) {
                 save_settings();
-                notice = "<div class=\"notice\">Quick link removed.</div>";
+                notice = notice_box(html_escape(kite_tr("Quick link removed.")));
             }
         } else if (path == "/link-reorder") {
             std::string order = query_param(query, "order");
@@ -2084,8 +2128,9 @@ static std::string newtab_page(bool incognito, bool container, const std::string
             std::string value = query_param(query, "compact");
             settings_set_newtab_compact(value == "1" || value == "on" || value == "true");
             save_settings();
-            notice = std::string("<div class=\"notice\">Switched to ") +
-                     (settings_newtab_compact() ? "compact" : "expanded") + " start-page layout.</div>";
+            notice = notice_box(html_escape(
+                settings_newtab_compact() ? kite_tr("Switched to compact start-page layout.")
+                                          : kite_tr("Switched to expanded start-page layout.")));
         }
         if (path == "/link-add")
             save_settings();
@@ -2109,33 +2154,37 @@ static std::string newtab_page(bool incognito, bool container, const std::string
                 "\");" + (blur > 0 ? "filter:blur(" + std::to_string(blur) + "px);transform:scale(1.04);" : "") +
                 "}body.newtab-page.custom-bg::after{background:" + overlay + ";}</style>";
     }
-    body += std::string("<main class=\"hero") + (has_shelf || compact ? " compact" : "") + "\">";
+    body += std::string("<main id=\"main-content\" tabindex=\"-1\" class=\"hero") +
+            (has_shelf || compact ? " compact" : "") + "\">";
 
     if (incognito) {
         body += INCOGNITO_SVG;
         if (container)
-            body += "<div class=\"badge\">Container</div><h1 class=\"wordmark\">Separate sign-in</h1>"
-                    "<p class=\"tagline\">This tab and its pop-ups share their own temporary cookies. "
-                    "Close them all to clear this container.</p>";
+            body += "<div class=\"badge\">" + html_escape(kite_tr("Container")) + "</div><h1 class=\"wordmark\">" +
+                    html_escape(kite_tr("Separate sign-in")) + "</h1><p class=\"tagline\">" +
+                    html_escape(kite_tr("This tab and its pop-ups share their own temporary cookies. Close them all to clear this container.")) +
+                    "</p>";
         else
-            body += "<div class=\"badge\">Incognito</div><h1 class=\"wordmark\">You're incognito</h1>"
-                    "<p class=\"tagline\">Incognito tabs share cookies until you close the last incognito tab.</p>";
+            body += "<div class=\"badge\">" + html_escape(kite_tr("Incognito")) + "</div><h1 class=\"wordmark\">" +
+                    html_escape(kite_tr("You're incognito")) + "</h1><p class=\"tagline\">" +
+                    html_escape(kite_tr("Incognito tabs share cookies until you close the last incognito tab.")) +
+                    "</p>";
         body += search_form();
-        body += "<div class=\"panel privacy-card\"><p><strong>Private by default.</strong></p>"
-                "<ul class=\"plain\">"
-                "<li>History, bookmarks and session state are not saved from this tab.</li>"
-                "<li>Permission decisions and per-site zoom are not remembered.</li>"
-                "<li>Downloaded files you choose to keep are saved to disk.</li>"
-                "</ul></div>";
+        body += "<div class=\"panel privacy-card\"><p><strong>" + html_escape(kite_tr("Private by default.")) +
+                "</strong></p><ul class=\"plain\"><li>" +
+                html_escape(kite_tr("History, bookmarks and session state are not saved from this tab.")) + "</li><li>" +
+                html_escape(kite_tr("Permission decisions and per-site zoom are not remembered.")) + "</li><li>" +
+                html_escape(kite_tr("Downloaded files you choose to keep are saved to disk.")) + "</li></ul></div>";
         body += "</main>";
         body += SEARCH_JS;
-        return page_shell(container ? "New container tab" : "New incognito tab", body, "newtab-page incognito-page", true);
+        return page_shell(container ? kite_tr("New container tab") : kite_tr("New incognito tab"), body,
+                          "newtab-page incognito-page", true);
     }
 
     if (settings_newtab_clock())
         body += newtab_clock_widget();
     body += "<div class=\"start-brand\">" + std::string(KITE_MARK_SVG) +
-            "<h1 class=\"wordmark\">Kite</h1></div>";
+            "<h1 class=\"wordmark\">" + html_escape(kite_tr("Kite")) + "</h1></div>";
     std::string greeting = settings_newtab_greeting();
     if (!greeting.empty())
         body += "<p class=\"newtab-greeting\">" + html_escape(greeting) + "</p>";
@@ -2146,16 +2195,18 @@ static std::string newtab_page(bool incognito, bool container, const std::string
         body += "<div class=\"newtab-notice\">" + notice + "</div>";
     body += pinned_links_section(dark);
     body += newtab_links_section(dark);
-    body += "<div class=\"newtab-tools\"><a href=\"kite://settings\">Customize start page</a>"
+    body += "<div class=\"newtab-tools\"><a href=\"kite://settings\">" +
+            html_escape(kite_tr("Customize start page")) + "</a>"
             "<a href=\"kite://newtab/layout?compact=" +
-            std::string(compact ? "0" : "1") + "\">" + (compact ? "Expanded layout" : "Compact layout") +
+            std::string(compact ? "0" : "1") + "\">" +
+            html_escape(compact ? kite_tr("Expanded layout") : kite_tr("Compact layout")) +
             "</a></div>";
     body += "</main>";
 
     if (has_shelf) {
         body += "<section class=\"shelf\">";
-        body += newtab_panel("Recent", recent, "kite://history", dark);
-        body += newtab_panel("Bookmarks", bookmarks, "kite://bookmarks", dark);
+        body += newtab_panel(kite_tr("Recent"), recent, "kite://history", dark, true);
+        body += newtab_panel(kite_tr("Bookmarks"), bookmarks, "kite://bookmarks", dark, false);
         body += "</section>";
     }
 
@@ -2209,7 +2260,7 @@ static std::string newtab_page(bool incognito, bool container, const std::string
         body_class += " compact-layout";
     if (custom_bg)
         body_class += " custom-bg";
-    return page_shell("New tab", body, body_class, false);
+    return page_shell(kite_tr("New tab"), body, body_class, false);
 }
 
 static const char *COLLECTION_FILTER = R"HTML(
@@ -2249,10 +2300,12 @@ document.addEventListener('DOMContentLoaded', () => {
 static std::string history_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "History",
+            kite_tr("History"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>History</h1></div>"
-                "<div class=\"empty-state\">History is unavailable in incognito tabs.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("History")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("History is unavailable in incognito tabs.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -2260,27 +2313,31 @@ static std::string history_page(bool incognito, const std::string &path, const g
     std::string notice;
     if (path == "/clear") {
         history_clear();
-        notice = "<div class=\"notice\">History cleared.</div>";
+        notice = notice_box(html_escape(kite_tr("History cleared.")));
     } else if (path == "/remove") {
         std::string url = query_param(query, "url");
         if (!url.empty()) {
             history_delete_url(url.c_str());
-            notice = "<div class=\"notice\">Removed that page from history.</div>";
+            notice = notice_box(html_escape(kite_tr("Removed that page from history.")));
         }
     }
 
     std::vector<HistoryEntry> entries = history_recent(200);
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>History";
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("History"));
     if (!entries.empty())
-        body += "<span class=\"count\">" + std::to_string(entries.size()) + " pages</span>";
+        body += "<span class=\"count\">" + std::to_string(entries.size()) + " " +
+                html_escape(kite_tr("pages")) + "</span>";
     body += "</h1>";
     if (!entries.empty())
-        body += "<a class=\"danger-link\" href=\"kite://history/clear\">Clear all history</a>";
+        body += "<a class=\"danger-link\" href=\"kite://history/clear\">" +
+                html_escape(kite_tr("Clear all history")) + "</a>";
     body += "</div>" + notice;
 
     if (entries.empty()) {
-        body += "<div class=\"empty-state\">No history yet. Browse the web and pages will show up here.</div>";
+        body += "<div class=\"empty-state\">" +
+                html_escape(kite_tr("No history yet. Browse the web and pages will show up here.")) + "</div>";
     } else {
         body += COLLECTION_FILTER;
         body += "<div class=\"panel\"><ul class=\"list\">";
@@ -2289,9 +2346,10 @@ static std::string history_page(bool incognito, const std::string &path, const g
         body += "</ul></div>";
     }
     body += "</main>";
-    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
-            "<a href=\"kite://bookmarks\">Bookmarks</a><span>Kite Browser</span></footer>";
-    return page_shell("History", body, "content-page", false);
+    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
+            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) + "</a><span>" +
+            html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("History"), body, "content-page", false);
 }
 
 static void append_bookmark_preview(GtkTreeStore *rows, GtkTreeIter *parent,
@@ -2395,9 +2453,9 @@ static std::string bookmark_transfer(bool importing) {
         }
     }
 
-    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"><head><meta charset=\"utf-8\">"
            "<meta http-equiv=\"refresh\" content=\"0; url=" +
-           url + "\"><title>Bookmarks</title><script>window.location.replace('" + url +
+           url + "\"><title>" + html_escape(kite_tr("Bookmarks")) + "</title><script>window.location.replace('" + url +
            "');</script></head><body></body></html>";
 }
 
@@ -2407,7 +2465,7 @@ static std::string bookmark_tree_rows(const std::vector<BookmarkNode> &nodes, bo
         if (node.url.empty()) {
             html += "<li class=\"bookmark-folder\"><details><summary>" + html_escape(node.title) + "</summary>";
             if (node.children.empty())
-                html += "<p class=\"empty\">Empty folder</p>";
+                html += "<p class=\"empty\">" + html_escape(kite_tr("Empty folder")) + "</p>";
             else
                 html += bookmark_tree_rows(node.children, dark, count);
             html += "</details></li>";
@@ -2423,16 +2481,18 @@ static std::string bookmark_tree_rows(const std::vector<BookmarkNode> &nodes, bo
 }
 
 static std::string reading_page(bool incognito, const std::string &path, const char *query) {
-    std::string body = topbar(incognito) + "<main class=\"content\"><h1>Reading list</h1>";
+    std::string body = topbar(incognito) + "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><h1>" +
+                       html_escape(kite_tr("Reading list")) + "</h1>";
     if (incognito)
-        return page_shell("Reading list", body + "<p>Open your reading list in a regular tab.</p></main>",
+        return page_shell(kite_tr("Reading list"),
+                          body + "<p>" + html_escape(kite_tr("Open your reading list in a regular tab.")) + "</p></main>",
                           "content-page incognito-page", true);
-    if (path == "/remove" && confirm_destructive_action("Remove from reading list?",
-                                                        "This removes the saved notes and highlights too."))
+    if (path == "/remove" && confirm_destructive_action(kite_tr("Remove from reading list?"),
+                                                        kite_tr("This removes the saved notes and highlights too.")))
         reading_remove(query_param(query, "url"));
     auto items = reading_list();
     if (items.empty())
-        body += "<p>Press Ctrl+Alt+R on an article to save it with notes or selected text.</p>";
+        body += "<p>" + html_escape(kite_tr("Press Ctrl+Alt+R on an article to save it with notes or selected text.")) + "</p>";
     for (const auto &item : items) {
         body += "<section class=\"settings-card\"><h2><a href=\"" + html_escape(item.url) + "\">" +
                 html_escape(item.title) + "</a></h2>";
@@ -2441,18 +2501,20 @@ static std::string reading_page(bool incognito, const std::string &path, const c
                     "padding-left:12px\">" + html_escape(quote) + "</blockquote>";
         body += "<p style=\"white-space:pre-wrap;overflow-wrap:anywhere\">" + html_escape(item.note) +
                 "</p><a class=\"btn danger\" href=\"" + html_escape(remove_href("reading", item.url)) +
-                "\">Remove</a></section>";
+                "\">" + html_escape(kite_tr("Remove")) + "</a></section>";
     }
-    return page_shell("Reading list", body + "</main>", "content-page", false);
+    return page_shell(kite_tr("Reading list"), body + "</main>", "content-page", false);
 }
 
 static std::string bookmarks_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "Bookmarks",
+            kite_tr("Bookmarks"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>Bookmarks</h1></div>"
-                "<div class=\"empty-state\">Bookmarks are unavailable in incognito tabs.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Bookmarks")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Bookmarks are unavailable in incognito tabs.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -2464,13 +2526,14 @@ static std::string bookmarks_page(bool incognito, const std::string &path, const
     if (path == "/remove") {
         std::string url = query_param(query, "url");
         if (!url.empty() && bookmark_remove(url.c_str()))
-            notice = "<div class=\"notice\">Bookmark removed.</div>";
+            notice = notice_box(html_escape(kite_tr("Bookmark removed.")));
     } else {
         std::string imported = query_param(query, "imported");
         if (!imported.empty() && imported.find_first_not_of("0123456789") == std::string::npos)
-            notice = "<div class=\"notice\">Imported " + imported + " new bookmark(s).</div>";
+            notice = notice_box(html_escape(kite_tr("Imported")) + " " + imported + " " +
+                                html_escape(kite_tr("new bookmark(s).")));
         else if (query_param(query, "exported") == "1")
-            notice = "<div class=\"notice\">Bookmarks exported.</div>";
+            notice = notice_box(html_escape(kite_tr("Bookmarks exported.")));
     }
 
     if (path == "/remove")
@@ -2479,21 +2542,26 @@ static std::string bookmarks_page(bool incognito, const std::string &path, const
     size_t count = 0;
     std::string rows = nodes.empty() ? "" : bookmark_tree_rows(nodes, dark, count);
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>Bookmarks";
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Bookmarks"));
     if (count > 0)
-        body += "<span class=\"count\">" + std::to_string(count) + " saved</span>";
-    body += "</h1><div class=\"page-actions\"><a class=\"btn\" href=\"kite://bookmarks/import\">Import HTML</a>"
-            "<a class=\"btn\" href=\"kite://bookmarks/export\">Export HTML</a></div></div>" + notice;
+        body += "<span class=\"count\">" + std::to_string(count) + " " + html_escape(kite_tr("saved")) + "</span>";
+    body += "</h1><div class=\"page-actions\"><a class=\"btn\" href=\"kite://bookmarks/import\">" +
+            html_escape(kite_tr("Import HTML")) + "</a>"
+            "<a class=\"btn\" href=\"kite://bookmarks/export\">" +
+            html_escape(kite_tr("Export HTML")) + "</a></div></div>" + notice;
     if (nodes.empty()) {
-        body += "<div class=\"empty-state\">No bookmarks yet. Press Ctrl+D on a page to save it.</div>";
+        body += "<div class=\"empty-state\">" +
+                html_escape(kite_tr("No bookmarks yet. Press Ctrl+D on a page to save it.")) + "</div>";
     } else {
         body += COLLECTION_FILTER;
         body += "<div class=\"panel\">" + rows + "</div>";
     }
     body += "</main>";
-    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
-            "<a href=\"kite://history\">History</a><span>Kite Browser</span></footer>";
-    return page_shell("Bookmarks", body, "content-page", false);
+    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
+            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) + "</a><span>" +
+            html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Bookmarks"), body, "content-page", false);
 }
 
 static std::string extension_action_href(const char *action, const std::string &id) {
@@ -2504,31 +2572,32 @@ static std::string pending_extension_notice;
 static std::string pending_extension_message;
 
 static std::string extensions_redirect_page() {
-    return "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) +
+           "\"><head><meta charset=\"utf-8\">"
            "<meta http-equiv=\"refresh\" content=\"0; url=kite://extensions\">"
-           "<title>Extensions</title>"
+           "<title>" + html_escape(kite_tr("Extensions")) + "</title>"
            "<script>window.location.replace('kite://extensions');</script>"
            "</head><body></body></html>";
 }
 
 static std::string extension_notice_html(const std::string &code, const std::string &message) {
     if (code == "installed")
-        return "<div class=\"notice\">Extension installed and enabled.</div>";
+        return notice_box(html_escape(kite_tr("Extension installed and enabled.")));
     if (code == "install_failed")
-        return "<div class=\"notice\">Could not install that folder: " +
-               html_escape(message.empty() ? "unknown error" : message) + "</div>";
+        return notice_box(html_escape(kite_tr("Could not install that folder:")) + " " +
+                          html_escape(message.empty() ? kite_tr("unknown error") : message));
     if (code == "enabled")
-        return "<div class=\"notice\">Extension enabled.</div>";
+        return notice_box(html_escape(kite_tr("Extension enabled.")));
     if (code == "disabled")
-        return "<div class=\"notice\">Extension disabled.</div>";
+        return notice_box(html_escape(kite_tr("Extension disabled.")));
     if (code == "change_failed")
-        return "<div class=\"notice\">Could not change that extension.</div>";
+        return notice_box(html_escape(kite_tr("Could not change that extension.")));
     if (code == "removed")
-        return "<div class=\"notice\">Extension removed.</div>";
+        return notice_box(html_escape(kite_tr("Extension removed.")));
     if (code == "remove_failed")
-        return "<div class=\"notice\">Could not remove that extension.</div>";
+        return notice_box(html_escape(kite_tr("Could not remove that extension.")));
     if (code == "reloaded")
-        return "<div class=\"notice\">Extensions reloaded.</div>";
+        return notice_box(html_escape(kite_tr("Extensions reloaded.")));
     return "";
 }
 
@@ -2555,10 +2624,12 @@ static const char *EXTENSION_EXAMPLE = R"JSON(my-extension/
 static std::string extensions_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "Extensions",
+            kite_tr("Extensions"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>Extensions</h1></div>"
-                "<div class=\"empty-state\">Extensions are managed from a normal Kite tab.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Extensions")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Extensions are managed from a normal Kite tab.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -2568,9 +2639,9 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         bool installed = false;
         bool chose_folder = false;
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose an extension folder", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
-            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Cancel", GTK_RESPONSE_CANCEL, "Install", GTK_RESPONSE_ACCEPT,
-            nullptr);
+            kite_tr("Choose an extension folder"), browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
+            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, kite_tr("Cancel"), GTK_RESPONSE_CANCEL, kite_tr("Install"),
+            GTK_RESPONSE_ACCEPT, nullptr);
         gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
         if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
             chose_folder = true;
@@ -2596,10 +2667,11 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         bool installed = false;
         bool chose_file = false;
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose an extension .zip archive", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
-            GTK_FILE_CHOOSER_ACTION_OPEN, "Cancel", GTK_RESPONSE_CANCEL, "Install", GTK_RESPONSE_ACCEPT, nullptr);
+            kite_tr("Choose an extension .zip archive"),
+            browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr, GTK_FILE_CHOOSER_ACTION_OPEN,
+            kite_tr("Cancel"), GTK_RESPONSE_CANCEL, kite_tr("Install"), GTK_RESPONSE_ACCEPT, nullptr);
         GtkFileFilter *filter = gtk_file_filter_new();
-        gtk_file_filter_set_name(filter, "Extension archives (*.zip)");
+        gtk_file_filter_set_name(filter, kite_tr("Extension archives (*.zip)"));
         gtk_file_filter_add_pattern(filter, "*.zip");
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
         gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
@@ -2665,20 +2737,26 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
     }
 
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>Extensions";
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Extensions"));
     if (!extensions.empty()) {
-        body += "<span class=\"count\">" + std::to_string(extensions.size()) + " installed &middot; " +
-                std::to_string(enabled_count) + " enabled</span>";
+        body += "<span class=\"count\">" + std::to_string(extensions.size()) + " " +
+                html_escape(kite_tr("installed")) + " &middot; " +
+                std::to_string(enabled_count) + " " + html_escape(kite_tr("enabled")) + "</span>";
     }
     body += "</h1><div class=\"page-actions\">"
-            "<a class=\"btn primary\" href=\"kite://extensions/install\">Install from folder</a>"
-            "<a class=\"btn\" href=\"kite://extensions/install-zip\">Install from .zip</a>"
-            "<a class=\"btn\" href=\"kite://extensions/reload\">Reload all</a></div></div>" +
+            "<a class=\"btn primary\" href=\"kite://extensions/install\">" +
+            html_escape(kite_tr("Install from folder")) + "</a>"
+            "<a class=\"btn\" href=\"kite://extensions/install-zip\">" +
+            html_escape(kite_tr("Install from .zip")) + "</a>"
+            "<a class=\"btn\" href=\"kite://extensions/reload\">" +
+            html_escape(kite_tr("Reload all")) + "</a></div></div>" +
             notice;
 
     if (extensions.empty()) {
-        body += "<div class=\"empty-state\">No extensions installed yet. Choose a folder that contains a "
-                "<code>manifest.json</code> to add content scripts or styles to matching pages.</div>";
+        body += "<div class=\"empty-state\">" +
+                html_escape(kite_tr("No extensions installed yet. Choose a folder that contains a manifest.json to add content scripts or styles to matching pages.")) +
+                "</div>";
     } else {
         body += "<div class=\"extensions\">";
         for (const auto &extension : extensions) {
@@ -2689,11 +2767,11 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             if (!extension.version.empty())
                 body += "<span class=\"ext-version\">v" + html_escape(extension.version) + "</span>";
             if (!extension.valid)
-                body += "<span class=\"ext-state error\">Error</span>";
+                body += "<span class=\"ext-state error\">" + html_escape(kite_tr("Error")) + "</span>";
             else if (extension.enabled)
-                body += "<span class=\"ext-state enabled\">Enabled</span>";
+                body += "<span class=\"ext-state enabled\">" + html_escape(kite_tr("Enabled")) + "</span>";
             else
-                body += "<span class=\"ext-state disabled\">Disabled</span>";
+                body += "<span class=\"ext-state disabled\">" + html_escape(kite_tr("Disabled")) + "</span>";
             body += "</div>";
 
             if (!extension.description.empty())
@@ -2757,28 +2835,27 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             body += "<div class=\"ext-actions\">";
             if (extension.enabled && extension.has_options())
                 body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("options", extension.id)) +
-                        "\">Options</a>";
+                        "\">" + html_escape(kite_tr("Options")) + "</a>";
             if (extension.valid) {
                 if (extension.enabled)
                     body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("disable", extension.id)) +
-                            "\">Disable</a>";
+                            "\">" + html_escape(kite_tr("Disable")) + "</a>";
                 else
                     body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("enable", extension.id)) +
-                            "\">Enable</a>";
+                            "\">" + html_escape(kite_tr("Enable")) + "</a>";
             }
             body += "<a class=\"btn danger\" href=\"" + html_escape(extension_action_href("remove", extension.id)) +
-                    "\" onclick=\"return confirm('Remove this extension?');\">Remove</a>";
+                    "\" onclick=\"return confirm('Remove this extension?');\">" + html_escape(kite_tr("Remove")) + "</a>";
             body += "</div></div></article>";
         }
         body += "</div>";
     }
 
-    body += "<section class=\"panel\" style=\"margin-top:18px\"><h2>Build a custom extension</h2>"
-            "<p class=\"ext-note\">Create a folder containing a <code>manifest.json</code> plus the scripts or "
-            "styles you want to inject, then choose the folder with <strong>Install from folder</strong>. Kite "
-            "copies extensions to <code>" +
-            html_escape(extensions_directory()) +
-            "</code> and can enable, disable or remove them here.</p>"
+    body += "<section class=\"panel\" style=\"margin-top:18px\"><h2>" +
+            html_escape(kite_tr("Build a custom extension")) + "</h2>"
+            "<p class=\"ext-note\">" +
+            html_escape(kite_tr("Create a folder containing a manifest.json plus the scripts or styles you want to inject, then choose the folder with Install from folder.")) +
+            " <code>" + html_escape(extensions_directory()) + "</code></p>"
             "<div class=\"code\">" +
             html_escape(EXTENSION_EXAMPLE) +
             "</div>"
@@ -2789,35 +2866,39 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             "Chrome extension surface are not available in WebKitGTK.</p></section>";
 
     body += "</main>";
-    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
-            "<a href=\"kite://history\">History</a><a href=\"kite://bookmarks\">Bookmarks</a>"
-            "<a href=\"kite://profiles\">Profiles</a><span>Kite Browser</span></footer>";
-    return page_shell("Extensions", body, "content-page", false);
+    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
+            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) +
+            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) +
+            "</a><a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) + "</a><span>" +
+            html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Extensions"), body, "content-page", false);
 }
 
 static std::string sync_redirect_page() {
-    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"><head><meta charset=\"utf-8\">"
            "<meta http-equiv=\"refresh\" content=\"0; url=kite://sync\">"
-           "<title>Sync</title>"
+           "<title>" + html_escape(kite_tr("Sync")) + "</title>"
            "<script>window.location.replace('kite://sync');</script>"
            "</head><body></body></html>";
 }
 
 static std::string settings_redirect_page(const char *notice = "saved") {
     std::string url = std::string("kite://settings?notice=") + (notice ? notice : "saved");
-    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+    return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"><head><meta charset=\"utf-8\">"
            "<meta http-equiv=\"refresh\" content=\"0; url=" +
-           url + "\"><title>Settings</title><script>window.location.replace('" + url +
+           url + "\"><title>" + html_escape(kite_tr("Settings")) + "</title><script>window.location.replace('" + url +
            "');</script></head><body></body></html>";
 }
 
 static std::string settings_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "Settings",
+            kite_tr("Settings"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>Settings</h1></div>"
-                "<div class=\"empty-state\">Search settings are managed from a normal Kite tab.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Settings")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Search settings are managed from a normal Kite tab.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -2947,25 +3028,26 @@ static std::string settings_page(bool incognito, const std::string &path, const 
     std::string notice;
     std::string notice_key = query_param(query, "notice");
     if (notice_key == "saved")
-        notice = "<div class=\"notice\">Search settings saved.</div>";
+        notice = notice_box(html_escape(kite_tr("Search settings saved.")));
     else if (notice_key == "appearance")
-        notice = "<div class=\"notice\">Appearance &amp; toolbar settings applied.</div>";
+        notice = notice_box(html_escape(kite_tr("Appearance & toolbar settings applied.")));
     else if (notice_key == "newtab")
-        notice = "<div class=\"notice\">Start-page settings saved.</div>";
+        notice = notice_box(html_escape(kite_tr("Start-page settings saved.")));
     else if (notice_key == "ai")
-        notice = "<div class=\"notice\">AI chatbot settings saved. <a href=\"kite://ai\">Open AI Chat</a></div>";
+        notice = notice_box(html_escape(kite_tr("AI chatbot settings saved.")) + " <a href=\"kite://ai\">" +
+                            html_escape(kite_tr("Open AI Chat")) + "</a>");
     else if (notice_key == "performance")
-        notice = "<div class=\"notice\">Performance settings saved.</div>";
+        notice = notice_box(html_escape(kite_tr("Performance settings saved.")));
     else if (notice_key == "default")
-        notice = "<div class=\"notice\">Asked xdg-settings to make Kite the default browser. "
-                 "The desktop environment may ask you to confirm.</div>";
+        notice = notice_box(html_escape(kite_tr("Asked xdg-settings to make Kite the default browser. The desktop environment may ask you to confirm.")));
 
     std::string current = settings_search_engine() ? settings_search_engine() : "google";
     std::string options = search_engine_options(current);
 
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>Settings</h1>"
-            "<span class=\"count\">Browser</span></div>" +
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Settings")) + "</h1>"
+            "<span class=\"count\">" + html_escape(kite_tr("Browser")) + "</span></div>" +
             notice;
 
     std::string cur_mode = settings_theme_mode() ? settings_theme_mode() : KITE_DEFAULT_THEME_MODE;
@@ -2980,108 +3062,115 @@ static std::string settings_page(bool incognito, const std::string &path, const 
     }
     auto tb_check = [](const char *id, const char *label) {
         return std::string("<label class=\"settings-check\"><input type=\"checkbox\" name=\"toolbar_") + id +
-               "\" value=\"1\"" + (settings_toolbar_button_visible(id) ? " checked" : "") + "><span>" + label +
-               "</span></label>";
+               "\" value=\"1\"" + (settings_toolbar_button_visible(id) ? " checked" : "") + "><span>" +
+               html_escape(label) + "</span></label>";
     };
-    body += "<section class=\"settings-card\" id=\"appearance-settings\"><h2>Appearance &amp; layout</h2>"
-            "<p>Customize Kite's theme, accent color, UI density, vertical tab bar, and visible toolbar buttons. "
-            "Changes apply immediately.</p>"
+    body += "<section class=\"settings-card\" id=\"appearance-settings\"><h2>" +
+            html_escape(kite_tr("Appearance & layout")) + "</h2><p>" +
+            html_escape(kite_tr("Customize Kite's theme, accent color, UI density, vertical tab bar, and visible toolbar buttons. Changes apply immediately.")) +
+            "</p>"
             "<form action=\"kite://settings/save-appearance\" method=\"get\">"
             "<div class=\"ai-settings-grid\">"
-            "<div class=\"ai-settings-field\"><label for=\"theme-mode\">Theme</label>"
+            "<div class=\"ai-settings-field\"><label for=\"theme-mode\">" + html_escape(kite_tr("Theme")) + "</label>"
             "<select id=\"theme-mode\" name=\"theme_mode\">"
-            "<option value=\"light\"" + std::string(cur_mode == "light" ? " selected" : "") + ">Light</option>"
-            "<option value=\"dark\"" + std::string(cur_mode == "dark" ? " selected" : "") + ">Dark</option>"
+            "<option value=\"light\"" + std::string(cur_mode == "light" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Light")) + "</option>"
+            "<option value=\"dark\"" + std::string(cur_mode == "dark" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Dark")) + "</option>"
             "<option value=\"system\"" + std::string(cur_mode == "system" ? " selected" : "") +
-            ">Follow desktop theme</option></select></div>"
-            "<div class=\"ai-settings-field\"><label>Accent color</label><div class=\"accent-swatches\">" +
-            swatches +
-            "</div></div>"
-            "<div class=\"ai-settings-field\"><label for=\"ui-density\">UI density</label>"
+            ">" + html_escape(kite_tr("Follow desktop theme")) + "</option></select></div>"
+            "<div class=\"ai-settings-field\"><label>" + html_escape(kite_tr("Accent color")) +
+            "</label><div class=\"accent-swatches\">" + swatches + "</div></div>"
+            "<div class=\"ai-settings-field\"><label for=\"ui-density\">" + html_escape(kite_tr("UI density")) + "</label>"
             "<select id=\"ui-density\" name=\"ui_density\">"
             "<option value=\"comfortable\"" + std::string(cur_density == "comfortable" ? " selected" : "") +
-            ">Comfortable</option>"
+            ">" + html_escape(kite_tr("Comfortable")) + "</option>"
             "<option value=\"compact\"" + std::string(cur_density == "compact" ? " selected" : "") +
-            ">Compact</option></select></div>"
+            ">" + html_escape(kite_tr("Compact")) + "</option></select></div>"
             "</div>"
             "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" "
             "name=\"vertical_tabs\" value=\"1\"" +
             std::string(settings_vertical_tabs() ? " checked" : "") +
-            "><span>Vertical tab bar on the left side (Ctrl+Shift+B)</span></label>"
-            "<div class=\"ai-settings-field\" style=\"margin-top:12px\"><label>Toolbar buttons</label>"
+            "><span>" + html_escape(kite_tr("Vertical tab bar on the left side (Ctrl+Shift+B)")) + "</span></label>"
+            "<div class=\"ai-settings-field\" style=\"margin-top:12px\"><label>" +
+            html_escape(kite_tr("Toolbar buttons")) + "</label>"
             "<div class=\"toolbar-checks\">" +
-            tb_check("reader", "Reader mode") + tb_check("ai", "AI sidebar") + tb_check("split", "Split view") +
-            tb_check("extensions", "Extensions") + tb_check("downloads", "Downloads") +
-            tb_check("tools", "Screenshot &amp; print") + tb_check("dark", "Dark mode toggle") +
+            tb_check("reader", kite_tr("Reader mode")) + tb_check("ai", kite_tr("AI sidebar")) +
+            tb_check("split", kite_tr("Split view")) + tb_check("extensions", kite_tr("Extensions")) +
+            tb_check("downloads", kite_tr("Downloads")) + tb_check("tools", kite_tr("Screenshot & print")) +
+            tb_check("dark", kite_tr("Dark mode toggle")) +
             "</div></div>"
             "<div class=\"profile-actions\" style=\"margin-top:12px\">"
-            "<button class=\"btn primary\" type=\"submit\">Apply appearance</button>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Apply appearance")) + "</button>"
             "</div></form></section>";
 
-    body += "<section class=\"settings-card\"><h2>Search engine</h2>"
-            "<p>Kite uses this engine when you type a query in the address bar or on the start page.</p>"
-            "<form action=\"kite://settings/save\" method=\"get\">"
-            "<div class=\"settings-form\"><select name=\"engine\">" +
-            options +
-            "</select><button class=\"btn primary\" type=\"submit\">Save</button></div>"
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Search engine")) + "</h2><p>" +
+            html_escape(kite_tr("Kite uses this engine when you type a query in the address bar or on the start page.")) +
+            "</p><form action=\"kite://settings/save\" method=\"get\">"
+            "<div class=\"settings-form\"><select name=\"engine\" aria-label=\"" +
+            html_escape(kite_tr("Search engine")) + "\">" + options +
+            "</select><button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save")) + "</button></div>"
             "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" "
             "name=\"google_fallback\" value=\"1\"" +
             std::string(settings_google_fallback() ? " checked" : "") +
-            "><span>Automatically retry blocked Google searches with DuckDuckGo.</span></label>"
-            "</form></section>";
+            "><span>" + html_escape(kite_tr("Automatically retry blocked Google searches with DuckDuckGo.")) +
+            "</span></label></form></section>";
 
     const gchar *background = settings_newtab_background();
     std::vector<NewTabLink> quick_links = settings_newtab_links();
     std::string units = settings_newtab_weather_units() ? settings_newtab_weather_units() : "celsius";
-    body += "<section class=\"settings-card\"><h2>Start page</h2>"
-            "<p>Personalise kite://newtab with a background image, a live clock, current weather and your own "
-            "quick links. Pinned shortcuts saved on the start page are separate from these custom links.</p>"
-            "<form action=\"kite://settings/save-newtab\" method=\"get\">"
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Start page")) + "</h2><p>" +
+            html_escape(kite_tr("Personalise kite://newtab with a background image, a live clock, current weather and your own quick links. Pinned shortcuts saved on the start page are separate from these custom links.")) +
+            "</p><form action=\"kite://settings/save-newtab\" method=\"get\">"
             "<div class=\"settings-form wide\"><input type=\"text\" name=\"background\" value=\"" +
             html_escape(background ? background : "") +
-            "\" placeholder=\"Image URL or file path (optional)\" autocomplete=\"off\">"
-            "<a class=\"btn\" href=\"kite://settings/newtab-bg-choose\">Browse…</a>"
-            "<button class=\"btn primary\" type=\"submit\">Save start page</button></div>"
+            "\" placeholder=\"" + html_escape(kite_tr("Image URL or file path (optional)")) + "\" autocomplete=\"off\">"
+            "<a class=\"btn\" href=\"kite://settings/newtab-bg-choose\">" + html_escape(kite_tr("Browse…")) + "</a>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save start page")) + "</button></div>"
             "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" "
-            "name=\"remove_background\" value=\"1\"><span>Remove the background image</span></label>"
+            "name=\"remove_background\" value=\"1\"><span>" +
+            html_escape(kite_tr("Remove the background image")) + "</span></label>"
             "<div class=\"ai-settings-grid\" style=\"margin-top:10px\">"
-            "<div class=\"ai-settings-field\"><label for=\"bg-opacity\">Wallpaper overlay opacity (" +
+            "<div class=\"ai-settings-field\"><label for=\"bg-opacity\">" +
+            html_escape(kite_tr("Wallpaper overlay opacity")) + " (" +
             std::to_string(settings_newtab_bg_opacity()) + "%)</label>"
             "<input id=\"bg-opacity\" type=\"range\" min=\"0\" max=\"95\" name=\"background_opacity\" value=\"" +
             std::to_string(settings_newtab_bg_opacity()) + "\"></div>"
-            "<div class=\"ai-settings-field\"><label for=\"bg-blur\">Wallpaper blur (" +
+            "<div class=\"ai-settings-field\"><label for=\"bg-blur\">" +
+            html_escape(kite_tr("Wallpaper blur")) + " (" +
             std::to_string(settings_newtab_bg_blur()) + " px)</label>"
             "<input id=\"bg-blur\" type=\"range\" min=\"0\" max=\"24\" name=\"background_blur\" value=\"" +
             std::to_string(settings_newtab_bg_blur()) + "\"></div>"
-            "<div class=\"ai-settings-field\"><label for=\"newtab-greeting\">Custom greeting (optional)</label>"
+            "<div class=\"ai-settings-field\"><label for=\"newtab-greeting\">" +
+            html_escape(kite_tr("Custom greeting (optional)")) + "</label>"
             "<input id=\"newtab-greeting\" type=\"text\" name=\"greeting\" value=\"" +
             html_escape(settings_newtab_greeting()) +
             "\" placeholder=\"e.g. Welcome back!\" autocomplete=\"off\"></div></div>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"clock\" value=\"1\"" +
             std::string(settings_newtab_clock() ? " checked" : "") +
-            "><span>Show a clock and today's date</span></label>"
+            "><span>" + html_escape(kite_tr("Show a clock and today's date")) + "</span></label>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"compact\" value=\"1\"" +
             std::string(settings_newtab_compact() ? " checked" : "") +
-            "><span>Use the compact layout (mark, search box and links close together)</span></label>"
+            "><span>" + html_escape(kite_tr("Use the compact layout (mark, search box and links close together)")) +
+            "</span></label>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"weather\" value=\"1\"" +
             std::string(settings_newtab_weather() ? " checked" : "") +
-            "><span>Show current weather from Open-Meteo</span></label>"
+            "><span>" + html_escape(kite_tr("Show current weather from Open-Meteo")) + "</span></label>"
             "<div class=\"settings-form wide\" style=\"margin-top:10px\">"
             "<input type=\"text\" name=\"weather_city\" value=\"" +
             html_escape(settings_newtab_weather_city()) +
-            "\" placeholder=\"City for the weather widget\" autocomplete=\"off\">"
+            "\" placeholder=\"" + html_escape(kite_tr("City for the weather widget")) + "\" autocomplete=\"off\">"
             "<select name=\"weather_units\"><option value=\"celsius\"" +
             std::string(units == "fahrenheit" ? "" : " selected") +
-            ">Celsius</option><option value=\"fahrenheit\"" +
+            ">" + html_escape(kite_tr("Celsius")) + "</option><option value=\"fahrenheit\"" +
             std::string(units == "fahrenheit" ? " selected" : "") +
-            ">Fahrenheit</option></select><span></span></div>"
+            ">" + html_escape(kite_tr("Fahrenheit")) + "</option></select><span></span></div>"
             "</form></section>";
 
-    body += "<section class=\"settings-card\"><h2>Start-page quick links</h2>"
-            "<p>Up to " + std::to_string(KITE_MAX_NEWTAB_LINKS) +
-            " custom shortcuts appear below the pinned shortcuts on the start page.</p>";
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Start-page quick links")) + "</h2><p>" +
+            html_escape(kite_tr("Custom shortcuts appear below the pinned shortcuts on the start page.")) + "</p>";
     if (quick_links.empty()) {
-        body += "<p class=\"ext-meta\">No custom quick links yet.</p>";
+        body += "<p class=\"ext-meta\">" + html_escape(kite_tr("No custom quick links yet.")) + "</p>";
     } else {
         body += "<div class=\"quicklink-list\">";
         for (const auto &link : quick_links) {
@@ -3089,23 +3178,24 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             body += "<div class=\"quicklink-row\"><span class=\"quicklink-name\">" + html_escape(label) +
                     "</span><span class=\"quicklink-url\">" + html_escape(link.url) +
                     "</span><a class=\"btn danger\" href=\"kite://settings/link-remove?url=" +
-                    escape_query_value(link.url) + "\">Remove</a></div>";
+                    escape_query_value(link.url) + "\">" + html_escape(kite_tr("Remove")) + "</a></div>";
         }
         body += "</div>";
     }
     if ((int)quick_links.size() < KITE_MAX_NEWTAB_LINKS) {
         body += "<form class=\"settings-form wide\" action=\"kite://settings/link-add\" method=\"get\">"
-                "<input type=\"text\" name=\"title\" placeholder=\"Title (optional)\" autocomplete=\"off\">"
+                "<input type=\"text\" name=\"title\" placeholder=\"" + html_escape(kite_tr("Title (optional)")) +
+                "\" autocomplete=\"off\">"
                 "<input type=\"text\" name=\"url\" placeholder=\"https://example.com\" required "
-                "autocomplete=\"off\"><button class=\"btn primary\" type=\"submit\">Add link</button></form>";
+                "autocomplete=\"off\"><button class=\"btn primary\" type=\"submit\">" +
+                html_escape(kite_tr("Add link")) + "</button></form>";
     }
     body += "</section>";
 
-    body += "<section class=\"settings-card\"><h2>Default browser</h2>"
-            "<p>Make Kite open links from other applications. This asks xdg-settings to register "
-            "<code>kite.desktop</code>; your desktop environment may show a confirmation.</p>"
-            "<a class=\"btn primary\" href=\"kite://settings/default-browser\">Set Kite as default browser</a>"
-            "</section>";
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Default browser")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Make Kite open links from other applications using xdg-settings.")) + "</p>"
+            "<a class=\"btn primary\" href=\"kite://settings/default-browser\">" +
+            html_escape(kite_tr("Set Kite as default browser")) + "</a></section>";
 
     int sleep_mins = settings_tab_sleep_minutes();
     std::string sleep_options;
@@ -3129,19 +3219,21 @@ static std::string settings_page(bool incognito, const std::string &path, const 
                          std::to_string(sleep_mins) + " minutes</option>";
     }
 
-    body += "<section class=\"settings-card\" id=\"performance-settings\"><h2>Performance</h2>"
-            "<p>Keep startup fast and memory usage low when browsing with many tabs open. Sleeping tabs "
-            "release their web process until you click them again; pinned tabs and tabs playing audio "
-            "are never put to sleep automatically.</p>"
-            "<form action=\"kite://settings/save-performance\" method=\"get\">"
+    body += "<section class=\"settings-card\" id=\"performance-settings\"><h2>" +
+            html_escape(kite_tr("Performance")) + "</h2><p>" +
+            html_escape(kite_tr("Keep startup fast and memory usage low when browsing with many tabs open. Sleeping tabs release their web process until you click them again; pinned tabs and tabs playing audio are never put to sleep automatically.")) +
+            "</p><form action=\"kite://settings/save-performance\" method=\"get\">"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"lazy_restore\" value=\"1\"" +
             std::string(settings_lazy_restore() ? " checked" : "") +
-            "><span>Lazy session restore (load restored background tabs only when clicked)</span></label>"
+            "><span>" + html_escape(kite_tr("Lazy session restore (load restored background tabs only when clicked)")) +
+            "</span></label>"
             "<div class=\"ai-settings-field\" style=\"margin-top:10px\">"
-            "<label for=\"tab-sleep-minutes\">Sleep inactive background tabs after</label>"
+            "<label for=\"tab-sleep-minutes\">" +
+            html_escape(kite_tr("Sleep inactive background tabs after")) + "</label>"
             "<div class=\"settings-form\"><select id=\"tab-sleep-minutes\" name=\"tab_sleep_minutes\">" +
             sleep_options +
-            "</select><button class=\"btn primary\" type=\"submit\">Save performance</button></div></div>"
+            "</select><button class=\"btn primary\" type=\"submit\">" +
+            html_escape(kite_tr("Save performance")) + "</button></div></div>"
             "</form></section>";
 
     std::string ai_provider = settings_ai_provider() ? settings_ai_provider() : KITE_DEFAULT_AI_PROVIDER;
@@ -3175,34 +3267,38 @@ static std::string settings_page(bool incognito, const std::string &path, const 
     }
     ai_presets_js += "}";
 
-    body += "<section class=\"settings-card\" id=\"ai-settings\"><h2>AI chatbot</h2>"
+    body += "<section class=\"settings-card\" id=\"ai-settings\"><h2>" + html_escape(kite_tr("AI chatbot")) + "</h2>"
             "<p>Configure the free OpenAI-compatible AI assistant at <a href=\"kite://ai\">kite://ai</a>. "
             "Defaults to <strong>Groq (Free Tier)</strong> for fast inference (get a free key at "
             "<code>console.groq.com</code>), or switch to local <strong>Ollama</strong> or another provider.</p>"
             "<form action=\"kite://settings/save-ai\" method=\"get\">"
             "<div class=\"ai-settings-grid\">"
-            "<div class=\"ai-settings-field\"><label for=\"ai-provider\">Provider preset</label>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-provider\">" +
+            html_escape(kite_tr("Provider preset")) + "</label>"
             "<select id=\"ai-provider\" name=\"provider\">" +
             ai_options +
             "</select><p class=\"ai-hint\" id=\"ai-provider-hint\">" + html_escape(active_preset.hint) +
             "</p></div>"
-            "<div class=\"ai-settings-field\"><label for=\"ai-endpoint\">Endpoint URL</label>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-endpoint\">" +
+            html_escape(kite_tr("Endpoint URL")) + "</label>"
             "<input id=\"ai-endpoint\" type=\"text\" name=\"endpoint\" value=\"" +
             html_escape(settings_ai_endpoint()) +
             "\" placeholder=\"https://api.groq.com/openai/v1/chat/completions\" autocomplete=\"off\"></div>"
-            "<div class=\"ai-settings-field\"><label for=\"ai-model\">Model</label>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-model\">" +
+            html_escape(kite_tr("Model")) + "</label>"
             "<input id=\"ai-model\" type=\"text\" name=\"model\" value=\"" +
             html_escape(settings_ai_model()) +
             "\" placeholder=\"openai/gpt-oss-20b\" autocomplete=\"off\"></div>"
-            "<div class=\"ai-settings-field\"><label for=\"ai-api-key\">API key (optional for Ollama)</label>"
+            "<div class=\"ai-settings-field\"><label for=\"ai-api-key\">" +
+            html_escape(kite_tr("API key (optional for Ollama)")) + "</label>"
             "<input id=\"ai-api-key\" type=\"password\" name=\"api_key\" value=\"" +
             html_escape(settings_ai_api_key()) +
             "\" placeholder=\"Paste free API key (or set GROQ_API_KEY; leave empty for Ollama)\" "
             "autocomplete=\"off\"></div>"
             "</div>"
             "<div class=\"profile-actions\" style=\"margin-top:12px\">"
-            "<button class=\"btn primary\" type=\"submit\">Save AI settings</button>"
-            "<a class=\"btn\" href=\"kite://ai\">Open AI Chat</a>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save AI settings")) + "</button>"
+            "<a class=\"btn\" href=\"kite://ai\">" + html_escape(kite_tr("Open AI Chat")) + "</a>"
             "</div></form>"
             "<script>(function(){var presets=" +
             ai_presets_js +
@@ -3215,26 +3311,27 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             "var p=presets[sel.value];if(!p)return;"
             "ep.value=p.endpoint;md.value=p.model;if(hint)hint.textContent=p.hint;"
             "});})();</script></section>";
-    body += "<section class=\"settings-card\"><h2>About the Google fallback</h2>"
-            "<p>Google sometimes treats automated WebKit browsers as suspicious and redirects a search to "
-            "<code>/sorry/</code>. By default Kite asks before sending the blocked query to DuckDuckGo. "
-            "You can stay on Google, retry once, or enable automatic retries "
-            "for future blocked searches.</p></section>";
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("About the Google fallback")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Google sometimes treats automated WebKit browsers as suspicious and redirects a search to /sorry/. By default Kite asks before sending the blocked query to DuckDuckGo. You can stay on Google, retry once, or enable automatic retries for future blocked searches.")) + "</p></section>";
     body += "</main>";
-    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">Kite start page</a>"
-            "<a href=\"kite://history\">History</a><a href=\"kite://bookmarks\">Bookmarks</a>"
-            "<a href=\"kite://profiles\">Profiles</a><a href=\"kite://sync\">Sync</a>"
-            "<span>Kite Browser</span></footer>";
-    return page_shell("Settings", body, "content-page", false);
+    body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
+            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) +
+            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) +
+            "</a><a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) +
+            "</a><a href=\"kite://sync\">" + html_escape(kite_tr("Sync")) + "</a><span>" +
+            html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Settings"), body, "content-page", false);
 }
 
 static std::string profiles_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "Profiles",
+            kite_tr("Profiles"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>Profiles</h1></div>"
-                "<div class=\"empty-state\">Profiles are managed from a normal Kite tab.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Profiles")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Profiles are managed from a normal Kite tab.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -3244,75 +3341,81 @@ static std::string profiles_page(bool incognito, const std::string &path, const 
         std::string error;
         std::string new_id;
         if (name.empty()) {
-            notice = "<div class=\"notice\">Enter a name for the new profile.</div>";
+            notice = notice_box(html_escape(kite_tr("Enter a name for the new profile.")));
         } else if (profile_create(name.c_str(), &error, &new_id)) {
-            notice = "<div class=\"notice\">Created profile <strong>" + html_escape(name) +
-                     "</strong>. Switch to it when you are ready.</div>";
+            notice = notice_box(html_escape(kite_tr("Created profile")) + " <strong>" + html_escape(name) +
+                                "</strong>. " + html_escape(kite_tr("Switch to it when you are ready.")));
         } else {
-            notice = "<div class=\"notice\">Could not create that profile" +
-                     (error.empty() ? "." : ": " + html_escape(error)) + "</div>";
+            notice = notice_box(html_escape(kite_tr("Could not create that profile")) +
+                                (error.empty() ? "." : ": " + html_escape(error)));
         }
     } else if (path == "/rename") {
         std::string id = query_param(query, "id");
         std::string name = query_param(query, "name");
         std::string error;
         if (id.empty() || name.empty()) {
-            notice = "<div class=\"notice\">Choose a profile and enter a new name.</div>";
+            notice = notice_box(html_escape(kite_tr("Choose a profile and enter a new name.")));
         } else if (profile_rename(id.c_str(), name.c_str(), &error)) {
-            notice = "<div class=\"notice\">Renamed profile to <strong>" + html_escape(name) + "</strong>.</div>";
+            notice = notice_box(html_escape(kite_tr("Renamed profile to")) + " <strong>" + html_escape(name) +
+                                "</strong>.");
         } else {
-            notice = "<div class=\"notice\">Could not rename that profile" +
-                     (error.empty() ? "." : ": " + html_escape(error)) + "</div>";
+            notice = notice_box(html_escape(kite_tr("Could not rename that profile")) +
+                                (error.empty() ? "." : ": " + html_escape(error)));
         }
     } else if (path == "/delete") {
         std::string id = query_param(query, "id");
         std::string error;
         if (id.empty()) {
-            notice = "<div class=\"notice\">Choose a profile to delete.</div>";
+            notice = notice_box(html_escape(kite_tr("Choose a profile to delete.")));
         } else if (profile_delete(id.c_str(), &error)) {
-            notice = "<div class=\"notice\">Deleted that profile and its local data.</div>";
+            notice = notice_box(html_escape(kite_tr("Deleted that profile and its local data.")));
         } else {
-            notice = "<div class=\"notice\">Could not delete that profile" +
-                     (error.empty() ? "." : ": " + html_escape(error)) + "</div>";
+            notice = notice_box(html_escape(kite_tr("Could not delete that profile")) +
+                                (error.empty() ? "." : ": " + html_escape(error)));
         }
     } else if (path == "/switch") {
         std::string id = query_param(query, "id");
         if (!id.empty() && id != profile_current_id()) {
             switch_profile_and_restart(id.c_str());
             return page_shell(
-                "Switching profile",
+                kite_tr("Switching profile"),
                 topbar(false) +
-                    "<main class=\"content\"><div class=\"page-header\"><h1>Switching profile</h1></div>"
-                    "<div class=\"empty-state\">Kite is restarting with the selected profile.</div></main>",
+                    "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                    html_escape(kite_tr("Switching profile")) + "</h1></div>"
+                    "<div class=\"empty-state\">" +
+                    html_escape(kite_tr("Kite is restarting with the selected profile.")) + "</div></main>",
                 "content-page", false);
         }
-        notice = "<div class=\"notice\">That profile is already active.</div>";
+        notice = notice_box(html_escape(kite_tr("That profile is already active.")));
     } else if (path == "/guest") {
         if (profile_is_guest()) {
-            notice = "<div class=\"notice\">You are already browsing as a guest.</div>";
+            notice = notice_box(html_escape(kite_tr("You are already browsing as a guest.")));
         } else {
             switch_profile_and_restart("guest");
             return page_shell(
-                "Switching to Guest",
+                kite_tr("Switching to Guest"),
                 topbar(false) +
-                    "<main class=\"content\"><div class=\"page-header\"><h1>Switching to Guest</h1></div>"
-                    "<div class=\"empty-state\">Kite is restarting with a throwaway guest profile.</div></main>",
+                    "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                    html_escape(kite_tr("Switching to Guest")) + "</h1></div>"
+                    "<div class=\"empty-state\">" +
+                    html_escape(kite_tr("Kite is restarting with a throwaway guest profile.")) + "</div></main>",
                 "content-page", false);
         }
     }
 
     std::vector<ProfileInfo> profiles = profile_list();
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>Profiles"
-            "<span class=\"count\">" +
-            std::to_string(profiles.size()) + " available</span></h1></div>" + notice;
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Profiles")) + "<span class=\"count\">" +
+            std::to_string(profiles.size()) + " " + html_escape(kite_tr("available")) + "</span></h1></div>" + notice;
 
-    body += "<section class=\"settings-card\"><h2>Create a profile</h2>"
-            "<p>Each named profile keeps its own history, bookmarks, settings, extensions and website data. "
-            "Switching relaunches Kite.</p>"
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Create a profile")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Each named profile keeps its own history, bookmarks, settings, extensions and website data. Switching relaunches Kite.")) +
+            "</p>"
             "<form class=\"settings-form\" action=\"kite://profiles/create\" method=\"get\">"
-            "<input type=\"text\" name=\"name\" placeholder=\"Profile name\" required autocomplete=\"off\">"
-            "<button class=\"btn primary\" type=\"submit\">Create</button></form></section>";
+            "<input type=\"text\" name=\"name\" placeholder=\"" + html_escape(kite_tr("Profile name")) +
+            "\" required autocomplete=\"off\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Create")) + "</button></form></section>";
 
     body += "<div class=\"profile-list\">";
     for (const auto &profile : profiles) {
@@ -3322,26 +3425,26 @@ static std::string profiles_page(bool incognito, const std::string &path, const 
                 "</div><div class=\"profile-main\"><div class=\"profile-title\"><strong>" +
                 html_escape(profile.name) + "</strong>";
         if (profile.is_default)
-            body += "<span class=\"ext-state enabled\">Default</span>";
+            body += "<span class=\"ext-state enabled\">" + html_escape(kite_tr("Default")) + "</span>";
         if (profile.current)
-            body += "<span class=\"ext-state enabled\">Current</span>";
+            body += "<span class=\"ext-state enabled\">" + html_escape(kite_tr("Current")) + "</span>";
         body += "</div><p class=\"profile-meta\">id: " + html_escape(profile.id) + "</p>";
 
         body += "<div class=\"profile-actions\">";
         if (!profile.current) {
             body += "<a class=\"btn primary\" href=\"kite://profiles/switch?id=" + escape_query_value(profile.id) +
-                    "\">Switch</a>";
+                    "\">" + html_escape(kite_tr("Switch")) + "</a>";
         }
         if (!profile.is_default) {
             body += "<form class=\"settings-form\" action=\"kite://profiles/rename\" method=\"get\">"
                     "<input type=\"hidden\" name=\"id\" value=\"" + html_escape(profile.id) + "\">"
                     "<input type=\"text\" name=\"name\" value=\"" + html_escape(profile.name) +
                     "\" required autocomplete=\"off\">"
-                    "<button class=\"btn\" type=\"submit\">Rename</button></form>";
+                    "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Rename")) + "</button></form>";
         }
         if (!profile.is_default && !profile.current) {
             body += "<a class=\"btn danger\" href=\"kite://profiles/delete?id=" + escape_query_value(profile.id) +
-                    "\">Delete</a>";
+                    "\">" + html_escape(kite_tr("Delete")) + "</a>";
         }
         body += "</div></div></article>";
     }
@@ -3349,37 +3452,43 @@ static std::string profiles_page(bool incognito, const std::string &path, const 
     body += "<article class=\"profile-card guest-card" + std::string(profile_is_guest() ? " current" : "") +
             "\"><div class=\"ext-icon avatar-guest\">" +
             html_escape(profile_avatar_text("Guest")) +
-            "</div><div class=\"profile-main\"><div class=\"profile-title\"><strong>Guest</strong>"
-            "<span class=\"ext-state\">Temporary</span>" +
-            std::string(profile_is_guest() ? "<span class=\"ext-state enabled\">Current</span>" : "") +
-            "</div><p class=\"profile-meta\">A throwaway profile with no history, cookies or saved settings. "
-            "Everything is deleted when Kite closes.</p><div class=\"profile-actions\">" +
+            "</div><div class=\"profile-main\"><div class=\"profile-title\"><strong>" +
+            html_escape(kite_tr("Guest")) + "</strong>"
+            "<span class=\"ext-state\">" + html_escape(kite_tr("Temporary")) + "</span>" +
+            std::string(profile_is_guest() ? "<span class=\"ext-state enabled\">" + html_escape(kite_tr("Current")) + "</span>" : "") +
+            "</div><p class=\"profile-meta\">" +
+            html_escape(kite_tr("A throwaway profile with no history, cookies or saved settings. Everything is deleted when Kite closes.")) +
+            "</p><div class=\"profile-actions\">" +
             (profile_is_guest()
-                 ? "<span class=\"ext-meta\">Guest data is removed on exit.</span>"
-                 : "<a class=\"btn primary\" href=\"kite://profiles/guest\">Browse as Guest</a>") +
+                 ? "<span class=\"ext-meta\">" + html_escape(kite_tr("Guest data is removed on exit.")) + "</span>"
+                 : "<a class=\"btn primary\" href=\"kite://profiles/guest\">" +
+                   html_escape(kite_tr("Browse as Guest")) + "</a>") +
             "</div></div></article>";
     body += "</div>";
 
-    body += "<section class=\"settings-card\" style=\"margin-top:18px\"><h2>Paths</h2>"
-            "<p>Default profile data stays in the legacy Kite folders. Named profiles use isolated subfolders.</p>"
+    body += "<section class=\"settings-card\" style=\"margin-top:18px\"><h2>" + html_escape(kite_tr("Paths")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Default profile data stays in the legacy Kite folders. Named profiles use isolated subfolders.")) + "</p>"
             "<p class=\"ext-meta\">Data: <code>" +
             html_escape(profile_data_dir()) + "</code></p>"
             "<p class=\"ext-meta\">Config: <code>" +
             html_escape(profile_config_dir()) + "</code></p></section>";
 
     body += "</main><footer class=\"page-footer\">"
-            "<a href=\"kite://sync\">Sync</a><a href=\"kite://extensions\">Extensions</a>"
-            "<span>Kite Browser</span></footer>";
-    return page_shell("Profiles", body, "content-page", false);
+            "<a href=\"kite://sync\">" + html_escape(kite_tr("Sync")) +
+            "</a><a href=\"kite://extensions\">" + html_escape(kite_tr("Extensions")) + "</a>"
+            "<span>" + html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Profiles"), body, "content-page", false);
 }
 
 static std::string sync_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
         return page_shell(
-            "Sync",
+            kite_tr("Sync"),
             topbar(true) +
-                "<main class=\"content\"><div class=\"page-header\"><h1>Sync</h1></div>"
-                "<div class=\"empty-state\">Sync is managed from a normal Kite tab.</div></main>",
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Sync")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Sync is managed from a normal Kite tab.")) + "</div></main>",
             "content-page incognito-page", true);
     }
 
@@ -3393,12 +3502,12 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
         settings_set_sync_on_startup(on_startup);
         settings_set_sync_settings(include_settings);
         save_settings();
-        notice = "<div class=\"notice\">Sync settings saved.</div>";
+        notice = notice_box(html_escape(kite_tr("Sync settings saved.")));
     } else if (path == "/choose") {
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            "Choose a sync folder", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
-            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Cancel", GTK_RESPONSE_CANCEL, "Use folder", GTK_RESPONSE_ACCEPT,
-            nullptr);
+            kite_tr("Choose a sync folder"), browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
+            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, kite_tr("Cancel"), GTK_RESPONSE_CANCEL,
+            kite_tr("Use folder"), GTK_RESPONSE_ACCEPT, nullptr);
         const gchar *current = settings_sync_folder();
         if (current && *current)
             gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), current);
@@ -3417,38 +3526,38 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
     } else if (path == "/now" || path == "/encrypt" || path == "/decrypt") {
         const gchar *folder = settings_sync_folder();
         if (!folder || !*folder) {
-            notice = "<div class=\"notice\">Choose a sync folder first.</div>";
+            notice = notice_box(html_escape(kite_tr("Choose a sync folder first.")));
         } else {
             SyncResult result;
             std::string error;
             int change = path == "/encrypt" ? 1 : path == "/decrypt" ? -1 : 0;
             if (interactive_sync(&result, error, change)) {
                 refresh_bookmark_bars();
-                notice = "<div class=\"notice\">Synced with <code>" + html_escape(folder) + "</code>: " +
-                         std::to_string(result.bookmarks_added) + " bookmark(s), " +
-                         std::to_string(result.pins_added) + " pin(s), " +
-                         std::to_string(result.history_added) + " history entr" +
-                         (result.history_added == 1 ? "y" : "ies") +
-                         (result.settings_applied ? ", settings applied" : "") + ".</div>";
+                notice = notice_box(html_escape(kite_tr("Synced with")) + " <code>" + html_escape(folder) + "</code>: " +
+                                    std::to_string(result.bookmarks_added) + " bookmark(s), " +
+                                    std::to_string(result.pins_added) + " pin(s), " +
+                                    std::to_string(result.history_added) + " history entr" +
+                                    (result.history_added == 1 ? "y" : "ies") +
+                                    (result.settings_applied ? ", settings applied" : "") + ".");
             } else {
-                notice = "<div class=\"notice\">Sync failed" +
-                         (error.empty() ? "." : ": " + html_escape(error)) + "</div>";
+                notice = notice_box(html_escape(kite_tr("Sync failed")) +
+                                    (error.empty() ? "." : ": " + html_escape(error)));
             }
         }
     } else if (path == "/export") {
         const gchar *folder = settings_sync_folder();
         if (!folder || !*folder) {
-            notice = "<div class=\"notice\">Choose a sync folder first.</div>";
+            notice = notice_box(html_escape(kite_tr("Choose a sync folder first.")));
         } else {
             g_mkdir_with_parents(folder, 0700);
             gchar *path_out = g_build_filename(folder, sync_file_name(), nullptr);
             std::string error;
             if (interactive_sync(nullptr, error)) {
-                notice = "<div class=\"notice\">Exported current profile data to <code>" +
-                         html_escape(path_out) + "</code>.</div>";
+                notice = notice_box(html_escape(kite_tr("Exported current profile data to")) + " <code>" +
+                                    html_escape(path_out) + "</code>.");
             } else {
-                notice = "<div class=\"notice\">Export failed" +
-                         (error.empty() ? "." : ": " + html_escape(error)) + "</div>";
+                notice = notice_box(html_escape(kite_tr("Export failed")) +
+                                    (error.empty() ? "." : ": " + html_escape(error)));
             }
             g_free(path_out);
         }
@@ -3456,15 +3565,16 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
 
     std::string folder = settings_sync_folder() ? settings_sync_folder() : "";
     std::string body = topbar(false);
-    body += "<main class=\"content\"><div class=\"page-header\"><h1>Sync</h1>"
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Sync")) + "</h1>"
             "<div class=\"page-actions\">"
-            "<a class=\"btn\" href=\"kite://sync/choose\">Choose folder</a>"
-            "<a class=\"btn primary\" href=\"kite://sync/now\">Sync now</a>"
-            "<a class=\"btn\" href=\"kite://sync/export\">Export only</a>"
+            "<a class=\"btn\" href=\"kite://sync/choose\">" + html_escape(kite_tr("Choose folder")) + "</a>"
+            "<a class=\"btn primary\" href=\"kite://sync/now\">" + html_escape(kite_tr("Sync now")) + "</a>"
+            "<a class=\"btn\" href=\"kite://sync/export\">" + html_escape(kite_tr("Export only")) + "</a>"
             "</div></div>" +
             notice;
 
-    body += "<section class=\"settings-card\"><h2>Shared folder</h2>"
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Shared folder")) + "</h2>"
             "<p>Kite writes <code>" +
             html_escape(sync_file_name()) +
             "</code> into a folder you control. Review conflicting titles and deletions before merging. Kite keeps newest history visits "
@@ -3474,32 +3584,32 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
             "<input type=\"text\" name=\"folder\" value=\"" +
             html_escape(folder) +
             "\" placeholder=\"/path/to/shared/folder\" autocomplete=\"off\">"
-            "<button class=\"btn primary\" type=\"submit\">Save</button></div>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save")) + "</button></div>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"on_startup\" value=\"1\"" +
             std::string(settings_sync_on_startup() ? " checked" : "") +
-            "> Sync on startup</label>"
+            "> " + html_escape(kite_tr("Sync on startup")) + "</label>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"sync_settings\" value=\"1\"" +
             std::string(settings_sync_settings() ? " checked" : "") +
-            "> Include selected settings (homepage, search engine, Google fallback, dark mode, restore session, "
-            "ad blocking, tracking-parameter stripping, clear on exit)</label>"
+            "> " + html_escape(kite_tr("Include selected settings")) + "</label>"
             "</form></section>";
 
-    body += "<section class=\"settings-card\"><h2>Passphrase encryption</h2>"
-            "<p>Kite asks for the passphrase each time, including on startup. Changes take effect during sync.</p>";
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("Passphrase encryption")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Kite asks for the passphrase each time, including on startup. Changes take effect during sync.")) + "</p>";
     if (sync_encryption_enabled())
-        body += "<a class=\"btn\" href=\"kite://sync/decrypt\">Turn off encryption and sync</a>";
+        body += "<a class=\"btn\" href=\"kite://sync/decrypt\">" +
+                html_escape(kite_tr("Turn off encryption and sync")) + "</a>";
     else
-        body += "<a class=\"btn\" href=\"kite://sync/encrypt\">Encrypt and sync</a>";
+        body += "<a class=\"btn\" href=\"kite://sync/encrypt\">" +
+                html_escape(kite_tr("Encrypt and sync")) + "</a>";
     body += "</section>";
-    body += "<section class=\"settings-card\"><h2>What syncs</h2>"
-            "<p>Bookmarks, pinned links, history, homepage, search engine, Google fallback, dark mode, "
-            "restore-session, ad blocking, tracking-parameter stripping and clear-on-exit. Cookies, passwords "
-            "and extensions stay local for now.</p></section>";
+    body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("What syncs")) + "</h2>"
+            "<p>" + html_escape(kite_tr("Bookmarks, pinned links, history, homepage, search engine, Google fallback, dark mode, restore-session, ad blocking, tracking-parameter stripping and clear-on-exit. Cookies, passwords and extensions stay local for now.")) + "</p></section>";
 
     body += "</main><footer class=\"page-footer\">"
-            "<a href=\"kite://profiles\">Profiles</a><a href=\"kite://bookmarks\">Bookmarks</a>"
-            "<span>Kite Browser</span></footer>";
-    return page_shell("Sync", body, "content-page", false);
+            "<a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) +
+            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) + "</a>"
+            "<span>" + html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Sync"), body, "content-page", false);
 }
 
 static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar *query) {
@@ -3532,40 +3642,46 @@ static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar 
     if (!sidebar)
         body += topbar(incognito);
 
-    body += "<div class=\"ai-shell\">";
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"ai-shell\">";
     body += "<div class=\"ai-bar\"><div class=\"ai-bar-left\">";
     if (sidebar)
         body += std::string(KITE_MARK_SVG);
-    body += "<span class=\"ai-title\">Kite AI</span>"
+    body += "<span class=\"ai-title\">" + html_escape(kite_tr("Kite AI")) + "</span>"
             "<span class=\"ai-pill\" id=\"ai-model-pill\" title=\"" +
             html_escape(std::string(preset.label) + " — " + endpoint) + "\">" + html_escape(preset.id) + " · " +
             html_escape(model) + "</span></div><div class=\"ai-bar-actions\">"
-            "<select class=\"ai-select\" id=\"ai-persona\" title=\"AI persona\">" +
+            "<select class=\"ai-select\" id=\"ai-persona\" title=\"" + html_escape(kite_tr("AI persona")) + "\">" +
             persona_options +
             "</select>"
-            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-font-btn\" title=\"Cycle message text size\">A</button>";
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-font-btn\" title=\"" +
+            html_escape(kite_tr("Cycle message text size")) + "\">A</button>";
     if (!incognito)
-        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-btn\" title=\"Saved chats\">History</button>";
-    body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-clear\">New</button>";
+        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-btn\" title=\"" +
+                html_escape(kite_tr("Saved chats")) + "\">" + html_escape(kite_tr("History")) + "</button>";
+    body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-clear\">" + html_escape(kite_tr("New")) + "</button>";
     if (sidebar) {
-        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-expand\" title=\"Open in full tab\">Tab</button>"
-                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-settings-btn\" title=\"AI settings\">Settings</button>"
-                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-close-sidebar\" title=\"Close sidebar\">×</button>";
+        body += "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-expand\" title=\"" +
+                html_escape(kite_tr("Open in full tab")) + "\">" + html_escape(kite_tr("Tab")) + "</button>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-settings-btn\" title=\"" +
+                html_escape(kite_tr("AI settings")) + "\">" + html_escape(kite_tr("Settings")) + "</button>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-close-sidebar\" title=\"" +
+                html_escape(kite_tr("Close sidebar")) + "\">×</button>";
     } else {
-        body += "<a class=\"btn ai-btn-sm\" href=\"kite://settings\">Settings</a>";
+        body += "<a class=\"btn ai-btn-sm\" href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a>";
     }
     body += "</div></div>";
 
     if (!incognito) {
         body += "<div class=\"ai-history-drawer\" id=\"ai-history-drawer\" hidden>"
-                "<div class=\"ai-history-head\"><span>Saved conversations</span>"
-                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-close\">Close</button></div>"
+                "<div class=\"ai-history-head\"><span>" + html_escape(kite_tr("Saved conversations")) + "</span>"
+                "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-close\">" +
+                html_escape(kite_tr("Close")) + "</button></div>"
                 "<div class=\"ai-history-list\" id=\"ai-history-list\"></div></div>";
     }
 
     body += "<div class=\"ai-messages\" id=\"ai-messages\">"
             "<div class=\"ai-empty\" id=\"ai-empty\">"
-            "<h2>Ask Kite AI</h2>"
+            "<h2>" + html_escape(kite_tr("Ask Kite AI")) + "</h2>"
             "<p>" +
             (missing_key
                  ? ("Selected provider <strong>" + html_escape(preset.label) +
@@ -3579,25 +3695,33 @@ static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar 
                            html_escape(model) + "</code>."))) +
             "</p>"
             "<div class=\"ai-chips\">"
-            "<button type=\"button\" class=\"ai-chip\" data-action=\"summarize\">Summarize current page</button>"
-            "<button type=\"button\" class=\"ai-chip\" data-action=\"ask-page\">Ask about current page</button>"
-            "<button type=\"button\" class=\"ai-chip\" data-prompt=\"Explain how HTTPS works in 5 bullet points.\">Explain a topic</button>"
+            "<button type=\"button\" class=\"ai-chip\" data-action=\"summarize\">" +
+            html_escape(kite_tr("Summarize current page")) + "</button>"
+            "<button type=\"button\" class=\"ai-chip\" data-action=\"ask-page\">" +
+            html_escape(kite_tr("Ask about current page")) + "</button>"
+            "<button type=\"button\" class=\"ai-chip\" data-prompt=\"Explain how HTTPS works in 5 bullet points.\">" +
+            html_escape(kite_tr("Explain a topic")) + "</button>"
             "</div></div></div>";
 
     body += "<div class=\"ai-context-bar\" id=\"ai-context-bar\" hidden>"
             "<span class=\"ai-context-info\" id=\"ai-context-info\"></span>"
-            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-context-clear\">Remove</button>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-context-clear\">" +
+            html_escape(kite_tr("Remove")) + "</button>"
             "</div>";
 
     body += "<div class=\"ai-composer-wrap\">"
             "<div class=\"ai-page-actions\">"
-            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-summarize-btn\">Summarize page</button>"
-            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-attach-page-btn\">Ask about page</button>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-summarize-btn\">" +
+            html_escape(kite_tr("Summarize page")) + "</button>"
+            "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-attach-page-btn\">" +
+            html_escape(kite_tr("Ask about page")) + "</button>"
             "</div>"
             "<form class=\"ai-composer\" id=\"ai-form\">"
-            "<textarea id=\"ai-input\" rows=\"1\" placeholder=\"Message Kite AI… (Enter to send, Shift+Enter for newline)\"></textarea>"
-            "<button type=\"submit\" class=\"btn primary ai-btn-sm\" id=\"ai-send\">Send</button>"
-            "</form></div></div>";
+            "<textarea id=\"ai-input\" rows=\"1\" placeholder=\"" +
+            html_escape(kite_tr("Message Kite AI… (Enter to send, Shift+Enter for newline)")) + "\"></textarea>"
+            "<button type=\"submit\" class=\"btn primary ai-btn-sm\" id=\"ai-send\">" +
+            html_escape(kite_tr("Send")) + "</button>"
+            "</form></div></main>";
 
     body += "<script>(function(){\n"
             "const TOKEN = \"" +
@@ -4252,15 +4376,18 @@ inputEl.focus();
     std::string classes = sidebar ? "ai-page ai-sidebar" : "ai-page";
     if (incognito)
         classes += " incognito-page";
-    return page_shell("Kite AI", body, classes, incognito);
+    return page_shell(kite_tr("Kite AI"), body, classes, incognito);
 }
 
 static std::string not_found_page() {
-    return page_shell("Page not found",
+    return page_shell(kite_tr("Page not found"),
                       topbar(false) +
-                          "<main class=\"content\"><div class=\"page-header\"><h1>Page not found</h1></div>"
-                          "<div class=\"empty-state\">This internal page does not exist.<br><br>"
-                          "<a href=\"kite://newtab\">Open the Kite start page</a></div></main>",
+                          "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                          html_escape(kite_tr("Page not found")) + "</h1></div>"
+                          "<div class=\"empty-state\">" +
+                          html_escape(kite_tr("This internal page does not exist.")) + "<br><br>"
+                          "<a href=\"kite://newtab\">" + html_escape(kite_tr("Open the Kite start page")) +
+                          "</a></div></main>",
                       "content-page", false);
 }
 
@@ -4274,10 +4401,12 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
     GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, &error) : nullptr;
     if (!parsed) {
         g_clear_error(&error);
-        std::string html = page_shell("Bad request",
+        std::string html = page_shell(kite_tr("Bad request"),
                                       topbar(false) +
-                                          "<main class=\"content\"><div class=\"page-header\"><h1>Bad request</h1>"
-                                          "</div><div class=\"empty-state\">This internal URL could not be read."
+                                          "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                                          html_escape(kite_tr("Bad request")) +
+                                          "</h1></div><div class=\"empty-state\">" +
+                                          html_escape(kite_tr("This internal URL could not be read.")) +
                                           "</div></main>",
                                       "content-page", false);
         GBytes *bytes = g_bytes_new(html.data(), html.size());
@@ -4321,7 +4450,7 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
     if (host_name.empty() || host_name == "newtab")
         html = newtab_page(incognito, web_view && g_object_get_data(G_OBJECT(web_view), "container"), path_name, query);
     else if (host_name == "flash")
-        html = page_shell("Flash games", topbar(incognito) + flash_player_content(), "content-page", incognito);
+        html = page_shell(kite_tr("Flash games"), topbar(incognito) + flash_player_content(), "content-page", incognito);
     else if (host_name == "reading") {
         // Keep escaped separators in the article URL until query_param decodes it.
         const char *raw = g_strstr_len(uri, -1, "?");

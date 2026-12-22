@@ -1,0 +1,1524 @@
+# French translations for Kite Browser package.
+# Copyright (C) 2026 Kite Browser Contributors
+# This file is distributed under the same license as the Kite Browser package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Kite Browser 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-22 16:19+0200\n"
+"PO-Revision-Date: 2026-12-22 16:19+0200\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: src/browser_window.cpp:154
+msgid "Secure connection"
+msgstr "Connexion sécurisée"
+
+#: src/browser_window.cpp:157
+msgid "Connection is not secure"
+msgstr "La connexion n'est pas sécurisée"
+
+#: src/browser_window.cpp:160
+msgid "Local file"
+msgstr "Fichier local"
+
+#: src/browser_window.cpp:163
+msgid "Kite page"
+msgstr "Page Kite"
+
+#: src/browser_window.cpp:211
+msgid "Bookmarks are not saved in incognito"
+msgstr "Les marque-pages ne sont pas enregistrés en navigation privée"
+
+#: src/browser_window.cpp:213
+msgid "Remove bookmark (Ctrl+D)"
+msgstr "Supprimer le marque-page (Ctrl+D)"
+
+#: src/browser_window.cpp:215 src/browser_window.cpp:1873
+#: src/browser_window.cpp:1888
+msgid "Bookmark this page (Ctrl+D)"
+msgstr "Ajouter cette page aux marque-pages (Ctrl+D)"
+
+#: src/browser_window.cpp:217 src/browser_window.cpp:1888
+msgid "Bookmark"
+msgstr "Marque-page"
+
+#: src/browser_window.cpp:353
+#, c-format
+msgid ""
+"Google blocked this search, so Kite loaded DuckDuckGo results for \"%s\"."
+msgstr "Google a bloqué cette recherche, Kite a donc chargé les résultats DuckDuckGo pour « %s »."
+
+#: src/browser_window.cpp:354
+msgid "your query"
+msgstr "votre requête"
+
+#: src/browser_window.cpp:369
+#, c-format
+msgid "Search with %s or type a URL"
+msgstr "Rechercher avec %s ou saisir une URL"
+
+#: src/browser_window.cpp:371
+msgid "Address and search bar"
+msgstr "Barre d'adresse et de recherche"
+
+#: src/browser_window.cpp:429
+msgid "Close split view (Ctrl+\\)"
+msgstr "Fermer la vue scindée (Ctrl+\\)"
+
+#: src/browser_window.cpp:429 src/browser_window.cpp:1866
+#: src/browser_window.cpp:1881
+msgid "Split view (Ctrl+\\)"
+msgstr "Vue scindée (Ctrl+\\)"
+
+#: src/browser_window.cpp:431 src/browser_window.cpp:1881
+#: src/kite_pages.cpp:3041
+msgid "Split view"
+msgstr "Vue scindée"
+
+#: src/browser_window.cpp:474
+msgid "Hide AI sidebar (Ctrl+Shift+L)"
+msgstr "Masquer le panneau IA (Ctrl+Shift+L)"
+
+#: src/browser_window.cpp:474 src/browser_window.cpp:1867
+#: src/browser_window.cpp:1882
+msgid "Open AI sidebar (Ctrl+Shift+L)"
+msgstr "Ouvrir le panneau IA (Ctrl+Shift+L)"
+
+#: src/browser_window.cpp:476 src/browser_window.cpp:1882
+#: src/kite_pages.cpp:3040
+msgid "AI sidebar"
+msgstr "Panneau latéral IA"
+
+#: src/browser_window.cpp:859
+msgid "Go (Enter)"
+msgstr "Aller (Entrée)"
+
+#: src/browser_window.cpp:956
+msgid "Stop loading"
+msgstr "Arrêter le chargement"
+
+#: src/browser_window.cpp:956 src/browser_window.cpp:1863
+#: src/browser_window.cpp:1878
+msgid "Reload"
+msgstr "Actualiser"
+
+#: src/browser_window.cpp:996 src/browser_window.cpp:1775
+#: src/kite_pages.cpp:2351 src/kite_pages.cpp:2563 src/kite_pages.cpp:2815
+#: src/kite_pages.cpp:3264 src/kite_pages.cpp:3421 src/kite_pages.cpp:3553
+#: src/main.cpp:39 src/main.cpp:145
+msgid "Kite Browser"
+msgstr "Navigateur Kite"
+
+#: src/browser_window.cpp:1404
+msgid "Shortcuts and gestures"
+msgstr "Raccourcis et gestes"
+
+#: src/browser_window.cpp:1405 src/kite_pages.cpp:3451
+msgid "Cancel"
+msgstr "Annuler"
+
+#: src/browser_window.cpp:1405
+msgid "Defaults"
+msgstr "Valeurs par défaut"
+
+#: src/browser_window.cpp:1406 src/kite_pages.cpp:3054 src/kite_pages.cpp:3529
+msgid "Save"
+msgstr "Enregistrer"
+
+#: src/browser_window.cpp:1409
+msgid "Use <Ctrl>t or F8. Separate alternatives with a semicolon."
+msgstr "Utilisez <Ctrl>t ou F8. Séparez les alternatives par un point-virgule."
+
+#: src/browser_window.cpp:1429 src/kite_pages.cpp:2733
+msgid "Disabled"
+msgstr "Désactivé"
+
+#: src/browser_window.cpp:1436
+#, c-format
+msgid "Shift + drag %s"
+msgstr "Maj + glisser %s"
+
+#: src/browser_window.cpp:1464
+msgid "Invalid or duplicate shortcut. Clear a field to disable it."
+msgstr "Raccourci invalide ou en double. Effacez un champ pour le désactiver."
+
+#: src/browser_window.cpp:1609
+msgid "Open an HTTP or HTTPS site in a regular tab to install it."
+msgstr "Ouvrez un site HTTP ou HTTPS dans un onglet normal pour l'installer."
+
+#: src/browser_window.cpp:1625
+#, c-format
+msgid "Installed %s in your applications menu."
+msgstr "%s a été installé dans votre menu d'applications."
+
+#: src/browser_window.cpp:1630
+msgid "Could not create the applications directory."
+msgstr "Impossible de créer le dossier des applications."
+
+#: src/browser_window.cpp:1653 src/main.cpp:54
+msgid "Could not check for updates"
+msgstr "Impossible de vérifier les mises à jour"
+
+#: src/browser_window.cpp:1654 src/browser_window.cpp:1665
+#: src/browser_window.cpp:1674
+msgid "Current version"
+msgstr "Version actuelle"
+
+#: src/browser_window.cpp:1655 src/browser_window.cpp:1666
+#: src/browser_window.cpp:1675
+msgid "Install type"
+msgstr "Type d'installation"
+
+#: src/browser_window.cpp:1656
+msgid "Check releases manually at:"
+msgstr "Vérifiez les versions manuellement sur :"
+
+#: src/browser_window.cpp:1660 src/main.cpp:77
+msgid "Update available"
+msgstr "Mise à jour disponible"
+
+#: src/browser_window.cpp:1667 src/browser_window.cpp:1676
+msgid "Latest version"
+msgstr "Dernière version"
+
+#: src/browser_window.cpp:1668 src/main.cpp:81
+msgid "Update command"
+msgstr "Commande de mise à jour"
+
+#: src/browser_window.cpp:1669 src/main.cpp:79
+msgid "Download"
+msgstr "Télécharger"
+
+#: src/browser_window.cpp:1671 src/main.cpp:83
+msgid "Kite Browser is up to date"
+msgstr "Navigateur Kite est à jour"
+
+#: src/browser_window.cpp:1683
+msgid "Open releases page"
+msgstr "Ouvrir la page des versions"
+
+#: src/browser_window.cpp:1684 src/kite_pages.cpp:3620
+msgid "Close"
+msgstr "Fermer"
+
+#: src/browser_window.cpp:1814
+msgid "Screenshot visible area"
+msgstr "Capturer la zone visible"
+
+#: src/browser_window.cpp:1815
+msgid "Screenshot full page"
+msgstr "Capturer la page entière"
+
+#: src/browser_window.cpp:1816
+msgid "Print…"
+msgstr "Imprimer…"
+
+#: src/browser_window.cpp:1830
+msgid "New window"
+msgstr "Nouvelle fenêtre"
+
+#: src/browser_window.cpp:1831 src/kite_pages.cpp:2180
+msgid "New container tab"
+msgstr "Nouvel onglet conteneur"
+
+#: src/browser_window.cpp:1833
+msgid "Back up profile…"
+msgstr "Sauvegarder le profil…"
+
+#: src/browser_window.cpp:1834
+msgid "Restore profile…"
+msgstr "Restaurer le profil…"
+
+#: src/browser_window.cpp:1836
+msgid "Install as web app"
+msgstr "Installer comme application web"
+
+#: src/browser_window.cpp:1837
+msgid "Shortcuts and gestures…"
+msgstr "Raccourcis et gestes…"
+
+#: src/browser_window.cpp:1838
+msgid "Toggle bookmark bar"
+msgstr "Afficher/masquer la barre de marque-pages"
+
+#: src/browser_window.cpp:1839
+msgid "Save to reading list…"
+msgstr "Enregistrer dans la liste de lecture…"
+
+#: src/browser_window.cpp:1840 src/kite_pages.cpp:1810 src/kite_pages.cpp:2485
+#: src/kite_pages.cpp:2487 src/kite_pages.cpp:2506
+msgid "Reading list"
+msgstr "Liste de lecture"
+
+#: src/browser_window.cpp:1846
+msgid "Manage passwords…"
+msgstr "Gérer les mots de passe…"
+
+#: src/browser_window.cpp:1848
+msgid "Check for updates…"
+msgstr "Vérifier les mises à jour…"
+
+#: src/browser_window.cpp:1860
+#, c-format
+msgid "Profiles — %s"
+msgstr "Profils — %s"
+
+#: src/browser_window.cpp:1861 src/browser_window.cpp:1876
+msgid "Back"
+msgstr "Précédent"
+
+#: src/browser_window.cpp:1862 src/browser_window.cpp:1877
+msgid "Forward"
+msgstr "Suivant"
+
+#: src/browser_window.cpp:1864 src/browser_window.cpp:1879
+msgid "Home"
+msgstr "Accueil"
+
+#: src/browser_window.cpp:1865
+msgid "New tab (Ctrl+T)"
+msgstr "Nouvel onglet (Ctrl+T)"
+
+#: src/browser_window.cpp:1868 src/browser_window.cpp:1883
+msgid "Toggle Reader Mode (F8)"
+msgstr "Activer/désactiver le mode lecture (F8)"
+
+#: src/browser_window.cpp:1869 src/browser_window.cpp:1884
+#: src/kite_pages.cpp:1811 src/kite_pages.cpp:2578 src/kite_pages.cpp:2627
+#: src/kite_pages.cpp:2630 src/kite_pages.cpp:2702 src/kite_pages.cpp:2816
+#: src/kite_pages.cpp:3041 src/kite_pages.cpp:3420
+msgid "Extensions"
+msgstr "Extensions"
+
+#: src/browser_window.cpp:1870 src/browser_window.cpp:1885
+msgid "Search tabs and commands (Ctrl+K)"
+msgstr "Rechercher des onglets et commandes (Ctrl+K)"
+
+#: src/browser_window.cpp:1872 src/browser_window.cpp:1887
+msgid "Browser tools"
+msgstr "Outils du navigateur"
+
+#: src/browser_window.cpp:1874 src/browser_window.cpp:1889
+msgid "Toggle Dark Mode (F9 / Ctrl+Shift+D)"
+msgstr "Activer/désactiver le mode sombre (F9 / Ctrl+Shift+D)"
+
+#: src/browser_window.cpp:1876
+msgid "Go back one page"
+msgstr "Revenir à la page précédente"
+
+#: src/browser_window.cpp:1877
+msgid "Go forward one page"
+msgstr "Aller à la page suivante"
+
+#: src/browser_window.cpp:1878
+msgid "Reload current page"
+msgstr "Actualiser la page actuelle"
+
+#: src/browser_window.cpp:1879
+msgid "Open home page"
+msgstr "Ouvrir la page d'accueil"
+
+#: src/browser_window.cpp:1880 src/kite_pages.cpp:2263
+msgid "New tab"
+msgstr "Nouvel onglet"
+
+#: src/browser_window.cpp:1880
+msgid "Open a new tab (Ctrl+T)"
+msgstr "Ouvrir un nouvel onglet (Ctrl+T)"
+
+#: src/browser_window.cpp:1883 src/kite_pages.cpp:3040
+msgid "Reader mode"
+msgstr "Mode lecture"
+
+#: src/browser_window.cpp:1884
+msgid "Manage browser extensions"
+msgstr "Gérer les extensions du navigateur"
+
+#: src/browser_window.cpp:1885
+msgid "Command palette"
+msgstr "Palette de commandes"
+
+#: src/browser_window.cpp:1886 src/kite_pages.cpp:1812 src/kite_pages.cpp:2814
+#: src/kite_pages.cpp:3262 src/kite_pages.cpp:3271 src/kite_pages.cpp:3274
+#: src/kite_pages.cpp:3351 src/kite_pages.cpp:3422 src/kite_pages.cpp:3551
+msgid "Profiles"
+msgstr "Profils"
+
+#: src/browser_window.cpp:1887
+msgid "Open browser tools menu"
+msgstr "Ouvrir le menu des outils du navigateur"
+
+#: src/browser_window.cpp:1889
+msgid "Dark mode"
+msgstr "Mode sombre"
+
+#: src/browser_window.cpp:1926
+msgid "Privacy controls"
+msgstr "Contrôles de confidentialité"
+
+#: src/browser_window.cpp:1926
+msgid "Privacy and ad-blocking controls"
+msgstr "Contrôles de confidentialité et blocage de publicités"
+
+#: src/browser_window.cpp:1936 src/kite_pages.cpp:3042
+msgid "Downloads"
+msgstr "Téléchargements"
+
+#: src/browser_window.cpp:1936
+msgid "View active and completed downloads"
+msgstr "Voir les téléchargements actifs et terminés"
+
+#: src/browser_window.cpp:1957
+msgid "Retry Google"
+msgstr "Réessayer Google"
+
+#: src/browser_window.cpp:1958
+msgid "Always use DuckDuckGo"
+msgstr "Toujours utiliser DuckDuckGo"
+
+#: src/browser_window.cpp:1959
+msgid "Dismiss"
+msgstr "Ignorer"
+
+#: src/browser_window.cpp:1967
+msgid "Page load progress"
+msgstr "Progression du chargement"
+
+#: src/browser_window.cpp:1967
+msgid "Indicates loading progress for the active tab"
+msgstr "Indique la progression du chargement de l'onglet actif"
+
+#: src/browser_window.cpp:2024 src/find_bar.cpp:138 src/find_bar.cpp:140
+msgid "Find in page"
+msgstr "Rechercher dans la page"
+
+#: src/browser_window.cpp:2024 src/find_bar.cpp:141
+msgid "Search text on the current page"
+msgstr "Rechercher du texte sur la page actuelle"
+
+#: src/browser_window.cpp:2078
+msgid "Kite didn't close cleanly. Restore previous session?"
+msgstr "Kite ne s'est pas fermé correctement. Restaurer la session précédente ?"
+
+#: src/find_bar.cpp:72
+#, c-format
+msgid "%u match"
+msgstr "%u résultat"
+
+#: src/find_bar.cpp:72
+#, c-format
+msgid "%u matches"
+msgstr "%u résultats"
+
+#: src/find_bar.cpp:84
+msgid "No matches"
+msgstr "Aucun résultat"
+
+#: src/find_bar.cpp:151 src/find_bar.cpp:155
+msgid "Previous match"
+msgstr "Résultat précédent"
+
+#: src/find_bar.cpp:152 src/find_bar.cpp:157
+msgid "Next match"
+msgstr "Résultat suivant"
+
+#: src/find_bar.cpp:153 src/find_bar.cpp:159
+msgid "Close find bar"
+msgstr "Fermer la barre de recherche"
+
+#: src/kite_pages.cpp:1795
+msgid "Skip to main content"
+msgstr "Aller au contenu principal"
+
+#: src/kite_pages.cpp:1801 src/kite_pages.cpp:2187
+msgid "Kite"
+msgstr "Kite"
+
+#: src/kite_pages.cpp:1803 src/kite_pages.cpp:2168
+msgid "Incognito"
+msgstr "Navigation privée"
+
+#: src/kite_pages.cpp:1806
+msgid "Kite navigation"
+msgstr "Navigation Kite"
+
+#: src/kite_pages.cpp:1807
+msgid "AI Chat"
+msgstr "Discussion IA"
+
+#: src/kite_pages.cpp:1808 src/kite_pages.cpp:2303 src/kite_pages.cpp:2306
+#: src/kite_pages.cpp:2328 src/kite_pages.cpp:2352 src/kite_pages.cpp:2562
+#: src/kite_pages.cpp:2812 src/kite_pages.cpp:3260 src/kite_pages.cpp:3602
+msgid "History"
+msgstr "Historique"
+
+#: src/kite_pages.cpp:1809 src/kite_pages.cpp:2209 src/kite_pages.cpp:2350
+#: src/kite_pages.cpp:2458 src/kite_pages.cpp:2512 src/kite_pages.cpp:2515
+#: src/kite_pages.cpp:2546 src/kite_pages.cpp:2564 src/kite_pages.cpp:2813
+#: src/kite_pages.cpp:3261 src/kite_pages.cpp:3552
+msgid "Bookmarks"
+msgstr "Marque-pages"
+
+#: src/kite_pages.cpp:1813 src/kite_pages.cpp:2822 src/kite_pages.cpp:3263
+#: src/kite_pages.cpp:3419 src/kite_pages.cpp:3428 src/kite_pages.cpp:3431
+#: src/kite_pages.cpp:3511 src/kite_pages.cpp:3554
+msgid "Sync"
+msgstr "Synchronisation"
+
+#: src/kite_pages.cpp:1814 src/kite_pages.cpp:2831 src/kite_pages.cpp:2838
+#: src/kite_pages.cpp:2841 src/kite_pages.cpp:2991 src/kite_pages.cpp:3265
+#: src/kite_pages.cpp:3608 src/kite_pages.cpp:3612
+msgid "Settings"
+msgstr "Paramètres"
+
+#: src/kite_pages.cpp:1849
+msgid "Search or type a URL"
+msgstr "Rechercher ou saisir une URL"
+
+#: src/kite_pages.cpp:1855
+msgid "Search engine for this tab"
+msgstr "Moteur de recherche pour cet onglet"
+
+#: src/kite_pages.cpp:1857
+msgid "Go"
+msgstr "Aller"
+
+#: src/kite_pages.cpp:1865 src/kite_pages.cpp:1867
+msgid "Recent searches"
+msgstr "Recherches récentes"
+
+#: src/kite_pages.cpp:1889 src/kite_pages.cpp:2085
+msgid "Pinned"
+msgstr "Épinglés"
+
+#: src/kite_pages.cpp:1894
+msgid "Add pin"
+msgstr "Épingler"
+
+#: src/kite_pages.cpp:1896 src/kite_pages.cpp:1947 src/kite_pages.cpp:3129
+msgid "Title (optional)"
+msgstr "Titre (facultatif)"
+
+#: src/kite_pages.cpp:1897
+msgid "Pin title"
+msgstr "Titre de l'épingle"
+
+#: src/kite_pages.cpp:1899
+msgid "Pin URL"
+msgstr "URL de l'épingle"
+
+#: src/kite_pages.cpp:1900
+msgid "Pin"
+msgstr "Épingler"
+
+#: src/kite_pages.cpp:1902 src/kite_pages.cpp:1953
+msgid "Remove one to add another"
+msgstr "Supprimez-en un pour en ajouter un autre"
+
+#: src/kite_pages.cpp:1908
+msgid ""
+"Pin up to five favourite pages for one-click access. Choose a title and a "
+"URL above."
+msgstr "Épinglez jusqu'à cinq pages favorites pour un accès en un clic. Choisissez un titre et une URL ci-dessus."
+
+#: src/kite_pages.cpp:1919 src/kite_pages.cpp:1920
+msgid "Unpin"
+msgstr "Désépingler"
+
+#: src/kite_pages.cpp:1940
+msgid "Quick links"
+msgstr "Liens rapides"
+
+#: src/kite_pages.cpp:1945 src/kite_pages.cpp:3133
+msgid "Add link"
+msgstr "Ajouter un lien"
+
+#: src/kite_pages.cpp:1948
+msgid "Link title"
+msgstr "Titre du lien"
+
+#: src/kite_pages.cpp:1950
+msgid "Link URL"
+msgstr "URL du lien"
+
+#: src/kite_pages.cpp:1951
+msgid "Add"
+msgstr "Ajouter"
+
+#: src/kite_pages.cpp:1959
+msgid ""
+"Add up to twelve custom shortcuts to this start page. Named profiles and "
+"sync are not required."
+msgstr "Ajoutez jusqu'à douze raccourcis personnalisés à cette page d'accueil. Aucun profil ni synchronisation requis."
+
+#: src/kite_pages.cpp:1973
+msgid "Remove link"
+msgstr "Supprimer le lien"
+
+#: src/kite_pages.cpp:1974 src/kite_pages.cpp:2504 src/kite_pages.cpp:2790
+#: src/kite_pages.cpp:3123 src/kite_pages.cpp:3651
+msgid "Remove"
+msgstr "Supprimer"
+
+#: src/kite_pages.cpp:2023
+msgid "Forget"
+msgstr "Oublier"
+
+#: src/kite_pages.cpp:2033
+msgid "Pages you visit will appear here."
+msgstr "Les pages que vous visitez apparaîtront ici."
+
+#: src/kite_pages.cpp:2034
+msgid "Press Ctrl+D on a page to save it."
+msgstr "Appuyez sur Ctrl+D sur une page pour l'enregistrer."
+
+#: src/kite_pages.cpp:2051
+msgid "View all"
+msgstr "Tout afficher"
+
+#: src/kite_pages.cpp:2071
+msgid "Enter a URL to pin."
+msgstr "Saisissez une URL à épingler."
+
+#: src/kite_pages.cpp:2076
+msgid "That link is already pinned."
+msgstr "Ce lien est déjà épinglé."
+
+#: src/kite_pages.cpp:2078
+msgid "Pinned link updated."
+msgstr "Lien épinglé mis à jour."
+
+#: src/kite_pages.cpp:2081
+msgid "You can pin up to five links. Remove one first."
+msgstr "Vous pouvez épingler jusqu'à cinq liens. Supprimez-en un d'abord."
+
+#: src/kite_pages.cpp:2088
+msgid "Could not pin that link."
+msgstr "Impossible d'épingler ce lien."
+
+#: src/kite_pages.cpp:2094
+msgid "Pinned link removed."
+msgstr "Lien épinglé supprimé."
+
+#: src/kite_pages.cpp:2099
+msgid "Enter a URL for the quick link."
+msgstr "Saisissez une URL pour le lien rapide."
+
+#: src/kite_pages.cpp:2103
+msgid "Added that quick link to the start page."
+msgstr "Lien rapide ajouté à la page d'accueil."
+
+#: src/kite_pages.cpp:2105
+msgid ""
+"That link is already present, or the twelve-link limit has been reached."
+msgstr "Ce lien est déjà présent ou la limite de douze liens est atteinte."
+
+#: src/kite_pages.cpp:2112
+msgid "Quick link removed."
+msgstr "Lien rapide supprimé."
+
+#: src/kite_pages.cpp:2132
+msgid "Switched to compact start-page layout."
+msgstr "Passage à la disposition compacte de la page d'accueil."
+
+#: src/kite_pages.cpp:2133
+msgid "Switched to expanded start-page layout."
+msgstr "Passage à la disposition étendue de la page d'accueil."
+
+#: src/kite_pages.cpp:2163
+msgid "Container"
+msgstr "Conteneur"
+
+#: src/kite_pages.cpp:2164
+msgid "Separate sign-in"
+msgstr "Session séparée"
+
+#: src/kite_pages.cpp:2165
+msgid ""
+"This tab and its pop-ups share their own temporary cookies. Close them all "
+"to clear this container."
+msgstr "Cet onglet et ses fenêtres contextuelles partagent leurs propres cookies temporaires. Fermez-les tous pour vider ce conteneur."
+
+#: src/kite_pages.cpp:2169
+msgid "You're incognito"
+msgstr "Vous êtes en navigation privée"
+
+#: src/kite_pages.cpp:2170
+msgid "Incognito tabs share cookies until you close the last incognito tab."
+msgstr "Les onglets privés partagent leurs cookies jusqu'à la fermeture du dernier onglet privé."
+
+#: src/kite_pages.cpp:2173
+msgid "Private by default."
+msgstr "Privé par défaut."
+
+#: src/kite_pages.cpp:2175
+msgid "History, bookmarks and session state are not saved from this tab."
+msgstr "L'historique, les marque-pages et l'état de session ne sont pas enregistrés depuis cet onglet."
+
+#: src/kite_pages.cpp:2176
+msgid "Permission decisions and per-site zoom are not remembered."
+msgstr "Les autorisations et le zoom par site ne sont pas mémorisés."
+
+#: src/kite_pages.cpp:2177
+msgid "Downloaded files you choose to keep are saved to disk."
+msgstr "Les fichiers téléchargés que vous choisissez de garder sont enregistrés sur le disque."
+
+#: src/kite_pages.cpp:2180
+msgid "New incognito tab"
+msgstr "Nouvel onglet privé"
+
+#: src/kite_pages.cpp:2199
+msgid "Customize start page"
+msgstr "Personnaliser la page d'accueil"
+
+#: src/kite_pages.cpp:2202
+msgid "Expanded layout"
+msgstr "Disposition étendue"
+
+#: src/kite_pages.cpp:2202
+msgid "Compact layout"
+msgstr "Disposition compacte"
+
+#: src/kite_pages.cpp:2208
+msgid "Recent"
+msgstr "Récents"
+
+#: src/kite_pages.cpp:2308
+msgid "History is unavailable in incognito tabs."
+msgstr "L'historique n'est pas disponible dans les onglets privés."
+
+#: src/kite_pages.cpp:2316
+msgid "History cleared."
+msgstr "Historique effacé."
+
+#: src/kite_pages.cpp:2321
+msgid "Removed that page from history."
+msgstr "Page supprimée de l'historique."
+
+#: src/kite_pages.cpp:2331
+msgid "pages"
+msgstr "pages"
+
+#: src/kite_pages.cpp:2335
+msgid "Clear all history"
+msgstr "Effacer tout l'historique"
+
+#: src/kite_pages.cpp:2340
+msgid "No history yet. Browse the web and pages will show up here."
+msgstr "Aucun historique pour le moment. Naviguez sur le Web et les pages apparaîtront ici."
+
+#: src/kite_pages.cpp:2349 src/kite_pages.cpp:2561 src/kite_pages.cpp:2811
+#: src/kite_pages.cpp:3259
+msgid "Kite start page"
+msgstr "Page d'accueil Kite"
+
+#: src/kite_pages.cpp:2468
+msgid "Empty folder"
+msgstr "Dossier vide"
+
+#: src/kite_pages.cpp:2488
+msgid "Open your reading list in a regular tab."
+msgstr "Ouvrez votre liste de lecture dans un onglet normal."
+
+#: src/kite_pages.cpp:2490
+msgid "Remove from reading list?"
+msgstr "Supprimer de la liste de lecture ?"
+
+#: src/kite_pages.cpp:2491
+msgid "This removes the saved notes and highlights too."
+msgstr "Cela supprime également les notes et surlignements enregistrés."
+
+#: src/kite_pages.cpp:2495
+msgid "Press Ctrl+Alt+R on an article to save it with notes or selected text."
+msgstr "Appuyez sur Ctrl+Alt+R sur un article pour l'enregistrer avec des notes ou du texte sélectionné."
+
+#: src/kite_pages.cpp:2517
+msgid "Bookmarks are unavailable in incognito tabs."
+msgstr "Les marque-pages ne sont pas disponibles dans les onglets privés."
+
+#: src/kite_pages.cpp:2529
+msgid "Bookmark removed."
+msgstr "Marque-page supprimé."
+
+#: src/kite_pages.cpp:2533
+msgid "Imported"
+msgstr "Importé"
+
+#: src/kite_pages.cpp:2534
+msgid "new bookmark(s)."
+msgstr "nouveau(x) marque-page(s)."
+
+#: src/kite_pages.cpp:2536
+msgid "Bookmarks exported."
+msgstr "Marque-pages exportés."
+
+#: src/kite_pages.cpp:2548
+msgid "saved"
+msgstr "enregistrés"
+
+#: src/kite_pages.cpp:2550
+msgid "Import HTML"
+msgstr "Importer HTML"
+
+#: src/kite_pages.cpp:2552
+msgid "Export HTML"
+msgstr "Exporter HTML"
+
+#: src/kite_pages.cpp:2555
+msgid "No bookmarks yet. Press Ctrl+D on a page to save it."
+msgstr "Aucun marque-page pour le moment. Appuyez sur Ctrl+D sur une page pour l'enregistrer."
+
+#: src/kite_pages.cpp:2585
+msgid "Extension installed and enabled."
+msgstr "Extension installée et activée."
+
+#: src/kite_pages.cpp:2587
+msgid "Could not install that folder:"
+msgstr "Impossible d'installer ce dossier :"
+
+#: src/kite_pages.cpp:2588
+msgid "unknown error"
+msgstr "erreur inconnue"
+
+#: src/kite_pages.cpp:2590
+msgid "Extension enabled."
+msgstr "Extension activée."
+
+#: src/kite_pages.cpp:2592
+msgid "Extension disabled."
+msgstr "Extension désactivée."
+
+#: src/kite_pages.cpp:2594
+msgid "Could not change that extension."
+msgstr "Impossible de modifier cette extension."
+
+#: src/kite_pages.cpp:2596
+msgid "Extension removed."
+msgstr "Extension supprimée."
+
+#: src/kite_pages.cpp:2598
+msgid "Could not remove that extension."
+msgstr "Impossible de supprimer cette extension."
+
+#: src/kite_pages.cpp:2600
+msgid "Extensions reloaded."
+msgstr "Extensions rechargées."
+
+#: src/kite_pages.cpp:2632
+msgid "Extensions are managed from a normal Kite tab."
+msgstr "Les extensions sont gérées depuis un onglet Kite normal."
+
+#: src/kite_pages.cpp:2705
+msgid "installed"
+msgstr "installées"
+
+#: src/kite_pages.cpp:2706
+msgid "enabled"
+msgstr "activées"
+
+#: src/kite_pages.cpp:2710
+msgid "Install from folder"
+msgstr "Installer depuis un dossier"
+
+#: src/kite_pages.cpp:2712
+msgid "Reload all"
+msgstr "Tout recharger"
+
+#: src/kite_pages.cpp:2717
+msgid ""
+"No extensions installed yet. Choose a folder that contains a manifest.json "
+"to add content scripts or styles to matching pages."
+msgstr "Aucune extension installée pour le moment. Choisissez un dossier contenant un manifest.json pour injecter des scripts ou styles dans les pages correspondantes."
+
+#: src/kite_pages.cpp:2729
+msgid "Error"
+msgstr "Erreur"
+
+#: src/kite_pages.cpp:2731
+msgid "Enabled"
+msgstr "Activée"
+
+#: src/kite_pages.cpp:2784
+msgid "Disable"
+msgstr "Désactiver"
+
+#: src/kite_pages.cpp:2787
+msgid "Enable"
+msgstr "Activer"
+
+#: src/kite_pages.cpp:2797
+msgid "Build a custom extension"
+msgstr "Créer une extension personnalisée"
+
+#: src/kite_pages.cpp:2799
+msgid ""
+"Create a folder containing a manifest.json plus the scripts or styles you "
+"want to inject, then choose the folder with Install from folder."
+msgstr "Créez un dossier contenant un manifest.json ainsi que les scripts ou styles à injecter, puis sélectionnez-le avec Installer depuis un dossier."
+
+#: src/kite_pages.cpp:2843
+msgid "Search settings are managed from a normal Kite tab."
+msgstr "Les paramètres de recherche sont gérés depuis un onglet Kite normal."
+
+#: src/kite_pages.cpp:2973
+msgid "Search settings saved."
+msgstr "Paramètres de recherche enregistrés."
+
+#: src/kite_pages.cpp:2975
+msgid "Appearance & toolbar settings applied."
+msgstr "Paramètres d'apparence et de barre d'outils appliqués."
+
+#: src/kite_pages.cpp:2977
+msgid "Start-page settings saved."
+msgstr "Paramètres de la page d'accueil enregistrés."
+
+#: src/kite_pages.cpp:2979
+msgid "AI chatbot settings saved."
+msgstr "Paramètres du chatbot IA enregistrés."
+
+#: src/kite_pages.cpp:2980 src/kite_pages.cpp:3243
+msgid "Open AI Chat"
+msgstr "Ouvrir la discussion IA"
+
+#: src/kite_pages.cpp:2982
+msgid "Performance settings saved."
+msgstr "Paramètres de performances enregistrés."
+
+#: src/kite_pages.cpp:2984
+msgid ""
+"Asked xdg-settings to make Kite the default browser. The desktop environment "
+"may ask you to confirm."
+msgstr "Demande envoyée à xdg-settings pour définir Kite comme navigateur par défaut. Votre environnement de bureau peut demander une confirmation."
+
+#: src/kite_pages.cpp:2992
+msgid "Browser"
+msgstr "Navigateur"
+
+#: src/kite_pages.cpp:3011
+msgid "Appearance & layout"
+msgstr "Apparence et disposition"
+
+#: src/kite_pages.cpp:3012
+msgid ""
+"Customize Kite's theme, accent color, UI density, vertical tab bar, and "
+"visible toolbar buttons. Changes apply immediately."
+msgstr "Personnalisez le thème, la couleur d'accentuation, la densité, la barre d'onglets verticale et les boutons visibles de Kite. Les modifications s'appliquent immédiatement."
+
+#: src/kite_pages.cpp:3016
+msgid "Theme"
+msgstr "Thème"
+
+#: src/kite_pages.cpp:3019
+msgid "Light"
+msgstr "Clair"
+
+#: src/kite_pages.cpp:3021
+msgid "Dark"
+msgstr "Sombre"
+
+#: src/kite_pages.cpp:3023
+msgid "Follow desktop theme"
+msgstr "Suivre le thème du bureau"
+
+#: src/kite_pages.cpp:3024
+msgid "Accent color"
+msgstr "Couleur d'accentuation"
+
+#: src/kite_pages.cpp:3026
+msgid "UI density"
+msgstr "Densité de l'interface"
+
+#: src/kite_pages.cpp:3029
+msgid "Comfortable"
+msgstr "Confortable"
+
+#: src/kite_pages.cpp:3031
+msgid "Compact"
+msgstr "Compacte"
+
+#: src/kite_pages.cpp:3036
+msgid "Vertical tab bar on the left side (Ctrl+Shift+B)"
+msgstr "Barre d'onglets verticale à gauche (Ctrl+Shift+B)"
+
+#: src/kite_pages.cpp:3038
+msgid "Toolbar buttons"
+msgstr "Boutons de la barre d'outils"
+
+#: src/kite_pages.cpp:3042
+msgid "Screenshot & print"
+msgstr "Capture et impression"
+
+#: src/kite_pages.cpp:3043
+msgid "Dark mode toggle"
+msgstr "Bouton de mode sombre"
+
+#: src/kite_pages.cpp:3046
+msgid "Apply appearance"
+msgstr "Appliquer l'apparence"
+
+#: src/kite_pages.cpp:3049 src/kite_pages.cpp:3053
+msgid "Search engine"
+msgstr "Moteur de recherche"
+
+#: src/kite_pages.cpp:3050
+msgid ""
+"Kite uses this engine when you type a query in the address bar or on the "
+"start page."
+msgstr "Kite utilise ce moteur lorsque vous saisissez une requête dans la barre d'adresse ou sur la page d'accueil."
+
+#: src/kite_pages.cpp:3058
+msgid "Automatically retry blocked Google searches with DuckDuckGo."
+msgstr "Réessayer automatiquement les recherches Google bloquées avec DuckDuckGo."
+
+#: src/kite_pages.cpp:3064
+msgid "Start page"
+msgstr "Page d'accueil"
+
+#: src/kite_pages.cpp:3065
+msgid ""
+"Personalise kite://newtab with a background image, a live clock, current "
+"weather and your own quick links. Pinned shortcuts saved on the start page "
+"are separate from these custom links."
+msgstr "Personnalisez kite://newtab avec une image d'arrière-plan, une horloge, la météo actuelle et vos propres liens rapides. Les raccourcis épinglés sont distincts de ces liens."
+
+#: src/kite_pages.cpp:3069
+msgid "Image URL or file path (optional)"
+msgstr "URL de l'image ou chemin du fichier (facultatif)"
+
+#: src/kite_pages.cpp:3070
+msgid "Browse…"
+msgstr "Parcourir…"
+
+#: src/kite_pages.cpp:3071
+msgid "Save start page"
+msgstr "Enregistrer la page d'accueil"
+
+#: src/kite_pages.cpp:3074
+msgid "Remove the background image"
+msgstr "Supprimer l'image d'arrière-plan"
+
+#: src/kite_pages.cpp:3077
+msgid "Wallpaper overlay opacity"
+msgstr "Opacité du voile d'arrière-plan"
+
+#: src/kite_pages.cpp:3082
+msgid "Wallpaper blur"
+msgstr "Flou de l'arrière-plan"
+
+#: src/kite_pages.cpp:3087
+msgid "Custom greeting (optional)"
+msgstr "Message d'accueil personnalisé (facultatif)"
+
+#: src/kite_pages.cpp:3093
+msgid "Show a clock and today's date"
+msgstr "Afficher une horloge et la date du jour"
+
+#: src/kite_pages.cpp:3096
+msgid "Use the compact layout (mark, search box and links close together)"
+msgstr "Utiliser la disposition compacte (logo, recherche et liens rapprochés)"
+
+#: src/kite_pages.cpp:3100
+msgid "Show current weather from Open-Meteo"
+msgstr "Afficher la météo actuelle via Open-Meteo"
+
+#: src/kite_pages.cpp:3104
+msgid "City for the weather widget"
+msgstr "Ville pour le widget météo"
+
+#: src/kite_pages.cpp:3107
+msgid "Celsius"
+msgstr "Celsius"
+
+#: src/kite_pages.cpp:3109
+msgid "Fahrenheit"
+msgstr "Fahrenheit"
+
+#: src/kite_pages.cpp:3112
+msgid "Start-page quick links"
+msgstr "Liens rapides de la page d'accueil"
+
+#: src/kite_pages.cpp:3113
+msgid "Custom shortcuts appear below the pinned shortcuts on the start page."
+msgstr "Les raccourcis personnalisés apparaissent sous les raccourcis épinglés sur la page d'accueil."
+
+#: src/kite_pages.cpp:3115
+msgid "No custom quick links yet."
+msgstr "Aucun lien rapide personnalisé pour le moment."
+
+#: src/kite_pages.cpp:3137
+msgid "Default browser"
+msgstr "Navigateur par défaut"
+
+#: src/kite_pages.cpp:3138
+msgid "Make Kite open links from other applications using xdg-settings."
+msgstr "Permettre à Kite d'ouvrir les liens d'autres applications via xdg-settings."
+
+#: src/kite_pages.cpp:3140
+msgid "Set Kite as default browser"
+msgstr "Définir Kite comme navigateur par défaut"
+
+#: src/kite_pages.cpp:3165
+msgid "Performance"
+msgstr "Performances"
+
+#: src/kite_pages.cpp:3166
+msgid ""
+"Keep startup fast and memory usage low when browsing with many tabs open. "
+"Sleeping tabs release their web process until you click them again; pinned "
+"tabs and tabs playing audio are never put to sleep automatically."
+msgstr "Gardez un démarrage rapide et une mémoire réduite avec de nombreux onglets ouverts. Les onglets en veille libèrent leur processus jusqu'au prochain clic ; les onglets épinglés ou audio ne sont jamais mis en veille."
+
+#: src/kite_pages.cpp:3170
+msgid "Lazy session restore (load restored background tabs only when clicked)"
+msgstr "Restauration différée de session (charger les onglets restaurés uniquement au clic)"
+
+#: src/kite_pages.cpp:3174
+msgid "Sleep inactive background tabs after"
+msgstr "Mettre en veille les onglets inactifs après"
+
+#: src/kite_pages.cpp:3178
+msgid "Save performance"
+msgstr "Enregistrer les performances"
+
+#: src/kite_pages.cpp:3212
+msgid "AI chatbot"
+msgstr "Assistant IA"
+
+#: src/kite_pages.cpp:3219
+msgid "Provider preset"
+msgstr "Fournisseur prédéfini"
+
+#: src/kite_pages.cpp:3225
+msgid "Endpoint URL"
+msgstr "URL du point de terminaison"
+
+#: src/kite_pages.cpp:3230
+msgid "Model"
+msgstr "Modèle"
+
+#: src/kite_pages.cpp:3235
+msgid "API key (optional for Ollama)"
+msgstr "Clé API (facultative pour Ollama)"
+
+#: src/kite_pages.cpp:3242
+msgid "Save AI settings"
+msgstr "Enregistrer les paramètres IA"
+
+#: src/kite_pages.cpp:3256
+msgid "About the Google fallback"
+msgstr "À propos du repli Google"
+
+#: src/kite_pages.cpp:3257
+msgid ""
+"Google sometimes treats automated WebKit browsers as suspicious and "
+"redirects a search to /sorry/. By default Kite asks before sending the "
+"blocked query to DuckDuckGo. You can stay on Google, retry once, or enable "
+"automatic retries for future blocked searches."
+msgstr "Google considère parfois les navigateurs WebKit comme suspects et redirige vers /sorry/. Par défaut, Kite demande avant d'envoyer la recherche à DuckDuckGo. Vous pouvez rester sur Google, réessayer ou activer les tentatives automatiques."
+
+#: src/kite_pages.cpp:3276
+msgid "Profiles are managed from a normal Kite tab."
+msgstr "Les profils sont gérés depuis un onglet Kite normal."
+
+#: src/kite_pages.cpp:3286
+msgid "Enter a name for the new profile."
+msgstr "Saisissez un nom pour le nouveau profil."
+
+#: src/kite_pages.cpp:3288
+msgid "Created profile"
+msgstr "Profil créé"
+
+#: src/kite_pages.cpp:3289
+msgid "Switch to it when you are ready."
+msgstr "Basculez dessus quand vous êtes prêt."
+
+#: src/kite_pages.cpp:3291
+msgid "Could not create that profile"
+msgstr "Impossible de créer ce profil"
+
+#: src/kite_pages.cpp:3299
+msgid "Choose a profile and enter a new name."
+msgstr "Choisissez un profil et saisissez un nouveau nom."
+
+#: src/kite_pages.cpp:3301
+msgid "Renamed profile to"
+msgstr "Profil renommé en"
+
+#: src/kite_pages.cpp:3304
+msgid "Could not rename that profile"
+msgstr "Impossible de renommer ce profil"
+
+#: src/kite_pages.cpp:3311
+msgid "Choose a profile to delete."
+msgstr "Choisissez un profil à supprimer."
+
+#: src/kite_pages.cpp:3313
+msgid "Deleted that profile and its local data."
+msgstr "Profil et données locales supprimés."
+
+#: src/kite_pages.cpp:3315
+msgid "Could not delete that profile"
+msgstr "Impossible de supprimer ce profil"
+
+#: src/kite_pages.cpp:3323 src/kite_pages.cpp:3326
+msgid "Switching profile"
+msgstr "Changement de profil"
+
+#: src/kite_pages.cpp:3328
+msgid "Kite is restarting with the selected profile."
+msgstr "Kite redémarre avec le profil sélectionné."
+
+#: src/kite_pages.cpp:3331
+msgid "That profile is already active."
+msgstr "Ce profil est déjà actif."
+
+#: src/kite_pages.cpp:3334
+msgid "You are already browsing as a guest."
+msgstr "Vous naviguez déjà en tant qu'invité."
+
+#: src/kite_pages.cpp:3338 src/kite_pages.cpp:3341
+msgid "Switching to Guest"
+msgstr "Passage en mode Invité"
+
+#: src/kite_pages.cpp:3343
+msgid "Kite is restarting with a throwaway guest profile."
+msgstr "Kite redémarre avec un profil invité temporaire."
+
+#: src/kite_pages.cpp:3352
+msgid "available"
+msgstr "disponibles"
+
+#: src/kite_pages.cpp:3354
+msgid "Create a profile"
+msgstr "Créer un profil"
+
+#: src/kite_pages.cpp:3355
+msgid ""
+"Each named profile keeps its own history, bookmarks, settings, extensions "
+"and website data. Switching relaunches Kite."
+msgstr "Chaque profil conserve son propre historique, ses marque-pages, paramètres, extensions et données de sites. Le changement relance Kite."
+
+#: src/kite_pages.cpp:3358
+msgid "Profile name"
+msgstr "Nom du profil"
+
+#: src/kite_pages.cpp:3360
+msgid "Create"
+msgstr "Créer"
+
+#: src/kite_pages.cpp:3370
+msgid "Default"
+msgstr "Par défaut"
+
+#: src/kite_pages.cpp:3372 src/kite_pages.cpp:3400
+msgid "Current"
+msgstr "Actuel"
+
+#: src/kite_pages.cpp:3378
+msgid "Switch"
+msgstr "Basculer"
+
+#: src/kite_pages.cpp:3385
+msgid "Rename"
+msgstr "Renommer"
+
+#: src/kite_pages.cpp:3389
+msgid "Delete"
+msgstr "Supprimer"
+
+#: src/kite_pages.cpp:3398
+msgid "Guest"
+msgstr "Invité"
+
+#: src/kite_pages.cpp:3399
+msgid "Temporary"
+msgstr "Temporaire"
+
+#: src/kite_pages.cpp:3402
+msgid ""
+"A throwaway profile with no history, cookies or saved settings. Everything "
+"is deleted when Kite closes."
+msgstr "Un profil jetable sans historique, cookies ni paramètres enregistrés. Tout est supprimé à la fermeture de Kite."
+
+#: src/kite_pages.cpp:3405
+msgid "Guest data is removed on exit."
+msgstr "Les données invité sont supprimées à la sortie."
+
+#: src/kite_pages.cpp:3407
+msgid "Browse as Guest"
+msgstr "Naviguer en tant qu'invité"
+
+#: src/kite_pages.cpp:3411
+msgid "Paths"
+msgstr "Chemins"
+
+#: src/kite_pages.cpp:3412
+msgid ""
+"Default profile data stays in the legacy Kite folders. Named profiles use "
+"isolated subfolders."
+msgstr "Les données du profil par défaut restent dans les dossiers classiques de Kite. Les profils nommés utilisent des sous-dossiers isolés."
+
+#: src/kite_pages.cpp:3433
+msgid "Sync is managed from a normal Kite tab."
+msgstr "La synchronisation est gérée depuis un onglet Kite normal."
+
+#: src/kite_pages.cpp:3447
+msgid "Sync settings saved."
+msgstr "Paramètres de synchronisation enregistrés."
+
+#: src/kite_pages.cpp:3450
+msgid "Choose a sync folder"
+msgstr "Choisir un dossier de synchronisation"
+
+#: src/kite_pages.cpp:3452
+msgid "Use folder"
+msgstr "Utiliser le dossier"
+
+#: src/kite_pages.cpp:3471 src/kite_pages.cpp:3492
+msgid "Choose a sync folder first."
+msgstr "Choisissez d'abord un dossier de synchronisation."
+
+#: src/kite_pages.cpp:3478
+msgid "Synced with"
+msgstr "Synchronisé avec"
+
+#: src/kite_pages.cpp:3485
+msgid "Sync failed"
+msgstr "Échec de la synchronisation"
+
+#: src/kite_pages.cpp:3498
+msgid "Exported current profile data to"
+msgstr "Données du profil actuel exportées vers"
+
+#: src/kite_pages.cpp:3501
+msgid "Export failed"
+msgstr "Échec de l'exportation"
+
+#: src/kite_pages.cpp:3513
+msgid "Choose folder"
+msgstr "Choisir un dossier"
+
+#: src/kite_pages.cpp:3514
+msgid "Sync now"
+msgstr "Synchroniser maintenant"
+
+#: src/kite_pages.cpp:3515
+msgid "Export only"
+msgstr "Exporter uniquement"
+
+#: src/kite_pages.cpp:3519
+msgid "Shared folder"
+msgstr "Dossier partagé"
+
+#: src/kite_pages.cpp:3532
+msgid "Sync on startup"
+msgstr "Synchroniser au démarrage"
+
+#: src/kite_pages.cpp:3535
+msgid "Include selected settings"
+msgstr "Inclure les paramètres sélectionnés"
+
+#: src/kite_pages.cpp:3538
+msgid "Passphrase encryption"
+msgstr "Chiffrement par phrase secrète"
+
+#: src/kite_pages.cpp:3539
+msgid ""
+"Kite asks for the passphrase each time, including on startup. Changes take "
+"effect during sync."
+msgstr "Kite demande la phrase secrète à chaque fois, y compris au démarrage. Les changements s'appliquent lors de la synchronisation."
+
+#: src/kite_pages.cpp:3542
+msgid "Turn off encryption and sync"
+msgstr "Désactiver le chiffrement et synchroniser"
+
+#: src/kite_pages.cpp:3545
+msgid "Encrypt and sync"
+msgstr "Chiffrer et synchroniser"
+
+#: src/kite_pages.cpp:3547
+msgid "What syncs"
+msgstr "Éléments synchronisés"
+
+#: src/kite_pages.cpp:3548
+msgid ""
+"Bookmarks, pinned links, history, homepage, search engine, Google fallback, "
+"dark mode, restore-session, ad blocking, tracking-parameter stripping and "
+"clear-on-exit. Cookies, passwords and extensions stay local for now."
+msgstr "Marque-pages, liens épinglés, historique, page d'accueil, moteur de recherche, repli Google, mode sombre, restauration de session, blocage de publicités, suppression des paramètres de suivi et effacement à la sortie. Les cookies, mots de passe et extensions restent locaux."
+
+#: src/kite_pages.cpp:3591 src/kite_pages.cpp:4321
+msgid "Kite AI"
+msgstr "Kite IA"
+
+#: src/kite_pages.cpp:3595
+msgid "AI persona"
+msgstr "Personnalité IA"
+
+#: src/kite_pages.cpp:3599
+msgid "Cycle message text size"
+msgstr "Changer la taille du texte"
+
+#: src/kite_pages.cpp:3602
+msgid "Saved chats"
+msgstr "Discussions enregistrées"
+
+#: src/kite_pages.cpp:3603
+msgid "New"
+msgstr "Nouveau"
+
+#: src/kite_pages.cpp:3606
+msgid "Open in full tab"
+msgstr "Ouvrir dans un onglet complet"
+
+#: src/kite_pages.cpp:3606
+msgid "Tab"
+msgstr "Onglet"
+
+#: src/kite_pages.cpp:3608
+msgid "AI settings"
+msgstr "Paramètres IA"
+
+#: src/kite_pages.cpp:3610
+msgid "Close sidebar"
+msgstr "Fermer le panneau latéral"
+
+#: src/kite_pages.cpp:3618
+msgid "Saved conversations"
+msgstr "Conversations enregistrées"
+
+#: src/kite_pages.cpp:3626
+msgid "Ask Kite AI"
+msgstr "Demander à Kite IA"
+
+#: src/kite_pages.cpp:3641
+msgid "Summarize current page"
+msgstr "Résumer la page actuelle"
+
+#: src/kite_pages.cpp:3643
+msgid "Ask about current page"
+msgstr "Question sur la page actuelle"
+
+#: src/kite_pages.cpp:3645
+msgid "Explain a topic"
+msgstr "Expliquer un sujet"
+
+#: src/kite_pages.cpp:3657
+msgid "Summarize page"
+msgstr "Résumer la page"
+
+#: src/kite_pages.cpp:3659
+msgid "Ask about page"
+msgstr "Question sur la page"
+
+#: src/kite_pages.cpp:3663
+msgid "Message Kite AI… (Enter to send, Shift+Enter for newline)"
+msgstr "Écrire à Kite IA… (Entrée pour envoyer, Maj+Entrée pour nouvelle ligne)"
+
+#: src/kite_pages.cpp:3665
+msgid "Send"
+msgstr "Envoyer"
+
+#: src/kite_pages.cpp:4325 src/kite_pages.cpp:4328
+msgid "Page not found"
+msgstr "Page introuvable"
+
+#: src/kite_pages.cpp:4330
+msgid "This internal page does not exist."
+msgstr "Cette page interne n'existe pas."
+
+#: src/kite_pages.cpp:4331
+msgid "Open the Kite start page"
+msgstr "Ouvrir la page d'accueil Kite"
+
+#: src/kite_pages.cpp:4346 src/kite_pages.cpp:4349
+msgid "Bad request"
+msgstr "Requête incorrecte"
+
+#: src/kite_pages.cpp:4351
+msgid "This internal URL could not be read."
+msgstr "Cette URL interne n'a pas pu être lue."
+
+#: src/kite_pages.cpp:4395
+msgid "Flash games"
+msgstr "Jeux Flash"
+
+#: src/main.cpp:70
+msgid "Received an invalid release response."
+msgstr "Réponse de version invalide reçue."
+
+#: src/tabs.cpp:767
+msgid "Move tab to new window"
+msgstr "Déplacer l'onglet vers une nouvelle fenêtre"
+
+#: src/tabs.cpp:769
+msgid "Duplicate"
+msgstr "Dupliquer"
+
+#: src/tabs.cpp:770
+msgid "Copy URL"
+msgstr "Copier l'URL"
+
+#: src/tabs.cpp:771
+msgid "Unmute tab"
+msgstr "Réactiver le son de l'onglet"
+
+#: src/tabs.cpp:771
+msgid "Mute tab"
+msgstr "Couper le son de l'onglet"
+
+#: src/tabs.cpp:772
+msgid "Unpin tab"
+msgstr "Désépingler l'onglet"
+
+#: src/tabs.cpp:772
+msgid "Pin tab"
+msgstr "Épingler l'onglet"
+
+#: src/tabs.cpp:776
+msgid "Wake tab"
+msgstr "Réveiller l'onglet"
+
+#: src/tabs.cpp:776
+msgid "Sleep tab"
+msgstr "Mettre l'onglet en veille"
+
+#: src/tabs.cpp:781
+msgid "Close other tabs"
+msgstr "Fermer les autres onglets"
+
+#: src/tabs.cpp:782
+msgid "Close tabs to the right"
+msgstr "Fermer les onglets à droite"
+
+#: src/tabs.cpp:801
+msgid "Move out of split pane"
+msgstr "Sortir du volet scindé"
+
+#: src/tabs.cpp:801
+msgid "Move to split pane"
+msgstr "Déplacer vers le volet scindé"
+
+#: src/updater_logic.cpp:200
+msgid "Source"
+msgstr "Code source"
+
+#: src/updater_logic.cpp:200
+msgid "Debian package (.deb)"
+msgstr "Paquet Debian (.deb)"
+
+#: src/updater_logic.cpp:200
+msgid "AppImage"
+msgstr "AppImage"
+
+#: src/updater_logic.cpp:200
+msgid "Flatpak"
+msgstr "Flatpak"

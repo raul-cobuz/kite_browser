@@ -1,10 +1,12 @@
 #include "collections.h"
 #include "browser_window.h"
 
+#include <atk/atk.h>
 #include <cairo.h>
 #include <climits>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gdk/gdkkeysyms.h>
+#include <libsoup/soup.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -20,6 +22,7 @@
 #include "extensions.h"
 #include "find_bar.h"
 #include "history.h"
+#include "i18n.h"
 #include "kite_pages.h"
 #include "omnibox.h"
 #include "page_tools.h"
@@ -30,7 +33,24 @@
 #include "settings.h"
 #include "tabs.h"
 #include "theme_logic.h"
+#include "updater_logic.h"
 #include "url_utils.h"
+
+#ifndef KITE_VERSION
+#define KITE_VERSION "0.1.0"
+#endif
+
+static void set_widget_a11y(GtkWidget *widget, const char *name, const char *description = nullptr) {
+    if (!widget)
+        return;
+    AtkObject *atk = gtk_widget_get_accessible(widget);
+    if (!atk)
+        return;
+    if (name)
+        atk_object_set_name(atk, name);
+    if (description)
+        atk_object_set_description(atk, description);
+}
 
 static std::vector<BrowserState *> windows;
 static BrowserState *active_window = nullptr;
@@ -132,16 +152,16 @@ static void update_url_entry_icon(const gchar *uri) {
     const gchar *tooltip = nullptr;
     if (uri && g_str_has_prefix(uri, "https://")) {
         icon = "channel-secure-symbolic";
-        tooltip = "Secure connection";
+        tooltip = kite_tr("Secure connection");
     } else if (uri && g_str_has_prefix(uri, "http://")) {
         icon = "channel-insecure-symbolic";
-        tooltip = "Connection is not secure";
+        tooltip = kite_tr("Connection is not secure");
     } else if (uri && g_str_has_prefix(uri, "file://")) {
         icon = "text-x-generic-symbolic";
-        tooltip = "Local file";
+        tooltip = kite_tr("Local file");
     } else if (uri && g_str_has_prefix(uri, "kite://")) {
         icon = "applications-internet-symbolic";
-        tooltip = "Kite page";
+        tooltip = kite_tr("Kite page");
     }
 
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(browser().url_entry), GTK_ENTRY_ICON_PRIMARY, icon);
@@ -187,12 +207,15 @@ void update_bookmark_button(WebKitWebView *web_view) {
     gtk_button_set_image(GTK_BUTTON(browser().btn_bookmark),
                          gtk_image_new_from_icon_name(marked ? "starred-symbolic" : "non-starred-symbolic",
                                                       GTK_ICON_SIZE_BUTTON));
+    const char *tip = nullptr;
     if (incognito)
-        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmarks are not saved in incognito");
+        tip = kite_tr("Bookmarks are not saved in incognito");
     else if (marked)
-        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Remove bookmark (Ctrl+D)");
+        tip = kite_tr("Remove bookmark (Ctrl+D)");
     else
-        gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmark this page (Ctrl+D)");
+        tip = kite_tr("Bookmark this page (Ctrl+D)");
+    gtk_widget_set_tooltip_text(browser().btn_bookmark, tip);
+    set_widget_a11y(browser().btn_bookmark, kite_tr("Bookmark"), tip);
 }
 
 SavedTabGroup capture_tab_group() {
@@ -327,8 +350,9 @@ void show_google_fallback_notice(const gchar *query) {
     GList *children = gtk_container_get_children(GTK_CONTAINER(content));
     GtkWidget *label = children ? GTK_WIDGET(children->data) : nullptr;
     if (label) {
-        gchar *text = g_strdup_printf("Google blocked this search, so Kite loaded DuckDuckGo results for \"%s\".",
-                                      query && *query ? query : "your query");
+        gchar *text = g_strdup_printf(
+            kite_tr("Google blocked this search, so Kite loaded DuckDuckGo results for \"%s\"."),
+            query && *query ? query : kite_tr("your query"));
         gtk_label_set_text(GTK_LABEL(label), text);
         g_free(text);
     }
@@ -343,8 +367,9 @@ void refresh_search_placeholder() {
     if (!browser().url_entry)
         return;
     gchar *placeholder =
-        g_strdup_printf("Search with %s or type a URL", search_engine_display_name(settings_search_engine()));
+        g_strdup_printf(kite_tr("Search with %s or type a URL"), search_engine_display_name(settings_search_engine()));
     gtk_entry_set_placeholder_text(GTK_ENTRY(browser().url_entry), placeholder);
+    set_widget_a11y(browser().url_entry, kite_tr("Address and search bar"), placeholder);
     g_free(placeholder);
 }
 
@@ -402,8 +427,9 @@ static void split_view_sync_button() {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_split), active);
         g_signal_handlers_unblock_by_func(browser().btn_split, (gpointer)on_split_toggled, nullptr);
     }
-    gtk_widget_set_tooltip_text(browser().btn_split,
-                                active ? "Close split view (Ctrl+\\)" : "Split view (Ctrl+\\)");
+    const char *tip = active ? kite_tr("Close split view (Ctrl+\\)") : kite_tr("Split view (Ctrl+\\)");
+    gtk_widget_set_tooltip_text(browser().btn_split, tip);
+    set_widget_a11y(browser().btn_split, kite_tr("Split view"), tip);
 }
 
 static gboolean center_split_pane(gpointer data) {
@@ -445,8 +471,10 @@ static void ai_sidebar_sync_button() {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_ai), active);
         g_signal_handlers_unblock_by_func(browser().btn_ai, (gpointer)on_ai_toggled, nullptr);
     }
-    gtk_widget_set_tooltip_text(browser().btn_ai,
-                                active ? "Hide AI sidebar (Ctrl+Shift+L)" : "Open AI sidebar (Ctrl+Shift+L)");
+    const char *tip =
+        active ? kite_tr("Hide AI sidebar (Ctrl+Shift+L)") : kite_tr("Open AI sidebar (Ctrl+Shift+L)");
+    gtk_widget_set_tooltip_text(browser().btn_ai, tip);
+    set_widget_a11y(browser().btn_ai, kite_tr("AI sidebar"), tip);
 }
 
 void show_ai_sidebar() {
@@ -829,7 +857,7 @@ static void on_url_entry_changed(GtkEditable *editable, gpointer user_data) {
     gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_SECONDARY,
                                       has_text ? "go-next-symbolic" : nullptr);
     if (has_text)
-        gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, "Go (Enter)");
+        gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_SECONDARY, kite_tr("Go (Enter)"));
     if (!browser().completion_store)
         return;
 
@@ -926,7 +954,9 @@ void update_reload_button(WebKitWebView *web_view) {
     GtkWidget *image = gtk_image_new_from_icon_name(loading ? "process-stop-symbolic" : "view-refresh-symbolic",
                                                    GTK_ICON_SIZE_BUTTON);
     gtk_button_set_image(GTK_BUTTON(browser().btn_reload), image);
-    gtk_widget_set_tooltip_text(browser().btn_reload, loading ? "Stop loading" : "Reload");
+    const char *tip = loading ? kite_tr("Stop loading") : kite_tr("Reload");
+    gtk_widget_set_tooltip_text(browser().btn_reload, tip);
+    set_widget_a11y(browser().btn_reload, tip, tip);
 }
 
 void update_window_title(WebKitWebView *web_view) {
@@ -964,7 +994,7 @@ void update_window_title(WebKitWebView *web_view) {
         title = title_for(web_view ? web_view : get_active_webview());
     }
 
-    gtk_window_set_title(GTK_WINDOW(browser().main_window), title.empty() ? "Kite Browser" : title.c_str());
+    gtk_window_set_title(GTK_WINDOW(browser().main_window), title.empty() ? kite_tr("Kite Browser") : title.c_str());
 }
 
 void update_progress(WebKitWebView *web_view) {
@@ -1368,11 +1398,12 @@ static const std::map<std::string, std::string> gestures = {
 };
 
 static void edit_shortcuts() {
-    auto *dialog = gtk_dialog_new_with_buttons("Shortcuts and gestures", GTK_WINDOW(browser().main_window),
-        GTK_DIALOG_MODAL, "Cancel", GTK_RESPONSE_CANCEL, "Defaults", GTK_RESPONSE_APPLY, "Save", GTK_RESPONSE_ACCEPT, nullptr);
+    auto *dialog = gtk_dialog_new_with_buttons(kite_tr("Shortcuts and gestures"), GTK_WINDOW(browser().main_window),
+        GTK_DIALOG_MODAL, kite_tr("Cancel"), GTK_RESPONSE_CANCEL, kite_tr("Defaults"), GTK_RESPONSE_APPLY,
+        kite_tr("Save"), GTK_RESPONSE_ACCEPT, nullptr);
     auto *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
     gtk_container_set_border_width(GTK_CONTAINER(box), 14);
-    auto *status = gtk_label_new("Use <Ctrl>t or F8. Separate alternatives with a semicolon.");
+    auto *status = gtk_label_new(kite_tr("Use <Ctrl>t or F8. Separate alternatives with a semicolon."));
     gtk_box_pack_start(box, status, FALSE, FALSE, 8);
     auto *scroll = gtk_scrolled_window_new(nullptr, nullptr);
     gtk_widget_set_size_request(scroll, 480, 420);
@@ -1392,14 +1423,15 @@ static void edit_shortcuts() {
     std::map<std::string, GtkComboBox *> choices;
     for (auto &[direction, fallback] : gestures) {
         auto *combo = GTK_COMBO_BOX_TEXT(gtk_combo_box_text_new());
-        gtk_combo_box_text_append(combo, "off", "Disabled");
+        gtk_combo_box_text_append(combo, "off", kite_tr("Disabled"));
         for (auto &shortcut : shortcuts)
             gtk_combo_box_text_append(combo, shortcut.name, shortcut.name);
         auto action = input_binding("gestures", direction.c_str(), fallback.c_str());
         if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), action.c_str()))
             gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
         choices[direction] = GTK_COMBO_BOX(combo);
-        add_row("Shift + drag " + direction, GTK_WIDGET(combo));
+        g_autofree gchar *dir_label = g_strdup_printf(kite_tr("Shift + drag %s"), direction.c_str());
+        add_row(dir_label, GTK_WIDGET(combo));
     }
     std::map<std::string, GtkEntry *> fields;
     for (auto &shortcut : shortcuts) {
@@ -1425,7 +1457,8 @@ static void edit_shortcuts() {
         for (auto &shortcut : shortcuts) {
             auto *entry = fields[shortcut.name];
             if (!bind_keys(next, shortcut, gtk_entry_get_text(entry))) {
-                gtk_label_set_text(GTK_LABEL(status), "Invalid or duplicate shortcut. Clear a field to disable it.");
+                gtk_label_set_text(GTK_LABEL(status),
+                                   kite_tr("Invalid or duplicate shortcut. Clear a field to disable it."));
                 gtk_widget_grab_focus(GTK_WIDGET(entry));
                 valid = false;
                 break;
@@ -1444,17 +1477,75 @@ static void edit_shortcuts() {
     gtk_widget_destroy(dialog);
 }
 
+static bool focus_in_widget(GtkWidget *focus, GtkWidget *container) {
+    return focus && container && (focus == container || gtk_widget_is_ancestor(focus, container));
+}
+
+static void cycle_region_focus(bool backward) {
+    struct FocusRegion {
+        GtkWidget *container = nullptr;
+        GtkWidget *target = nullptr;
+        bool is_webview = false;
+    };
+    std::vector<FocusRegion> regions;
+    if (browser().toolbar && gtk_widget_get_visible(browser().toolbar) && browser().url_entry)
+        regions.push_back({browser().toolbar, browser().url_entry, false});
+    if (auto *primary = notebook_current_view(browser().notebook))
+        regions.push_back({browser().notebook, GTK_WIDGET(primary), true});
+    if (split_view_active()) {
+        if (auto *secondary = notebook_current_view(browser().split_notebook))
+            regions.push_back({browser().split_notebook, GTK_WIDGET(secondary), true});
+    }
+    if (ai_sidebar_active() && browser().ai_webview)
+        regions.push_back({browser().ai_sidebar, GTK_WIDGET(browser().ai_webview), false});
+    if (regions.empty())
+        return;
+
+    GtkWidget *focused = gtk_window_get_focus(GTK_WINDOW(browser().main_window));
+    size_t current = 0;
+    bool found = false;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        if (focus_in_widget(focused, regions[i].container) || focus_in_widget(focused, regions[i].target)) {
+            current = i;
+            found = true;
+            break;
+        }
+    }
+    size_t next = !found ? 0 : (backward ? (current + regions.size() - 1) % regions.size() : (current + 1) % regions.size());
+    const FocusRegion &chosen = regions[next];
+    if (chosen.is_webview)
+        split_view_note_focus(WEBKIT_WEB_VIEW(chosen.target));
+    gtk_widget_grab_focus(chosen.target);
+    if (chosen.target == browser().url_entry)
+        gtk_editable_select_region(GTK_EDITABLE(browser().url_entry), 0, -1);
+}
+
 static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer) {
     active_window = owner_of(widget);
-    if (event->keyval == GDK_KEY_Escape && gtk_widget_get_visible(browser().find_box)) {
-        close_find_bar();
+    if (event->keyval == GDK_KEY_Escape) {
+        if (browser().find_box && gtk_widget_get_visible(browser().find_box)) {
+            close_find_bar();
+            if (auto *view = get_active_webview())
+                gtk_widget_grab_focus(GTK_WIDGET(view));
+            return TRUE;
+        }
+        if (browser().url_entry && gtk_widget_has_focus(browser().url_entry)) {
+            if (auto *view = get_active_webview()) {
+                set_url_entry_text(tab_effective_uri(view));
+                gtk_widget_grab_focus(GTK_WIDGET(view));
+            }
+            return TRUE;
+        }
+    }
+    guint mods = event->state & gtk_accelerator_get_default_mod_mask();
+    if (event->keyval == GDK_KEY_F6 && (mods == 0 || mods == GDK_SHIFT_MASK)) {
+        cycle_region_focus((mods & GDK_SHIFT_MASK) != 0);
         return TRUE;
     }
     guint key = event->keyval == GDK_KEY_ISO_Left_Tab ? GDK_KEY_Tab : gdk_keyval_to_lower(event->keyval);
-    auto it = keymap.find({key, event->state & gtk_accelerator_get_default_mod_mask()});
+    auto it = keymap.find({key, mods});
     if (it == keymap.end()) {
-        if (extensions_handle_key_press(key, (GdkModifierType)(event->state & gtk_accelerator_get_default_mod_mask()),
-                                        browser().btn_extensions))
+        if (extensions_handle_key_press(key, (GdkModifierType)mods, browser().btn_extensions))
             return TRUE;
         return FALSE;
     }
@@ -1515,7 +1606,7 @@ static void install_web_app() {
     auto *view = get_active_webview();
     const char *url = view ? webkit_web_view_get_uri(view) : nullptr;
     g_autoptr(GError) error = nullptr;
-    std::string message = "Open an HTTP or HTTPS site in a regular tab to install it.";
+    std::string message = kite_tr("Open an HTTP or HTTPS site in a regular tab to install it.");
     if (valid_app_url(url) && !webview_is_incognito(view) && !profile_is_guest()) {
         g_autofree char *binary = g_file_read_link("/proc/self/exe", &error);
         g_autofree char *dir = g_build_filename(g_get_user_data_dir(), "applications", nullptr);
@@ -1530,16 +1621,123 @@ static void install_web_app() {
             g_key_file_set_string(file, "Desktop Entry", "Icon", "kite");
             g_key_file_set_string(file, "Desktop Entry", "Exec", command.c_str());
             g_key_file_set_string(file, "Desktop Entry", "Categories", "Network;");
-            if (g_key_file_save_to_file(file, path, &error))
-                message = "Installed " + name + " in your applications menu.";
+            if (g_key_file_save_to_file(file, path, &error)) {
+                g_autofree gchar *installed = g_strdup_printf(kite_tr("Installed %s in your applications menu."),
+                                                              name.c_str());
+                message = installed;
+            }
         } else {
-            message = "Could not create the applications directory.";
+            message = kite_tr("Could not create the applications directory.");
         }
     }
     auto *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window), GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", error ? error->message : message.c_str());
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
+}
+
+struct UpdateCheckContext {
+    GtkWidget *window = nullptr;
+    SoupSession *session = nullptr;
+    SoupMessage *message = nullptr;
+};
+
+static void show_update_result_dialog(GtkWidget *parent, const UpdateReleaseInfo *release, const char *err_msg) {
+    KiteInstallKind kind = kite_detect_current_install_kind();
+    const char *kind_label = kite_tr(kite_install_kind_name(kind));
+    std::string heading;
+    std::string details;
+    std::string action_url = KITE_RELEASES_PAGE_URL;
+
+    if (err_msg || !release || !release->valid) {
+        heading = kite_tr("Could not check for updates");
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n\n" +
+                  kite_tr("Check releases manually at:") + "\n" + KITE_RELEASES_PAGE_URL;
+        if (err_msg && *err_msg)
+            details += std::string("\n(") + err_msg + ")";
+    } else if (kite_is_update_available(KITE_VERSION, *release)) {
+        heading = std::string(kite_tr("Update available")) + ": " + release->version;
+        action_url = kite_update_download_url(*release, kind);
+        if (action_url.empty())
+            action_url = KITE_RELEASES_PAGE_URL;
+        std::string hint = kite_update_command_hint(kind, *release);
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n" +
+                  kite_tr("Latest version") + ": " + release->version + "\n\n" +
+                  kite_tr("Update command") + ":\n" + hint + "\n\n" +
+                  kite_tr("Download") + ":\n" + action_url;
+    } else {
+        heading = kite_tr("Kite Browser is up to date");
+        if (!release->release_url.empty())
+            action_url = release->release_url;
+        details = std::string(kite_tr("Current version")) + ": " + KITE_VERSION + "\n" +
+                  kite_tr("Install type") + ": " + kind_label + "\n" +
+                  kite_tr("Latest version") + ": " + release->version;
+    }
+
+    GtkWidget *dialog = gtk_message_dialog_new(
+        parent ? GTK_WINDOW(parent) : nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_NONE, "%s", heading.c_str());
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details.c_str());
+    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Open releases page"), GTK_RESPONSE_APPLY);
+    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("Close"), GTK_RESPONSE_CLOSE);
+    g_object_set_data_full(G_OBJECT(dialog), "kite-update-url", g_strdup(action_url.c_str()), g_free);
+    g_signal_connect(dialog, "response", G_CALLBACK(+[](GtkDialog *dlg, gint resp, gpointer) {
+        if (resp == GTK_RESPONSE_APPLY) {
+            const char *url = static_cast<const char *>(g_object_get_data(G_OBJECT(dlg), "kite-update-url"));
+            if (url && *url)
+                create_new_tab(url);
+        }
+        gtk_widget_destroy(GTK_WIDGET(dlg));
+    }), nullptr);
+    gtk_widget_show(dialog);
+}
+
+static void on_update_check_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    auto *ctx = static_cast<UpdateCheckContext *>(user_data);
+    g_autoptr(GError) error = nullptr;
+    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(source), res, &error);
+    guint status = ctx->message ? soup_message_get_status(ctx->message) : 0;
+
+    if (ctx->window && owner_of(ctx->window)) {
+        WindowScope scope(ctx->window);
+        if (!body || error || status < 200 || status >= 300) {
+            const char *msg = error ? error->message : (status ? soup_status_get_phrase(status) : "network error");
+            show_update_result_dialog(ctx->window, nullptr, msg);
+        } else {
+            gsize len = 0;
+            const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+            UpdateReleaseInfo release = kite_parse_release_json(std::string(raw ? raw : "", len));
+            show_update_result_dialog(ctx->window, &release, release.valid ? nullptr : "invalid JSON");
+        }
+    }
+
+    if (body)
+        g_bytes_unref(body);
+    if (ctx->message)
+        g_object_unref(ctx->message);
+    if (ctx->session)
+        g_object_unref(ctx->session);
+    if (ctx->window)
+        g_object_unref(ctx->window);
+    delete ctx;
+}
+
+static void check_for_updates_dialog() {
+    if (!browser().main_window)
+        return;
+    const char *env_url = g_getenv("KITE_UPDATE_URL");
+    const char *api_url = (env_url && *env_url) ? env_url : KITE_RELEASE_API_URL;
+
+    auto *ctx = new UpdateCheckContext;
+    ctx->window = GTK_WIDGET(g_object_ref(browser().main_window));
+    ctx->session = soup_session_new();
+    soup_session_set_timeout(ctx->session, 10);
+    soup_session_set_user_agent(ctx->session, "KiteBrowser/" KITE_VERSION);
+    ctx->message = soup_message_new("GET", api_url);
+    soup_message_headers_append(soup_message_get_request_headers(ctx->message), "Accept", "application/vnd.github+json");
+    soup_session_send_and_read_async(ctx->session, ctx->message, G_PRIORITY_DEFAULT, nullptr, on_update_check_done, ctx);
 }
 
 static void build_window(const gchar *startup_url, const SavedTabGroup *restore, WebKitWebView *moving) {
@@ -1574,7 +1772,7 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     g_signal_connect(browser().main_window, "delete-event", G_CALLBACK(on_window_delete), NULL);
 
     gtk_window_set_default_size(GTK_WINDOW(browser().main_window), 1200, 800);
-    gtk_window_set_title(GTK_WINDOW(browser().main_window), "Kite Browser");
+    gtk_window_set_title(GTK_WINDOW(browser().main_window), kite_tr("Kite Browser"));
     g_signal_connect(browser().main_window, "destroy", G_CALLBACK(on_window_destroy), NULL);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1613,9 +1811,9 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     gtk_button_set_image(GTK_BUTTON(browser().btn_tools),
                          gtk_image_new_from_icon_name("open-menu-symbolic", GTK_ICON_SIZE_BUTTON));
     GtkWidget *tools_menu = gtk_menu_new();
-    GtkWidget *shot_visible = gtk_menu_item_new_with_label("Screenshot visible area");
-    GtkWidget *shot_full = gtk_menu_item_new_with_label("Screenshot full page");
-    GtkWidget *print_item = gtk_menu_item_new_with_label("Print…");
+    GtkWidget *shot_visible = gtk_menu_item_new_with_label(kite_tr("Screenshot visible area"));
+    GtkWidget *shot_full = gtk_menu_item_new_with_label(kite_tr("Screenshot full page"));
+    GtkWidget *print_item = gtk_menu_item_new_with_label(kite_tr("Print…"));
     g_signal_connect(shot_visible, "activate", G_CALLBACK(on_screenshot_visible), nullptr);
     g_signal_connect(shot_full, "activate", G_CALLBACK(on_screenshot_full), nullptr);
     g_signal_connect(print_item, "activate", G_CALLBACK(on_print_menu), nullptr);
@@ -1629,23 +1827,25 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
         g_signal_connect_swapped(item, "activate", G_CALLBACK(action), nullptr);
         gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), item);
     };
-    add_tool("New window", [] { create_browser_window(); });
-    add_tool("New container tab", [] { create_container_tab(KITE_NEWTAB_URL); focus_url_bar(); });
+    add_tool(kite_tr("New window"), [] { create_browser_window(); });
+    add_tool(kite_tr("New container tab"), [] { create_container_tab(KITE_NEWTAB_URL); focus_url_bar(); });
     if (!profile_is_guest()) {
-        add_tool("Back up profile…", [] { profile_archive_dialog(false); });
-        add_tool("Restore profile…", [] { profile_archive_dialog(true); });
+        add_tool(kite_tr("Back up profile…"), [] { profile_archive_dialog(false); });
+        add_tool(kite_tr("Restore profile…"), [] { profile_archive_dialog(true); });
     }
-    add_tool("Install as web app", install_web_app);
-    add_tool("Shortcuts and gestures…", edit_shortcuts);
-    add_tool("Toggle bookmark bar", toggle_bookmark_bar);
-    add_tool("Save to reading list…", edit_reading_item);
-    add_tool("Reading list", [] {
+    add_tool(kite_tr("Install as web app"), install_web_app);
+    add_tool(kite_tr("Shortcuts and gestures…"), edit_shortcuts);
+    add_tool(kite_tr("Toggle bookmark bar"), toggle_bookmark_bar);
+    add_tool(kite_tr("Save to reading list…"), edit_reading_item);
+    add_tool(kite_tr("Reading list"), [] {
         if (webview_is_incognito(get_active_webview()))
             create_incognito_tab(KITE_READING_URL);
         else
             create_new_tab(KITE_READING_URL);
     });
-    add_tool("Manage passwords…", manage_password);
+    add_tool(kite_tr("Manage passwords…"), manage_password);
+    gtk_menu_shell_append(GTK_MENU_SHELL(tools_menu), gtk_separator_menu_item_new());
+    add_tool(kite_tr("Check for updates…"), check_for_updates_dialog);
     gtk_widget_show_all(tools_menu);
     gtk_menu_button_set_popup(GTK_MENU_BUTTON(browser().btn_tools), tools_menu);
 
@@ -1657,20 +1857,36 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
                          gtk_image_new_from_icon_name("weather-clear-night-symbolic", GTK_ICON_SIZE_BUTTON));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().btn_dark), settings_dark_mode());
 
-    gtk_widget_set_tooltip_text(browser().btn_back, "Back");
-    gtk_widget_set_tooltip_text(browser().btn_forward, "Forward");
-    gtk_widget_set_tooltip_text(browser().btn_reload, "Reload");
-    gtk_widget_set_tooltip_text(btn_home, "Home");
-    gtk_widget_set_tooltip_text(btn_new_tab, "New tab (Ctrl+T)");
-    gtk_widget_set_tooltip_text(browser().btn_split, "Split view (Ctrl+\\)");
-    gtk_widget_set_tooltip_text(browser().btn_ai, "Open AI sidebar (Ctrl+Shift+L)");
-    gtk_widget_set_tooltip_text(browser().btn_reader, "Toggle Reader Mode (F8)");
-    gtk_widget_set_tooltip_text(browser().btn_extensions, "Extensions");
-    gtk_widget_set_tooltip_text(btn_palette, "Search tabs and commands (Ctrl+K)");
-    gtk_widget_set_tooltip_text(btn_profile, (std::string("Profiles — ") + profile_current_name()).c_str());
-    gtk_widget_set_tooltip_text(browser().btn_tools, "Browser tools");
-    gtk_widget_set_tooltip_text(browser().btn_bookmark, "Bookmark this page (Ctrl+D)");
-    gtk_widget_set_tooltip_text(browser().btn_dark, "Toggle Dark Mode (F9 / Ctrl+Shift+D)");
+    g_autofree gchar *profile_tip = g_strdup_printf(kite_tr("Profiles — %s"), profile_current_name());
+    gtk_widget_set_tooltip_text(browser().btn_back, kite_tr("Back"));
+    gtk_widget_set_tooltip_text(browser().btn_forward, kite_tr("Forward"));
+    gtk_widget_set_tooltip_text(browser().btn_reload, kite_tr("Reload"));
+    gtk_widget_set_tooltip_text(btn_home, kite_tr("Home"));
+    gtk_widget_set_tooltip_text(btn_new_tab, kite_tr("New tab (Ctrl+T)"));
+    gtk_widget_set_tooltip_text(browser().btn_split, kite_tr("Split view (Ctrl+\\)"));
+    gtk_widget_set_tooltip_text(browser().btn_ai, kite_tr("Open AI sidebar (Ctrl+Shift+L)"));
+    gtk_widget_set_tooltip_text(browser().btn_reader, kite_tr("Toggle Reader Mode (F8)"));
+    gtk_widget_set_tooltip_text(browser().btn_extensions, kite_tr("Extensions"));
+    gtk_widget_set_tooltip_text(btn_palette, kite_tr("Search tabs and commands (Ctrl+K)"));
+    gtk_widget_set_tooltip_text(btn_profile, profile_tip);
+    gtk_widget_set_tooltip_text(browser().btn_tools, kite_tr("Browser tools"));
+    gtk_widget_set_tooltip_text(browser().btn_bookmark, kite_tr("Bookmark this page (Ctrl+D)"));
+    gtk_widget_set_tooltip_text(browser().btn_dark, kite_tr("Toggle Dark Mode (F9 / Ctrl+Shift+D)"));
+
+    set_widget_a11y(browser().btn_back, kite_tr("Back"), kite_tr("Go back one page"));
+    set_widget_a11y(browser().btn_forward, kite_tr("Forward"), kite_tr("Go forward one page"));
+    set_widget_a11y(browser().btn_reload, kite_tr("Reload"), kite_tr("Reload current page"));
+    set_widget_a11y(btn_home, kite_tr("Home"), kite_tr("Open home page"));
+    set_widget_a11y(btn_new_tab, kite_tr("New tab"), kite_tr("Open a new tab (Ctrl+T)"));
+    set_widget_a11y(browser().btn_split, kite_tr("Split view"), kite_tr("Split view (Ctrl+\\)"));
+    set_widget_a11y(browser().btn_ai, kite_tr("AI sidebar"), kite_tr("Open AI sidebar (Ctrl+Shift+L)"));
+    set_widget_a11y(browser().btn_reader, kite_tr("Reader mode"), kite_tr("Toggle Reader Mode (F8)"));
+    set_widget_a11y(browser().btn_extensions, kite_tr("Extensions"), kite_tr("Manage browser extensions"));
+    set_widget_a11y(btn_palette, kite_tr("Command palette"), kite_tr("Search tabs and commands (Ctrl+K)"));
+    set_widget_a11y(btn_profile, kite_tr("Profiles"), profile_tip);
+    set_widget_a11y(browser().btn_tools, kite_tr("Browser tools"), kite_tr("Open browser tools menu"));
+    set_widget_a11y(browser().btn_bookmark, kite_tr("Bookmark"), kite_tr("Bookmark this page (Ctrl+D)"));
+    set_widget_a11y(browser().btn_dark, kite_tr("Dark mode"), kite_tr("Toggle Dark Mode (F9 / Ctrl+Shift+D)"));
 
     g_signal_connect(browser().btn_back, "clicked", G_CALLBACK(on_back_clicked), NULL);
     g_signal_connect(browser().btn_forward, "clicked", G_CALLBACK(on_forward_clicked), NULL);
@@ -1706,16 +1922,20 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_bookmark, FALSE, FALSE, 0);
 
     GtkWidget *btn_privacy = create_privacy_button();
-    if (btn_privacy)
+    if (btn_privacy) {
+        set_widget_a11y(btn_privacy, kite_tr("Privacy controls"), kite_tr("Privacy and ad-blocking controls"));
         gtk_box_pack_start(GTK_BOX(toolbar), btn_privacy, FALSE, FALSE, 0);
+    }
 
     gtk_box_pack_start(GTK_BOX(toolbar), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE, 4);
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_ai, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_split, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_extensions, FALSE, FALSE, 0);
     browser().btn_downloads = create_downloads_button();
-    if (browser().btn_downloads)
+    if (browser().btn_downloads) {
+        set_widget_a11y(browser().btn_downloads, kite_tr("Downloads"), kite_tr("View active and completed downloads"));
         gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_downloads, FALSE, FALSE, 0);
+    }
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_tools, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), browser().btn_dark, FALSE, FALSE, 0);
 
@@ -1734,9 +1954,9 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     gtk_label_set_line_wrap(GTK_LABEL(notice_label), TRUE);
     gtk_label_set_xalign(GTK_LABEL(notice_label), 0.0);
     gtk_container_add(GTK_CONTAINER(notice_content), notice_label);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Retry Google", GTK_RESPONSE_APPLY);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Always use DuckDuckGo", GTK_RESPONSE_YES);
-    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), "Dismiss", GTK_RESPONSE_CLOSE);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), kite_tr("Retry Google"), GTK_RESPONSE_APPLY);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), kite_tr("Always use DuckDuckGo"), GTK_RESPONSE_YES);
+    gtk_info_bar_add_button(GTK_INFO_BAR(browser().search_notice), kite_tr("Dismiss"), GTK_RESPONSE_CLOSE);
     g_signal_connect(browser().search_notice, "response", G_CALLBACK(on_search_notice_response), NULL);
     gtk_box_pack_start(GTK_BOX(vbox), browser().search_notice, FALSE, FALSE, 0);
 
@@ -1744,6 +1964,7 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     gtk_style_context_add_class(gtk_widget_get_style_context(browser().progress_bar), "kite-progress");
     gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(browser().progress_bar), FALSE);
     gtk_widget_set_size_request(browser().progress_bar, -1, 3);
+    set_widget_a11y(browser().progress_bar, kite_tr("Page load progress"), kite_tr("Indicates loading progress for the active tab"));
     gtk_box_pack_start(GTK_BOX(vbox), browser().progress_bar, FALSE, FALSE, 0);
 
     ai_chat_init();
@@ -1800,6 +2021,7 @@ static void build_window(const gchar *startup_url, const SavedTabGroup *restore,
     tabs_install_notebook_context_menu(GTK_NOTEBOOK(browser().split_notebook));
 
     GtkWidget *find_box = create_find_bar();
+    set_widget_a11y(browser().find_entry, kite_tr("Find in page"), kite_tr("Search text on the current page"));
     gtk_box_pack_start(GTK_BOX(vbox), find_box, FALSE, FALSE, 2);
 
     browser().restoring_session = true;
@@ -1853,7 +2075,7 @@ void create_browser_window(const gchar *startup_url) {
         saved = session_load_windows();
     if (interrupted && !saved.empty()) {
         GtkWidget *dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
-            GTK_BUTTONS_YES_NO, "Kite didn't close cleanly. Restore previous session?");
+            GTK_BUTTONS_YES_NO, "%s", kite_tr("Kite didn't close cleanly. Restore previous session?"));
         if (gtk_dialog_run(GTK_DIALOG(dialog)) != GTK_RESPONSE_YES)
             saved.clear();
         gtk_widget_destroy(dialog);

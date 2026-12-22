@@ -106,7 +106,7 @@ const char *flash_player_content() {
 #status { color:var(--muted); overflow-wrap:anywhere; }
 .flash button:disabled { opacity:.5; cursor:default; }
 </style>
-<main class="content flash">
+<main id="main-content" tabindex="-1" class="content flash">
 <div class="page-header"><h1>Flash games</h1>
 <div class="page-actions">
 <input type="file" id="file" accept=".swf" hidden>

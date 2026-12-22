@@ -16,6 +16,7 @@
 #include "extensions.h"
 #include "find_bar.h"
 #include "history.h"
+#include "i18n.h"
 #include "kite_pages.h"
 #include "permissions.h"
 #include "privacy.h"
@@ -763,22 +764,23 @@ static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event
                     gtk_notebook_page_num(GTK_NOTEBOOK(browser().split_notebook), GTK_WIDGET(web_view)) >= 0;
 
     append_group_menu(menu, web_view);
-    add_menu_item(menu, "Move tab to new window",
+    add_menu_item(menu, kite_tr("Move tab to new window"),
                   G_CALLBACK(+[](GtkMenuItem *, WebKitWebView *view) { move_tab_to_new_window(view); }), web_view);
-    add_menu_item(menu, "Duplicate", G_CALLBACK(on_menu_duplicate), web_view);
-    add_menu_item(menu, "Copy URL", G_CALLBACK(on_menu_copy_url), web_view);
-    add_menu_item(menu, muted ? "Unmute tab" : "Mute tab", G_CALLBACK(on_menu_mute), web_view);
-    add_menu_item(menu, pinned ? "Unpin tab" : "Pin tab", G_CALLBACK(on_menu_pin), web_view);
+    add_menu_item(menu, kite_tr("Duplicate"), G_CALLBACK(on_menu_duplicate), web_view);
+    add_menu_item(menu, kite_tr("Copy URL"), G_CALLBACK(on_menu_copy_url), web_view);
+    add_menu_item(menu, muted ? kite_tr("Unmute tab") : kite_tr("Mute tab"), G_CALLBACK(on_menu_mute), web_view);
+    add_menu_item(menu, pinned ? kite_tr("Unpin tab") : kite_tr("Pin tab"), G_CALLBACK(on_menu_pin), web_view);
     bool suspended = tab_is_suspended(web_view);
     const gchar *tab_uri = tab_effective_uri(web_view);
     if (suspended || (!tab_is_visible_in_window(web_view) && tab_uri && tab_url_is_suspendable(tab_uri))) {
-        add_menu_item(menu, suspended ? "Wake tab" : "Sleep tab", G_CALLBACK(on_menu_sleep_toggle), web_view);
+        add_menu_item(menu, suspended ? kite_tr("Wake tab") : kite_tr("Sleep tab"),
+                      G_CALLBACK(on_menu_sleep_toggle), web_view);
     }
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-    add_menu_item(menu, "Close other tabs", G_CALLBACK(on_menu_close_others), web_view);
-    GtkWidget *close_right = add_menu_item(menu, "Close tabs to the right", G_CALLBACK(on_menu_close_right),
-                                           web_view);
+    add_menu_item(menu, kite_tr("Close other tabs"), G_CALLBACK(on_menu_close_others), web_view);
+    GtkWidget *close_right = add_menu_item(menu, kite_tr("Close tabs to the right"),
+                                           G_CALLBACK(on_menu_close_right), web_view);
 
     gint page = -1;
     GtkNotebook *notebook = notebook_for_webview(web_view);
@@ -796,7 +798,7 @@ static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event
     gtk_widget_set_sensitive(close_right, has_right);
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-    add_menu_item(menu, in_split ? "Move out of split pane" : "Move to split pane",
+    add_menu_item(menu, in_split ? kite_tr("Move out of split pane") : kite_tr("Move to split pane"),
                   G_CALLBACK(on_menu_move_split), web_view);
 
     gtk_widget_show_all(menu);

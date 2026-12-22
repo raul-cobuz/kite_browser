@@ -1,9 +1,11 @@
 #include "avatar_colors_gen.h"
 #include <glib-unix.h>
 #include <gtk/gtk.h>
+#include <libsoup/soup.h>
 #include <webkit2/webkit2.h>
 
 #include <cstring>
+#include <string>
 
 #include "adblock.h"
 #include "app_context.h"
@@ -13,15 +15,75 @@
 #include "extensions.h"
 #include "flash.h"
 #include "history.h"
+#include "i18n.h"
 #include "kite_pages.h"
 #include "privacy.h"
 #include "profile.h"
 #include "settings.h"
 #include "session.h"
 #include "tabs.h"
+#include "updater_logic.h"
 #include "url_utils.h"
 #include "privacy_tools.h"
 #include "tracking_protection.h"
+
+#ifndef KITE_VERSION
+#define KITE_VERSION "0.1.0"
+#endif
+
+static int run_cli_update_check() {
+    KiteInstallKind kind = kite_detect_current_install_kind();
+    const char *env_url = g_getenv("KITE_UPDATE_URL");
+    const char *api_url = (env_url && *env_url) ? env_url : KITE_RELEASE_API_URL;
+
+    g_print("%s %s (%s)\n", kite_tr("Kite Browser"), KITE_VERSION, kite_install_kind_name(kind));
+
+    SoupSession *session = soup_session_new();
+    soup_session_set_timeout(session, 10);
+    soup_session_set_user_agent(session, "KiteBrowser/" KITE_VERSION);
+
+    SoupMessage *msg = soup_message_new("GET", api_url);
+    soup_message_headers_append(soup_message_get_request_headers(msg), "Accept", "application/vnd.github+json");
+    GError *error = nullptr;
+    GBytes *body = soup_session_send_and_read(session, msg, nullptr, &error);
+    guint status = soup_message_get_status(msg);
+    g_object_unref(msg);
+    g_object_unref(session);
+
+    if (!body || error || status < 200 || status >= 300) {
+        g_printerr("%s: %s\n", kite_tr("Could not check for updates"),
+                   error ? error->message : (status ? soup_status_get_phrase(status) : "network error"));
+        if (error)
+            g_error_free(error);
+        if (body)
+            g_bytes_unref(body);
+        return 1;
+    }
+
+    gsize len = 0;
+    const char *raw = static_cast<const char *>(g_bytes_get_data(body, &len));
+    std::string json(raw ? raw : "", len);
+    g_bytes_unref(body);
+
+    UpdateReleaseInfo release = kite_parse_release_json(json);
+    if (!release.valid) {
+        g_printerr("%s\n", kite_tr("Received an invalid release response."));
+        return 1;
+    }
+
+    if (kite_is_update_available(KITE_VERSION, release)) {
+        std::string dl_url = kite_update_download_url(release, kind);
+        std::string hint = kite_update_command_hint(kind, release);
+        g_print("%s: %s\n", kite_tr("Update available"), release.version.c_str());
+        if (!dl_url.empty())
+            g_print("%s: %s\n", kite_tr("Download"), dl_url.c_str());
+        if (!hint.empty())
+            g_print("%s: %s\n", kite_tr("Update command"), hint.c_str());
+    } else {
+        g_print("%s (%s).\n", kite_tr("Kite Browser is up to date"), KITE_VERSION);
+    }
+    return 0;
+}
 
 static gboolean on_quit_signal(gpointer user_data) {
     (void)user_data;
@@ -32,13 +94,24 @@ static gboolean on_quit_signal(gpointer user_data) {
 }
 
 int main(int argc, char *argv[]) {
+    kite_i18n_init();
+
     gchar *requested_profile = nullptr;
     gchar *startup_url = nullptr;
     const char *app_url = nullptr;
     bool guest = false;
     int kept = 1;
     for (int i = 1; i < argc; i++) {
-        if (g_strcmp0(argv[i], "--guest") == 0) {
+        if (g_strcmp0(argv[i], "--version") == 0) {
+            g_print("Kite Browser %s\n", KITE_VERSION);
+            g_free(requested_profile);
+            g_free(startup_url);
+            return 0;
+        } else if (g_strcmp0(argv[i], "--check-update") == 0) {
+            g_free(requested_profile);
+            g_free(startup_url);
+            return run_cli_update_check();
+        } else if (g_strcmp0(argv[i], "--guest") == 0) {
             guest = true;
         } else if (g_str_has_prefix(argv[i], "--profile=")) {
             g_free(requested_profile);
@@ -69,7 +142,7 @@ int main(int argc, char *argv[]) {
     }
     gtk_init(&argc, &argv);
     g_set_prgname("kite");
-    g_set_application_name("Kite Browser");
+    g_set_application_name(kite_tr("Kite Browser"));
     setup_kite_window_icon();
 
     std::string profile_error;
@@ -302,7 +375,20 @@ int main(int argc, char *argv[]) {
         .kite-toolbar button, .tab-actions button, notebook.kite-notebook > header > tabs > tab {
             transition: background-color 140ms ease, box-shadow 140ms ease;
         }
-        .kite-toolbar button:focus, .tab-actions button:focus { outline-color: #548af7; }
+        .kite-toolbar button:focus, .tab-actions button:focus {
+            outline-style: solid;
+            outline-width: 2px;
+            outline-offset: -2px;
+            outline-color: #295ed8;
+            box-shadow: 0 0 0 2px rgba(41, 94, 216, 0.22);
+        }
+        window.kite-dark .kite-toolbar button:focus, window.kite-dark .tab-actions button:focus {
+            outline-style: solid;
+            outline-width: 2px;
+            outline-offset: -2px;
+            outline-color: #8bbaff;
+            box-shadow: 0 0 0 2px rgba(139, 186, 255, 0.28);
+        }
         .kite-toolbar separator { margin: 8px 0; background-color: rgba(125,145,180,.35); }
         .tab-actions { margin: 4px 8px; }
         .tab-actions button {

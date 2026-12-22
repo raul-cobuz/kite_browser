@@ -6,6 +6,7 @@ target/
 
 # Build output
 build/
+dist/
 mybrowser
 mybrowser-debug
 *.o

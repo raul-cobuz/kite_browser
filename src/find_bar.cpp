@@ -1,6 +1,9 @@
 #include "find_bar.h"
 
+#include <atk/atk.h>
+
 #include "browser_window.h"
+#include "i18n.h"
 
 static bool syncing_find_entry = false;
 
@@ -66,7 +69,7 @@ static void on_find_found(WebKitFindController *fc, guint match_count, gpointer 
         !browser().find_status)
         return;
 
-    gchar *text = g_strdup_printf("%u match%s", match_count, match_count == 1 ? "" : "es");
+    gchar *text = g_strdup_printf(match_count == 1 ? kite_tr("%u match") : kite_tr("%u matches"), match_count);
     gtk_label_set_text(GTK_LABEL(browser().find_status), text);
     g_free(text);
 }
@@ -78,7 +81,7 @@ static void on_find_failed(WebKitFindController *fc, gpointer user_data) {
         !browser().find_status)
         return;
 
-    gtk_label_set_text(GTK_LABEL(browser().find_status), "No matches");
+    gtk_label_set_text(GTK_LABEL(browser().find_status), kite_tr("No matches"));
 }
 
 static void on_find_activate(GtkEntry *entry, gpointer data) {
@@ -132,6 +135,11 @@ GtkWidget *create_find_bar() {
     browser().find_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 
     browser().find_entry = gtk_search_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(browser().find_entry), kite_tr("Find in page"));
+    if (AtkObject *atk = gtk_widget_get_accessible(browser().find_entry)) {
+        atk_object_set_name(atk, kite_tr("Find in page"));
+        atk_object_set_description(atk, kite_tr("Search text on the current page"));
+    }
     browser().find_status = gtk_label_new("");
     gtk_label_set_ellipsize(GTK_LABEL(browser().find_status), PANGO_ELLIPSIZE_END);
     gtk_label_set_width_chars(GTK_LABEL(browser().find_status), 12);
@@ -140,6 +148,15 @@ GtkWidget *create_find_bar() {
     GtkWidget *find_prev = gtk_button_new_from_icon_name("go-up-symbolic", GTK_ICON_SIZE_BUTTON);
     GtkWidget *find_next = gtk_button_new_from_icon_name("go-down-symbolic", GTK_ICON_SIZE_BUTTON);
     GtkWidget *find_close = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_BUTTON);
+    gtk_widget_set_tooltip_text(find_prev, kite_tr("Previous match"));
+    gtk_widget_set_tooltip_text(find_next, kite_tr("Next match"));
+    gtk_widget_set_tooltip_text(find_close, kite_tr("Close find bar"));
+    if (AtkObject *atk = gtk_widget_get_accessible(find_prev))
+        atk_object_set_name(atk, kite_tr("Previous match"));
+    if (AtkObject *atk = gtk_widget_get_accessible(find_next))
+        atk_object_set_name(atk, kite_tr("Next match"));
+    if (AtkObject *atk = gtk_widget_get_accessible(find_close))
+        atk_object_set_name(atk, kite_tr("Close find bar"));
 
     gtk_box_pack_start(GTK_BOX(browser().find_box), browser().find_entry, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(browser().find_box), browser().find_status, FALSE, FALSE, 0);

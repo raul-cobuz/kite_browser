@@ -49,17 +49,23 @@ static void sync_youtube_adblock() {
     youtube_adblock_set_enabled(youtube_adblocking_allowed());
 }
 
-// Look for filters.json next to the binary, then CWD, then ~/.config/kite/
+// Look for filters.json next to the binary, in ../share/kite/, CWD, ~/.config/kite/, or /usr/share/kite/
 static gchar *find_filters_json_path() {
     gchar *exe_path = g_file_read_link("/proc/self/exe", NULL);
     if (exe_path) {
         gchar *exe_dir = g_path_get_dirname(exe_path);
-        gchar *candidate = g_build_filename(exe_dir, "filters.json", NULL);
+        const gchar *rel_candidates[] = {"filters.json", "../share/kite/filters.json", nullptr};
+        for (int i = 0; rel_candidates[i]; i++) {
+            gchar *candidate = g_build_filename(exe_dir, rel_candidates[i], NULL);
+            if (g_file_test(candidate, G_FILE_TEST_IS_REGULAR)) {
+                g_free(exe_dir);
+                g_free(exe_path);
+                return candidate;
+            }
+            g_free(candidate);
+        }
         g_free(exe_dir);
         g_free(exe_path);
-        if (g_file_test(candidate, G_FILE_TEST_IS_REGULAR))
-            return candidate;
-        g_free(candidate);
     }
 
     if (g_file_test("filters.json", G_FILE_TEST_IS_REGULAR))
@@ -76,6 +82,9 @@ static gchar *find_filters_json_path() {
             return legacy_path;
         g_free(legacy_path);
     }
+
+    if (g_file_test("/usr/share/kite/filters.json", G_FILE_TEST_IS_REGULAR))
+        return g_strdup("/usr/share/kite/filters.json");
 
     return nullptr;
 }

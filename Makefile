@@ -8,7 +8,7 @@ DATADIR ?= $(PREFIX)/share
 APPDIR ?= $(DATADIR)/applications
 ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/apps
 
-.PHONY: all debug run test filters install default-browser clean
+.PHONY: all debug locales run test filters install default-browser package-deb package-appimage package-flatpak clean
 
 all:
 	cmake -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release
@@ -18,9 +18,13 @@ debug:
 	cmake -S . -B $(DEBUG_DIR) -DCMAKE_BUILD_TYPE=Debug
 	cmake --build $(DEBUG_DIR) --target mybrowser-debug --parallel $(JOBS)
 
+locales:
+	cmake -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release
+	cmake --build $(RELEASE_DIR) --target kite_locales --parallel $(JOBS)
+
 test:
 	cmake -S . -B $(RELEASE_DIR) -DCMAKE_BUILD_TYPE=Release
-	cmake --build $(RELEASE_DIR) --target test_extensions test_tracking_params test_url_utils test_settings test_history test_session test_adblock_rules test_profile test_omnibox test_sync test_bridge_logic test_extension_dnr test_ai_logic test_tab_sleep test_theme_logic --parallel $(JOBS)
+	cmake --build $(RELEASE_DIR) --target test_extensions test_tracking_params test_url_utils test_settings test_history test_session test_adblock_rules test_profile test_omnibox test_sync test_bridge_logic test_extension_dnr test_ai_logic test_tab_sleep test_theme_logic test_i18n test_updater --parallel $(JOBS)
 	ctest --test-dir $(RELEASE_DIR) --output-on-failure
 
 filters:
@@ -29,10 +33,20 @@ filters:
 run: all filters
 	./mybrowser
 
-install: all
+install: all locales
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 mybrowser "$(DESTDIR)$(BINDIR)/kite"
 	install -m 644 filters.json "$(DESTDIR)$(BINDIR)/filters.json"
+	install -d "$(DESTDIR)$(DATADIR)/kite"
+	install -m 644 filters.json "$(DESTDIR)$(DATADIR)/kite/filters.json"
+	@if [ -d "$(RELEASE_DIR)/locale" ]; then \
+		for mo in $(RELEASE_DIR)/locale/*/LC_MESSAGES/kite.mo; do \
+			[ -f "$$mo" ] || continue; \
+			lang=$$(basename "$$(dirname "$$(dirname "$$mo")")"); \
+			install -d "$(DESTDIR)$(DATADIR)/locale/$$lang/LC_MESSAGES"; \
+			install -m 644 "$$mo" "$(DESTDIR)$(DATADIR)/locale/$$lang/LC_MESSAGES/kite.mo"; \
+		done; \
+	fi
 	install -d "$(DESTDIR)$(APPDIR)"
 	sed 's|@EXEC@|$(BINDIR)/kite|g' data/kite.desktop.in > "$(DESTDIR)$(APPDIR)/kite.desktop"
 	chmod 644 "$(DESTDIR)$(APPDIR)/kite.desktop"
@@ -58,5 +72,14 @@ default-browser:
 	xdg-settings set default-web-browser kite.desktop
 	@echo "Kite is now registered as the default web browser for this desktop."
 
+package-deb: all locales
+	./packaging/deb/build-deb.sh
+
+package-appimage: all locales
+	./packaging/appimage/build-appimage.sh
+
+package-flatpak:
+	./packaging/flatpak/build-flatpak.sh
+
 clean:
-	rm -rf $(BUILD_DIR) mybrowser mybrowser-debug
+	rm -rf $(BUILD_DIR) dist mybrowser mybrowser-debug
