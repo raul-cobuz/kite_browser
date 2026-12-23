@@ -1,22 +1,120 @@
 # Kite Browser
 
-A lightweight Linux browser built with GTK3 and WebKitGTK.
+A lightweight Linux web browser built with **C++17**, **GTK3**, and **WebKitGTK 4.1**.
 
-## Dependencies (Ubuntu / Debian)
+Kite is a native GTK3 browser shell around the WebKitGTK web engine. WebKitGTK handles HTML/CSS/JavaScript parsing, layout, rendering, networking, TLS, cookies, media, printing, and snapshots; Kite adds tabs, privacy controls, profiles, sync, extensions, an optional AI assistant, and a bundled Ruffle Flash player.
 
-```bash
-sudo apt install build-essential cmake pkg-config libgtk-3-dev libsecret-1-dev libsodium-dev libarchive-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsqlite3-dev libxml2-dev python3
+<!-- Screenshot placeholder: add a current screenshot of the Kite window here when available. -->
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Project layout](#project-layout)
+- [Build and run](#build-and-run)
+- [Usage](#usage)
+- [Extensions](#extensions)
+- [Data and configuration](#data-and-configuration)
+- [Limitations and roadmap](#limitations-and-roadmap)
+- [Credits and license](#credits-and-license)
+
+## Features
+
+**Tabs and windows**
+
+- Multiple windows, side-by-side split view, vertical tabs, pinned tabs, collapsible live tab groups, saved tab groups, recently closed tabs, and a tab context menu.
+- Lazy session restore across windows (including pinned tabs, live groups, and split pairs) and automatic sleeping of inactive background tabs (skips active, pinned, audible, and incognito tabs).
+- Incognito tabs sharing one ephemeral session until the last incognito tab closes, plus container tabs with isolated temporary cookie jars.
+
+**Pages and tools**
+
+- Omnibox with URL normalization and local suggestions from history, bookmarks, pinned links, and internal pages; command palette (`Ctrl+K` / `Ctrl+Shift+A`) for tabs, saved groups, history, bookmarks, and actions; find bar; per-site zoom; DevTools.
+- Search engines (Google, DuckDuckGo, Startpage, Brave), custom engines, and `!bang` shortcuts.
+- Bookmarks with nested folders and a bookmark bar, HTML import preview/export, SQLite history, reading list with notes and text highlights, and a Reader Mode overlay.
+- Customizable `kite://newtab` start page with recent searches, up to five pinned links, recent history/bookmarks, background image, greeting, clock, Open-Meteo weather, compact layout, and up to twelve quick links.
+- Downloads manager (every download asks for a destination), native print dialog, PNG screenshots of the visible area or full page, and friendly network/TLS/crash error pages with the offline **Kite Drift** game.
+
+**Privacy and profiles**
+
+- Ad and tracker blocking through WebKit content blockers plus in-page YouTube ad handling; global and per-site toggles for ads, JavaScript, images, and dark mode.
+- Third-party cookies blocked and ITP enabled; persistent cookies stored in `cookies.sqlite`; tracking parameters stripped from links; HTTPS-only mode with exact-host HTTP exceptions; clear current-site data and optional clear-on-exit.
+- Permission prompts for camera/microphone, location, notifications, clipboard, pointer lock, device info, DRM, XR, and cross-site data, with optional per-site memory.
+- Password saving/filling through the desktop Secret Service keyring for HTTPS regular tabs (one login per profile and origin).
+- Default, named, guest, and per-origin web-app profiles; folder sync with optional passphrase encryption; ZIP profile backup and restore.
+
+**Extras**
+
+- WebExtension-style extension manager with folder, ZIP and local CRX3 installation, content scripts/styles, background pages, options/popups, and a `chrome.*` compatibility subset.
+- Optional AI assistant using OpenAI-compatible endpoints (Groq, Ollama, OpenRouter, Gemini, or a custom server), with personas, page context, summarize/ask actions, and saved chats.
+- Bundled Ruffle 0.9.0-nightly.2026.12.23 Flash player at `kite://flash` and automatic SWF embed detection on web pages.
+- Light, dark, and system themes; accent colors; comfortable/compact density; configurable toolbar buttons; ATK accessibility metadata, focus cues, skip links, and reduced-motion CSS.
+- gettext localization with German, Spanish, French and partial Italian and Romanian catalogs, plus update checks for source, Debian, AppImage, and Flatpak installs.
+
+## How it works
+
+Kite does **not** implement its own web engine, HTML/CSS/JS parser, layout engine, or network stack. Those responsibilities belong to WebKitGTK 4.1 (with JavaScriptCoreGTK 4.1). Kite is the browser shell and the supporting logic around it:
+
+- **`kite_core`** — a static, UI-independent library containing testable logic: settings, session, SQLite history/bookmarks/reading/AI chats, profile registry, sync and encryption, backup/restore, bookmark HTML, URL normalization, omnibox suggestions, AI request/provider logic, extension DNR translation and ZIP extraction, ad-block rule helpers, theme generation, localization, updater version logic, tab-sleep logic, and internal-link action guards.
+- **`mybrowser`** (and debug `mybrowser-debug`) — the GTK3 application built from `src/main.cpp` and the UI modules. It uses WebKit2GTK 4.1, GTK3, libsecret, and the `kite_core` library. WebKit handles page loading and rendering; Kite supplies WebKit contexts, URI schemes, policies, injected scripts/styles, and native GTK dialogs.
+- **Isolation** — regular tabs use the profile's WebKit context (the default context for the default profile, an isolated website-data manager for other profiles). Incognito and container tabs use ephemeral contexts; container pop-ups share their opener's temporary jar. Profiles separate settings, history, extensions, cookies, and WebKit data.
+- **URI schemes** — `kite://` serves Kite's internal pages, `kite-ext://<id>/...` serves extension pages/assets, and `kite-ruffle://` serves the embedded Ruffle runtime. Internal pages that mutate state require a per-run action token generated at startup, so web pages cannot forge them.
+- **Startup order** — parse CLI flags, initialize the selected profile, load settings and SQLite history, optionally run encrypted/plain folder sync, initialize WebKit contexts/schemes/extensions, then restore the session and open windows. Shutdown saves the session/settings and clears cookies/site data if clear-on-exit is enabled.
+
+## Project layout
+
+```
+src/main.cpp                  CLI handling, startup, shutdown, CLI update check
+src/browser_window.*          windows, toolbar, tools menu, shortcuts, gestures, web apps
+src/tabs.*                    tab lifecycle, pinned/vertical/grouped tabs, containers, sleep
+src/collections.*             live tab groups, bookmark bar/folders
+src/kite_pages.*              kite:// internal pages and settings/profiles/sync/extensions UI
+src/command_palette.*         Ctrl+K palette and saved tab groups
+src/history.*, session.*, settings.*, profile.*
+                              SQLite store, session.ini, settings.ini, profiles
+src/sync.*, sync_crypto.*, backup.*, privacy_tools.*
+                              folder sync/encryption, backup/restore, sync and archive dialogs
+src/privacy.*, permissions.*, tracking_protection.*
+                              privacy popover, permission prompts, tracking-param stripping
+src/adblock.*, adblock_rules.*, youtube_adblock.*
+                              content blockers, exceptions, YouTube handling
+update_filters.py             generates filters.json (repository root)
+src/extensions.*, extension_dnr.*, extension_zip.*
+                              extension runtime/chrome bridge, DNR translation, ZIP install
+src/ai_chat.*, ai_logic.*     AI sidebar/page UI and provider/request logic
+src/page_tools.*, passwords.*, dark_mode.*, find_bar.*
+                              screenshots/print/Reader/highlights, keyring logins, dark mode, find
+src/flash.*, offline_game.h   embedded Ruffle runtime, Flash embed detection, offline game
+src/errors.*, downloads.*, app_context.*, url_utils.*, omnibox.*, suggestions.*
+                              error pages, downloads, WebKit contexts, URL/search/suggestions
+src/i18n.*, theme_logic.*, updater_logic.*, tab_sleep_logic.*, bridge_logic.*, bookmark_html.*
+                              localization, themes, updater, tab sleep, action guards, bookmark HTML
+data/, po/, packaging/, scripts/, tests/, third_party/ruffle/
 ```
 
-## Build
+## Build and run
+
+### Dependencies (Ubuntu / Debian)
 
 ```bash
-make          # optimized build -> ./mybrowser
-make debug    # debug build -> ./mybrowser-debug
-make test     # unit tests for settings, history, session, profiles, sync, and more
+sudo apt install build-essential cmake gettext pkg-config libgtk-3-dev libsecret-1-dev \
+  libsodium-dev libarchive-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+  libsqlite3-dev libxml2-dev python3
 ```
 
-The build uses CMake and writes intermediates to `build/`. A direct CMake build works too:
+Optional packaging tools: `dpkg-deb` (Debian package), `appimagetool` (AppImage), and `flatpak-builder`/`flatpak` (Flatpak). The project is tested on Ubuntu 24.04 in CI.
+
+### Build, run, and test
+
+```bash
+make             # Release build -> ./mybrowser
+make debug       # Debug build -> ./mybrowser-debug
+make run         # build, regenerate filters.json, and run ./mybrowser
+make test        # build and run CTest tests (17 C++ tests + adblock_filters)
+make filters     # regenerate filters.json from update_filters.py
+make locales     # compile po/*.po gettext catalogs
+```
+
+A direct CMake build works too (binaries are written to the repository root):
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -24,144 +122,111 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-## Ad-block filters
+`filters.json` is generated by `python3 update_filters.py` and is looked up next to the executable, in `../share/kite` relative to it, in the current working directory, in the profile config directory, or in `/usr/share/kite`.
 
-Generate `filters.json` from the domain list:
-
-```bash
-python3 update_filters.py
-# or
-make filters
-```
-
-## Run
-
-```bash
-./mybrowser
-# or
-make run
-```
-
-`filters.json` is loaded from the same directory as the executable (or from the current working directory as a fallback).
-
-To update the desktop copy launched by the Kite icon:
+### Install and desktop integration
 
 ```bash
 make install
 ```
 
-This installs the current build as `~/.local/bin/kite` together with `filters.json`
-(override with `BINDIR=/some/path`). It also installs `kite.desktop` and the Kite
-icon under `~/.local/share`, so Kite appears in the desktop application menu and
-can be selected as the default browser. Restart a running Kite window to pick up
-the new binary.
-
-To register Kite as the default web browser from a terminal:
+By default this installs `~/.local/bin/kite`, `filters.json` (in `BINDIR` and `share/kite`), compiled locales under `share/locale`, the desktop entry, and icons; if `~/Desktop` exists it also creates a desktop shortcut. Override `PREFIX`, `BINDIR`, `DATADIR`, or `DESTDIR` as needed. Restart a running Kite instance to pick up a new binary.
 
 ```bash
-make default-browser
-# or ask the app from kite://settings → Default browser
+make default-browser   # xdg-settings set default-web-browser kite.desktop
 ```
 
-`make default-browser` uses `xdg-settings set default-web-browser kite.desktop`.
-Some desktops still show a confirmation prompt, and a few (for example GNOME
-without the relevant portal) only allow changing the default from their own
-settings panel.
+Some desktops ask for confirmation or only allow changing the default browser in their own settings. The same action is available from `kite://settings`.
 
-## Features
+### Packages and CI
 
-- Tabbed browsing with incognito tabs that share one ephemeral session
-- Split view: two tabs side by side in one window, with the address bar, navigation, and find bar following the focused pane
-- Tab context menu with Duplicate, Copy URL, Mute, Pin, Close other tabs, Close tabs to the right, and Move to split pane
-- Pinned tabs shrink to their favicon and stay at the left of the tab strip; pinned state is saved in the session
-- Command palette on Ctrl+K or Ctrl+Shift+A that searches open tabs, history, bookmarks, and actions such as “New incognito tab” or “Toggle dark mode”
-- Saved tab groups in the command palette with pinned tabs, focus, and split pairs
-- Screenshots (visible area or the full page) to PNG and native printing through WebKit's GTK print dialog
-- Named profiles at `kite://profiles`: avatar initials/colours, isolated history, bookmarks, settings, extensions, and website data; switching relaunches Kite
-- Guest profile at `kite://profiles`: a throwaway profile whose history, cookies, and settings are deleted when Kite closes
-- Customizable start page: background image, clock, Open-Meteo weather widget, up to twelve custom quick links, and a compact/expanded layout
-- Folder-based sync at `kite://sync` that merges bookmarks, pinned links, history, and optional settings through `kite-sync.json`
-- Omnibox suggestions from history, bookmarks, pins, open tabs, and Kite pages, with engine-aware search
-- Search settings at `kite://settings` for Google, DuckDuckGo, Startpage, or Brave, plus an automatic Google verification fallback
-- Permission prompts (camera/microphone, location, notifications, clipboard, and more) with optional per-site memory
-- Friendly error pages for network failures, TLS certificate errors, and renderer crashes
-- Persistent dark mode that respects native site themes and adjusts light pages for readable text, darker surfaces, and preserved media colors
-- Find bar with match count and per-tab search state
-- Omnibox normalization: `localhost`/IP addresses use `http://`, domains use `https://`, absolute paths open as `file://`, everything else searches Google
-- Omnibox completion from history and bookmarks
-- SQLite history, bookmarks, and pinned start-page links with `kite://history` and `kite://bookmarks` pages
-- Bookmark star in the toolbar and Ctrl+D; Ctrl+H opens history in a new tab
-- Session restore on startup and recently closed tabs (Ctrl+Shift+T)
-- Browser-style `kite://newtab` start page with search, a recent-searches strip, up to five pinned links, recent history, and bookmarks (regular tabs only)
-- Extension manager at `kite://extensions` with folder installation, enable/disable, reload, removal, content scripts/styles, background scripts or pages, and practical `chrome.*` APIs
-- Downloads manager with progress, cancel, open, and clear-finished actions; every download asks where to save
-- Per-site zoom that survives reloads and restarts
-- Ad-blocking via WebKit content blockers, plus in-page removal of YouTube player/feed ads and ad-block detection prompts
-
-## Settings
-
-Settings and remembered permission decisions are stored in `~/.config/kite/settings.ini`:
-
-```ini
-[appearance]
-dark_mode=false
-
-[general]
-homepage=kite://newtab
-
-[search]
-engine=google
-google_fallback=true
-
-[session]
-restore=true
-
-[downloads]
-directory=/home/user/Downloads
-
-[sync]
-folder=/home/user/KiteSync
-on_startup=false
-include_settings=false
-
-[permissions]
-media|example.com=allow
-
-[zoom]
-zoom|example.com=1.2
-
-[newtab]
-clock=true
-weather=false
-weather_city=Lisbon
-weather_units=celsius
-background=
-compact=false
-link_count=1
-link0_title=Docs
-link0_url=https://example.com/docs
+```bash
+make package-deb       # -> dist/kite-browser_<version>_<arch>.deb
+make package-appimage  # -> dist/Kite-<version>-<arch>.AppImage (+ zsync update info)
+make package-flatpak   # -> dist/Kite-<version>.flatpak (Flatpak ID io.github.kitebrowser.Kite)
 ```
 
-- `homepage` is used by the Home button (default `kite://newtab`).
-- `engine` selects Google (default), DuckDuckGo, Startpage, Brave or an entry from the engines section below.
-- `google_fallback` rewrites Google `/sorry/` verification pages to DuckDuckGo results instead of showing the robot check.
-- `restore` reopens each saved window with its focused tab, pinned tabs, live group names and split view.
-- `directory` is the folder the save dialog starts in; every download shows a file chooser.
-- `[sync]` controls the shared folder, startup syncing, and whether settings are merged along with bookmarks, pins, and history.
-- `[zoom]` stores per-host zoom levels, written automatically by Ctrl++ / Ctrl+-.
-- `[newtab]` stores start-page customization: background image URL/path, clock and weather toggles, weather city/units, compact layout, and up to twelve custom quick links. These are separate from the pinned links on the start page.
-- `[permissions]` is written from the permission prompts; delete keys to ask again.
+CI (`.github/workflows/build.yml`) runs `make`, `make debug`, `make test`, and `make filters` on Ubuntu 24.04. The release workflow (`.github/workflows/release.yml`) builds Debian, AppImage, and Flatpak artifacts for `v*` tags and manual runs; `v*` tags publish a GitHub release with all packages and `SHA256SUMS`, while manual runs keep them as workflow artifacts.
 
-History, bookmarks, reading notes, highlights, and pinned start-page links live in
-`~/.local/share/kite/kite.db` (SQLite). The current session is saved to
-`~/.config/kite/session.ini` (mode `0600`) and is only restored when session
-restore is enabled. Incognito tabs do not write history, bookmarks, pinned links,
-session state, permission decisions, or per-site zoom, and they do not see your
-regular history or bookmarks.
+Tag publishing requires the repository secret `KITE_SIGNING_SEED` (64 hex characters encoding the Ed25519 seed corresponding to the public key in `src/updater_logic.h`). Kite signs each package and the checksum manifest with detached `.ed25519` signatures. The release job stops if the keys mismatch. Set `SOURCE_DATE_EPOCH` before compiling to normalize build paths and timestamps. CI uses the commit time and compares repeated Debian packages. AppImage CI checks tool and runtime hashes. Refresh those pins when upgrading either input. For local builds install `libgdk-pixbuf2.0-bin` and set `APPIMAGETOOL` and `APPIMAGE_RUNTIME` to the matching executables.
 
-## Search and input preferences
+Run `python3 scripts/check_translations.py` with gettext installed to check catalogs against the tracked template. The GTK HighContrast theme enables system colors and stronger focus outlines on internal pages. Use F6 and Shift+F6 to cycle between browser controls and content.
 
-Close Kite before editing the profile’s `settings.ini`. Use one `%s` per HTTP or HTTPS template for the encoded query. Use lowercase names with letters, digits, underscores or hyphens. An empty bang disables it. Restart Kite and select an engine in Settings.
+## Usage
+
+### Command-line flags
+
+| Flag / argument | Effect |
+|---|---|
+| `kite [url\|query]` | Open a URL, search query, or `kite://` page in a new window. |
+| `--url=<url>` / `--url <url>` | Open a specific URL or query. |
+| `--profile=<id>` / `--profile <id>` | Start in a named profile (falls back to the default if unknown). |
+| `--guest` | Use a throwaway profile whose temporary directory is removed on exit. |
+| `--app=<url>` | Open an HTTP(S) URL in web-app mode with a persistent per-origin profile. Credentials in the URL are rejected. |
+| `--version` | Print the Kite version. |
+| `--check-update` | Query the configured GitHub release endpoint and print available update/download details. |
+
+### Internal pages
+
+Type any of these in the address bar:
+
+| Page | Purpose |
+|---|---|
+| `kite://newtab` | Start page with search, recent searches, pinned links, quick links, history/bookmarks. |
+| `kite://history` | Browse, remove, or clear history. |
+| `kite://bookmarks` | Nested bookmark folders, HTML import preview/export. |
+| `kite://reading` | Reading list with notes and highlights. |
+| `kite://extensions` | Install, enable/disable, reload, configure, or remove extensions. |
+| `kite://profiles` | Create, rename, delete, or switch profiles; open guest mode. |
+| `kite://sync` | Choose a sync folder, run sync or export, and manage encryption. |
+| `kite://settings` | Search engine, appearance/theme, start page, toolbar, default browser, performance, and AI settings. |
+| `kite://ai` | Full-page AI chat; the sidebar uses the same page. |
+| `kite://diagnostics` | Kite, GTK, WebKit and Ruffle versions, language, installation type and update instructions. |
+| `kite://flash` | Local SWF player backed by Ruffle. |
+
+Unknown `kite://` hosts show a 404 page. Mutating action URLs require a per-run token; pages opened from untrusted sources without it fall back to the read-only page.
+
+### Shortcuts and gestures
+
+Open **Tools → Shortcuts and gestures…** to remap or disable shortcuts (fields accept GTK accelerators such as `<Ctrl>t` or `F8`; separate alternatives with `;`; clear a field to disable it) and to change Shift + left-drag actions.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+T` | New tab |
+| `Ctrl+N` | New window |
+| `Ctrl+Shift+P` | New incognito tab |
+| `Ctrl+W` | Close tab |
+| `Ctrl+Shift+T` | Reopen most recently closed tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+Q` | Quit all windows (saves session) |
+| `Ctrl+L` | Focus address bar |
+| `Ctrl+K` / `Ctrl+Shift+A` | Command palette (tabs, history, bookmarks, actions, saved groups) |
+| `Ctrl+H` | Open history |
+| `Ctrl+Shift+O` | Open bookmarks |
+| `Ctrl+D` | Bookmark / unbookmark current page |
+| `Ctrl+Alt+B` | Toggle bookmark bar |
+| `Ctrl+Alt+R` | Save page to reading list or edit notes; include selected text as a highlight |
+| `F8` | Toggle Reader Mode |
+| `F9` / `Ctrl+Shift+D` | Toggle dark mode |
+| `Ctrl+\` | Toggle side-by-side split view |
+| `Ctrl+Shift+B` | Toggle vertical tab strip |
+| `Ctrl+Shift+L` | Toggle AI sidebar |
+| `Ctrl+P` | Print current page |
+| `Ctrl+Shift+S` | Save screenshot of visible area (PNG) |
+| `Ctrl+Shift+E` | Save full-page screenshot (PNG) |
+| `Ctrl+F` / `Ctrl+Shift+F` | Find in page |
+| `Ctrl+R` / `Ctrl+Shift+R` | Reload |
+| `Alt+Left` / `Alt+Right` | Back / forward |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (saved per site) |
+| `F12` / `Ctrl+Shift+I` | Web Inspector / DevTools |
+
+Additional keyboard behavior: `F6` / `Shift+F6` cycles focus between the toolbar, browser panes, and AI sidebar; `Esc` closes the find bar or returns from the address bar to the page; the reload button stops loading while a page is in progress. Shift + left-drag defaults: left = Back, right = Forward, up = New tab, down = Reload.
+
+### Search, bangs, and the start page
+
+The address bar resolves `localhost` and IP addresses as `http://`, domains containing a dot as `https://`, existing absolute/`~` paths as `file://`, known schemes as-is, and everything else as a search using the selected engine. Default engines are Google, DuckDuckGo, Startpage, and Brave. Built-in bangs are `!yt` (YouTube), `!gh` (GitHub), `!w` (Wikipedia), and `!r` (Reddit), for example `!w WebKitGTK` or `!gh kite browser`. Google `/sorry/` verification pages can optionally fall back to DuckDuckGo.
+
+Close Kite before editing the profile's `settings.ini`, then restart to load custom templates. Each template must be an HTTP(S) URL with exactly one `%s` after the hostname; names are lowercase letters, digits, `_`, or `-`. An empty bang value disables that bang.
 
 ```ini
 [engines]
@@ -172,114 +237,29 @@ mdn=https://developer.mozilla.org/en-US/search?q=%s
 yt=
 ```
 
-Open **Tools → Shortcuts and gestures** to edit shortcuts and Shift + left-drag actions. Clear a shortcut to disable it. The defaults for left, right, up and down are Back, Forward, New tab and Reload.
+The start page (`kite://newtab`) supports up to five pinned links (managed from the page itself), recent history/bookmarks, and separate quick links (up to twelve) plus background image, overlay opacity/blur, greeting, clock, and Open-Meteo weather configured at `kite://settings`.
 
-**Tools → Install as web app** adds a launcher for the current page. Use `kite --app=https://example.com` to launch directly. Each origin has its own persistent profile and sign-in. Ctrl+L reveals the address bar.
+### Web apps, AI, and Flash
 
-## Windows and everyday tools
+- **Web apps** — `kite --app=https://example.com` opens a dedicated per-origin persistent profile (`app-<hash>`), hiding the toolbar/tab strip for a single same-origin tab; `Ctrl+L` reveals the toolbar. **Tools → Install as web app** creates an applications-menu launcher for the current HTTP(S) page in a regular, non-guest tab.
+- **AI assistant** — Configure the provider, endpoint, model, and API key at `kite://settings`. Presets: Groq (default, `openai/gpt-oss-20b`; also reads `GROQ_API_KEY`), Ollama (local, `llama3.2`, no key), OpenRouter, Google Gemini, and any custom OpenAI-compatible `/v1/chat/completions` endpoint. Pick a persona (Concise, Developer, Tutor, Translator, Writer) and chat at `kite://ai` or in the sidebar (`Ctrl+Shift+L`); selection/context actions and palette commands can summarize or ask AI about a selection or the current page. Use Find models to query the configured OpenAI-compatible models endpoint (including Ollama), choose a prompt template, search saved titles and messages, or export the active conversation to JSON. Sending attached page or selection text opens a preview, including on retries. Chats are saved in SQLite for regular tabs and not saved in incognito.
+- **Flash** — `kite://flash` opens an offline player; choose **Open SWF…** or drop a local `.swf` file. Local games run offline, pause in background tabs, and have network/script access disabled; use standalone SWFs with embedded assets. Embedded playback requires consent per top-level origin. Private tabs use one-time decisions. Reset remembered permissions in the Flash player. The vendored nightly includes an LTR fallback for invalid WebKit language tags. Kite also detects Flash `<object>`/`<embed>` tags on pages, subject to site CSP, asset availability, and Ruffle compatibility.
+- **Passwords and reading list** — Press `Ctrl+Alt+R` (or Tools → Save to reading list) to save an article, add notes, and include a selected quote as a highlight; quotes are re-highlighted when revisiting the URL. Manage passwords from Tools or the command palette: save credentials on a regular HTTPS login page, fill on a later visit, then submit manually; logins use the desktop keyring and one login per profile/origin.
+- **Containers, HTTPS-only, profiles, sync, and backup** — Create a container tab from Tools or the command palette for a temporary isolated cookie jar (pop-ups share it; closing the tab and its pop-ups discards it; container tabs are private and excluded from history/session restore). Privacy popover → **HTTPS-only mode** upgrades HTTP GET navigations and blocks insecure form posts/downgrade redirects, with exact-host exceptions. Profiles are managed at `kite://profiles`. At `kite://sync` select bookmarks, pins, history and settings independently. Excluded categories retain the remote copy and its deletion records. Enter a local path or an existing WebDAV folder such as `davs://cloud.example/remote.php/dav/files/user/Kite` for Nextcloud. Desktop GVfs handles authentication (install `gvfs-backends` on Debian). Sync merges bookmarks, pinned links, history (with deletion tracking), and optional settings into `kite-sync.json`; **Export only** overwrites the folder copy with local data instead of merging, conflict review lets you choose incoming titles/deletions/settings, and **Encrypt and sync** encrypts the same file using Argon2id + XChaCha20-Poly1305 (passphrase required each sync, including startup; cookies, passwords, and extensions stay local). **Tools → Back up profile…** writes an unencrypted ZIP containing a SQLite snapshot, settings, session, saved tab groups, profile filters, extensions, and extension storage; cookies, WebKit caches, and keyring logins are excluded, but the archive can contain AI API keys. **Restore profile…** imports a trusted archive as a new profile. Limits: 512 MiB per file, 2 GiB total, 100,000 files.
 
-- Press Ctrl+N for another window or right-click a tab and choose **Move tab to new window**. Ctrl+Q saves all open regular windows together. Closing one window removes it from the next session while others remain open.
-- Right-click a tab and use **Tab group** to create or join a group. Click its colored label to collapse or expand the group in that pane. Groups reopen expanded.
-- Ctrl+Alt+B toggles the bookmark bar. Folder menus preserve nested bookmarks.
-- Press Ctrl+Alt+R to save an article or edit its notes. Select text first to include a highlight. Kite searches for the quote when you revisit the same URL. Open `kite://reading` for saved links, notes and quotes.
-- On a regular HTTPS login page, press Ctrl+K and choose **Manage passwords**. Enter your credentials before choosing Save. On a later visit choose Fill, then submit the form yourself. Forget removes the login. Kite uses the desktop Secret Service keyring and keeps one login per profile and site origin. This requires an available keyring such as GNOME Keyring. Guest and incognito tabs, embedded forms and forms with multiple visible password fields are excluded.
+## Extensions
 
-## Flash games
+Open `kite://extensions` (or the toolbar Extensions button) to **Install from folder** or **Install ZIP / CRX3**, enable/disable, reload all, open an extension's options page/popup, or remove it. A folder must contain `manifest.json`; installed copies live in the profile's `<data dir>/extensions/<id>/`. ZIP installation rejects path traversal, symlinks/hardlinks, and oversized archives (2,000 entries / 50 MB uncompressed limit) and supports a single wrapper directory around `manifest.json`.
 
-Open `kite://flash` or press Ctrl+K and choose **Play Flash games**. Choose
-**Open SWF…** or drop a local SWF onto the player. The player runs offline,
-pauses in background tabs, and disables network and script access for local games.
-Use standalone SWFs that contain their own assets.
+Supported manifest features include:
 
-Kite also detects Flash object and embed tags on web pages. Site content policies,
-missing servers and emulator compatibility can affect playback.
+- `content_scripts` with `matches`, `js`, `css`, `run_at`, and `all_frames`.
+- `background` with `scripts`, `page`, or `service_worker` (classic dedicated worker with an offscreen WebKit bridge).
+- `permissions`, `host_permissions`, `options_ui`/`options_page`, `action`/`browser_action`/`page_action` (title, popup, icon), `icons`, `commands`, and `declarative_net_request.rule_resources`.
+- `chrome.storage` (`local` and `sync` share a 5 MB local store per extension), `chrome.runtime` (`id`, `getURL`, `getManifest`, `sendMessage`/`onMessage`, `onInstalled`, `onStartup`, `openOptionsPage`), `chrome.tabs` (`query`, `get`, `create`, `update`, `remove`, `sendMessage`), `chrome.notifications.create`, `chrome.permissions` (checks declared permissions; `remove` returns false), `chrome.commands`, `chrome.action`/`chrome.browserAction` (title, badge text, popup), and a `chrome.declarativeNetRequest` subset. APIs requiring a manifest permission enforce it.
+- Extension pages and resources are served through `kite-ext://<id>/...`; `declarativeNetRequest` static and dynamic rules are translated into WebKit content blockers (`block`, `allow`, `upgradeScheme`, and cookie-removal `modifyHeaders`; arbitrary header modification is unsupported).
 
-The executable includes [Ruffle](https://ruffle.rs/) 0.8.0 from the
-`@ruffle-rs/ruffle` npm package under its MIT license. The bundled script
-falls back to English for text direction when WebKit supplies an invalid locale.
-
-## Bookmark import and export
-
-Open `kite://bookmarks` and choose **Import HTML** to preview a bookmark file
-exported by another browser. The preview shows the folder tree, new bookmarks,
-duplicate URLs, and the number of unsupported links. Nothing is saved until you
-choose **Import**. Kite imports HTTP, HTTPS, and file links, keeps the first
-occurrence of each new URL, and preserves existing bookmarks when a URL matches.
-Matching folder paths are reused, and nested and empty folders are kept.
-
-Choose **Export HTML** on the same page to save your profile's bookmarks and folder
-tree as a browser bookmark HTML file. The folder layout is stored locally in the
-profile. Folder-based sync continues to share bookmarks by URL.
-
-## Saved tab groups
-
-Press Ctrl+K, choose **Save tab group**, and enter a unique name. Kite saves
-the regular tabs in the current window to the active profile. To reopen the group,
-search for its name in the command palette and select the **Tab group** result.
-
-Reopening adds fresh tabs and restores the group's pinned tabs, focused tab, and
-left/right split pair when both panes were showing regular tabs. Existing tabs stay
-open. Saved groups persist across restarts and are unavailable in incognito and
-guest mode.
-
-## Profiles and sync
-
-Profiles are managed from `kite://profiles`. The default profile keeps the legacy
-paths below; named profiles use `~/.config/kite/profiles/<id>` and
-`~/.local/share/kite/profiles/<id>`. Switching writes an active-profile marker and
-relaunches Kite. Start directly in a profile with:
-
-```bash
-kite --profile=<id>
-# browse with a throwaway guest profile
-kite --guest
-# or open a URL/query directly
-kite --url=kite://settings
-```
-
-Guest mode creates a temporary data directory, skips session restore, and removes
-the directory when Kite exits. Named profiles and guest profiles share the same
-window but never share cookies, history, bookmarks, or settings.
-
-Sync uses a folder you choose on `kite://sync`. Kite writes `kite-sync.json` there
-and merges bookmarks, pinned links, and history, optionally including homepage,
-search engine, Google fallback, dark mode, session restore, ad blocking,
-tracking-parameter stripping, and clear-on-exit. Cookies, passwords, and extensions
-stay local.
-
-Choose **Encrypt and sync** to convert the folder file to an authenticated binary format with a passphrase. The filename stays the same. Kite asks for the passphrase at each sync and export, including startup sync. Store the passphrase separately. Use **Turn off encryption and sync** to return to plaintext. Older clients should use a different folder.
-
-The review dialog shows conflicting bookmark and pin titles, incoming deletions and applicable settings changes. Check incoming values to use them. Cancel stops the merge. Export only replaces the folder copy with local data.
-
-**Tools → Back up profile** saves an unencrypted ZIP with a SQLite snapshot, settings, session, saved groups, profile filters, extensions and extension storage. The archive can contain API keys. WebKit cookies, caches and desktop keyring logins stay outside the archive. **Tools → Restore profile** imports a trusted archive as a new profile accessible from Profiles. Limits are 512 MiB per file, 2 GiB total and 100,000 files.
-
-## HTTPS and containers
-
-Enable **HTTPS-only mode** from the privacy popover. Use **Allow HTTP on this site** or **Manage HTTP exceptions** for exact hostnames. Kite upgrades HTTP GET navigations and blocks insecure form submissions and downgrade redirects. This setting applies to page navigation.
-
-**Tools → New container tab** or the command palette creates a private tab with a separate temporary cookie jar. Pop-ups share their opener’s jar. Close the container and its pop-ups to discard the jar. Container tabs stay out of history and session restore.
-
-## Custom extensions
-
-Kite loads extensions from `~/.local/share/kite/extensions/<id>/manifest.json`.
-Use the Extensions button in the toolbar (or type `kite://extensions`) to install
-a folder, enable or disable an extension, reload all extensions, or remove one.
-The folder must contain a `manifest.json`; the whole folder is copied into the
-Kite data directory.
-
-Kite supports WebExtension-style content scripts and styles plus a practical
-subset of the extension runtime. A manifest can declare `content_scripts` entries
-with `matches`, `js`, `css`, `run_at`, and `all_frames`, and a `background` entry
-with `scripts`, `page`, or `service_worker` (loaded as a background script).
-Supported APIs include `chrome.storage`, `chrome.runtime` messaging,
-`chrome.tabs`, `chrome.notifications`, and `chrome.permissions`, backed by
-`kite-ext://` pages. Scripts can also use standard DOM APIs.
-
-This is not a full Chrome extension implementation. WebKitGTK cannot install
-Chrome Web Store `.crx` packages or provide Chrome's `webRequest`,
-declarativeNetRequest, or service-worker execution model. Background pages are
-hosted in offscreen windows, and extension content scripts share Kite's content
-manager (so they also run in incognito tabs).
+Example manifest:
 
 ```json
 {
@@ -298,71 +278,85 @@ manager (so they also run in incognito tabs).
 }
 ```
 
-Content scripts never run on `kite://` pages. `file://` pages are only matched
-when a content script explicitly includes a `file://` pattern; broad patterns
-such as `<all_urls>` expand to `http://` and `https://` only.
+### Installing, updating and reviewing access
 
-## Shortcuts
+Kite checks manifest version 2 or 3, name, numeric version, content matches and referenced scripts, styles, pages and ruleset files. The install dialog lists requested permissions and sites. Local CRX3 import extracts the embedded ZIP using the same archive checks. **Publisher signatures are unchecked.** Kite derives the ID from the sanitized folder or archive name. Review the ID before accepting a replacement because it inherits local data and access settings. To update, install a package with the same base name. Kite stages the files before swapping directories. **Reload all** reads installed copies.
 
-| Shortcut | Action |
-|----------|--------|
-| Ctrl+N | New window |
-| Ctrl+Q | Quit all windows |
-| Ctrl+Alt+B | Toggle bookmark bar |
-| Ctrl+Alt+R | Save to reading list or edit notes |
-| Ctrl+T | New tab |
-| Ctrl+W | Close tab |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+\ | Toggle side-by-side split view |
-| Ctrl+Shift+T | Reopen most recently closed tab |
-| Ctrl+L | Focus URL bar |
-| Ctrl+R | Reload |
-| Reload button while loading | Stop loading |
-| Ctrl+F | Find in page |
-| Ctrl+D | Bookmark / unbookmark the current page |
-| Ctrl+H | History page |
-| Ctrl+Shift+O | Bookmarks page |
-| Ctrl+Shift+P | Incognito tab |
-| Ctrl+K / Ctrl+Shift+A | Search tabs, history, bookmarks, and commands |
-| Ctrl+P | Print the current page |
-| Ctrl+Shift+S | Save a screenshot of the visible page |
-| Ctrl+Shift+E | Save a full-page screenshot |
-| F9 / Ctrl+Shift+D | Toggle dark mode |
-| F12 / Ctrl+Shift+I | DevTools |
-| Ctrl++ / Ctrl+- / Ctrl+0 | Zoom in / out / reset (per site) |
+Open **Access and diagnostics** for an extension to toggle private access or withhold individual declared patterns. Private access includes incognito and container tabs, with a shared extension background and store. Pattern switches control automatic content scripts/styles and scripting host grants. Overlapping grants, tab metadata permissions and network filters apply independently. Reload affected pages to discard previously injected code. Access changes reload the extension runtime. The diagnostics section shows recent worker output, starts, idle shutdowns, translated rule counts and active filter status. Refresh the manager to see new entries.
 
-Omnibox bangs: `!yt`, `!gh`, `!w`, `!r` (YouTube, GitHub, Wikipedia, Reddit).
+### Chrome API compatibility
 
-Internal pages: `kite://newtab`, `kite://history`, `kite://bookmarks`,
-`kite://settings`, `kite://profiles`, `kite://sync`, and `kite://extensions` can be
-typed in the address bar at any time.
+| Area | Kite behavior |
+| --- | --- |
+| Background | Classic `service_worker` scripts run in a dedicated Web Worker. Events restart the worker after 30 seconds of inactivity. Register listeners at top level. Bundle dependencies in one file. Module workers, service-worker fetch interception and Chrome lifetime guarantees are unavailable. Legacy pages and scripts stay loaded. |
+| Alarms and storage | `alarms.create/get/getAll/clear/clearAll`, `onAlarm`, and 5 MB in-memory `storage.session` survive worker idle shutdown. Reloading all extensions or quitting clears alarms, menus and session storage. |
+| Tab and navigation events | Background listeners receive `tabs.onCreated/onActivated/onUpdated/onRemoved` and top-frame `webNavigation.onBeforeNavigate/onCommitted/onCompleted` with the respective permissions. Navigation updates cover load state. Window IDs use Kite’s existing single logical window. |
+| Menus and notifications | `contextMenus.create/remove/removeAll` with flat page items and `onClicked`. Notifications with up to two buttons use a GTK dialog and `onButtonClicked`. |
+| Scripting | `scripting.executeScript` accepts packaged files or a function with JSON arguments and synchronous results. Requires scripting permission and a granted HTTP(S) host. Targets the isolated top frame. |
+| Localization and management | `i18n.getUILanguage/getMessage` uses the UI language and default locale catalog. `management.getSelf` and permission-gated `getAll` return basic read-only metadata. Permissions are reviewed during installation and update. Runtime optional grants are unavailable. |
 
-## Layout
+### Declarative Net Request matrix
 
-```
-src/main.cpp             startup, context and global init
-src/browser_window.*     window, toolbar, shortcuts, omnibox, session save/restore
-src/tabs.*               tab lifecycle, pinned tabs, context menu, history/zoom hooks
-src/command_palette.*    Ctrl+K search across tabs, history, bookmarks, and actions
-src/page_tools.*         screenshot capture and WebKit print dialog
-src/history.*            SQLite history/bookmarks/pinned-link schema and queries
-src/session.*            session.ini load/save/clear, including pinned tabs
-src/settings.*           settings.ini, permission memory, per-site zoom, start page
-src/kite_pages.*         kite:// internal pages
-src/profile.*            profile registry, guest profile, avatars, active-profile switching
-src/sync.*               folder-based sync of bookmarks, pins, history, and settings
-src/omnibox.*            local-first address-bar suggestions
-src/app_context.*        persistent WebKit context and cookie storage
-src/extensions.*         extension manifests, content scripts, background pages, chrome.* APIs
-src/downloads.*          downloads popover and destination handling
-src/adblock.*            WebKit content blocker
-src/dark_mode.*          dark-mode CSS injection and toolbar toggle
-src/errors.*             error pages and TLS/crash handlers
-src/find_bar.*           find-in-page UI
-src/permissions.*        permission prompts and persistence
-src/url_utils.*          URL normalization, bangs, host extraction
-tests/                   unit tests for UI-independent logic
-data/kite.desktop.in     desktop entry installed by make install
-data/kite.svg            scalable application icon
-Makefile                 convenience wrapper around CMake
-```
+| Chrome rule or condition | WebKit behavior |
+| --- | --- |
+| Static and dynamic rules | Merged in ascending priority. Equal-priority allow rules run last. |
+| `block`, `allow` | Block or ignore previous matching rules in the filter. |
+| `upgradeScheme`, HTTPS-only `redirect.transform.scheme` | WebKit `make-https`. Arbitrary redirects are skipped. |
+| `modifyHeaders` | Cookie removal maps to `block-cookies`. Other header edits are unsupported. |
+| URL and resource conditions | URL filters, WebKit-compatible regex, case sensitivity, resource inclusions/exclusions, first/third-party and initiator domains. Main frames and subframes share the document type. |
+| `requestDomains` | One domain including subdomains, without another URL filter. Unsupported condition keys, including request methods, cause the rule to be skipped. |
+
+Kite lacks Chrome Web Store installation and `webRequest`. Content scripts exclude `kite://` pages. `<all_urls>` covers HTTP and HTTPS. Local files require an explicit `file://` content match.
+
+## Data and configuration
+
+The default profile keeps the legacy paths; named profiles use subdirectories under each root:
+
+| Purpose | Default profile | Named profile |
+|---|---|---|
+| Config | `~/.config/kite/` | `~/.config/kite/profiles/<id>/` |
+| Data | `~/.local/share/kite/` | `~/.local/share/kite/profiles/<id>/` |
+| Cache | `~/.cache/kite/` | `~/.cache/kite/profiles/<id>/` |
+
+- `settings.ini` stores settings managed by `kite://settings` plus permission memory, per-site zoom/content/dark-mode exceptions, toolbar visibility, shortcuts/gestures, search templates, and AI settings (including the API key in plain text). Edit it only while Kite is closed.
+- `session.ini` (mode `0600`) stores the window/tab session and pinned/group/split state; `session.dirty` marks an open session for crash recovery; `tab-groups.ini` stores saved tab groups.
+- `kite.db` (mode `0600`, SQLite) stores history, bookmarks and bookmark folders, pinned links, reading list notes/highlights, AI chats, and sync deletion tombstones.
+- `cookies.sqlite` stores persistent cookies; `webkit/` holds WebKit website data and cache. Non-default profiles use isolated WebKit contexts.
+- `profiles.ini` and `active-profile` live in `~/.config/kite/`. Guest mode uses a temporary directory removed at exit. Web-app profiles use IDs of the form `app-<sha256(origin)>`.
+- Extensions are installed under `<profile data>/extensions/<id>/`; extension storage and DNR state live in `<profile data>/extension-storage/`.
+- `filters.json` is read from the executable directory, `<exe dir>/../share/kite/`, the working directory, the profile config directory (plus the legacy `~/.config/kite/filters.json` for named profiles), or `/usr/share/kite/filters.json`.
+
+Useful environment variables: `KITE_LOCALE_DIR` overrides the compiled gettext locale directory (searched otherwise as `<exe dir>/locale`, `<exe dir>/../share/locale`, `./build/release/locale`, `/usr/share/locale`); `KITE_UPDATE_URL` overrides the release-check API URL. The updater compares against GitHub releases (currently configured for the Kite Browser project), detects Source/Deb/AppImage/Flatpak install kinds, and offers verified package downloads and format-specific installation guidance.
+
+## Limitations and roadmap
+
+Known limitations:
+
+- **Platform/engine:** Linux with GTK3 and WebKitGTK 4.1 only. Site compatibility, media codecs/DRM, and rendering behavior depend on the installed WebKitGTK/GStreamer stack.
+- **Extensions:** compatibility subset described above; no Chrome Web Store integration, no `webRequest`, no full service-worker lifecycle, and partial DNR support.
+- **Sync:** only bookmarks, pins, history, and selected settings are merged; reading list, AI chats, cookies, passwords, extensions, and extension storage stay local. Encrypted sync requires the passphrase on every sync; older clients cannot read an encrypted `kite-sync.json` and should use another folder.
+- **Backups:** unencrypted ZIP archives; they may contain API keys and local data, though WebKit cookies/caches and keyring logins are excluded. Restore only trusted archives.
+- **Passwords:** one login per profile and origin; HTTPS regular tabs only, with embedded frames and pages containing multiple password fields skipped. The desktop Secret Service keyring is required, and saving is fill-only (no automatic submission or sync).
+- **AI:** requires a configured external API key (or `GROQ_API_KEY` for Groq) or a local OpenAI-compatible server; requests go directly to the configured endpoint, page context is truncated before sending, and API keys entered in settings are stored in plain text in `settings.ini`. Incognito chats are not saved.
+- **Flash:** depends on Ruffle 0.9.0-nightly.2026.12.23 compatibility, standalone SWF assets, and site CSP/server availability; local `kite://flash` games run with network and script access disabled.
+- **Reader Mode:** a heuristic in-page overlay rather than a full readability engine; some pages may extract imperfectly.
+- **Localization/updater:** German, Spanish, French and partial Italian and Romanian catalogs are included with English as fallback; update checks report availability but do not self-update.
+- **Incognito:** per-site JavaScript/image controls, permission memory, zoom, reading list, and history are not saved from incognito tabs; extension access requires opt-in per extension and includes private container tabs.
+
+There is no formal release roadmap. Likely areas for future work (not commitments) include broader extension API/DNR coverage, more translations, expanded sync/backup options, additional packaging and desktop-integration polish, and further WebKitGTK compatibility work.
+
+## Credits and license
+
+Kite Browser is MIT-licensed software. Copyright (c) 2026 Raul Cobuz; see [LICENSE](LICENSE).
+
+Built with and grateful to the open-source projects it depends on:
+
+- **WebKitGTK 4.1 / JavaScriptCoreGTK 4.1** — web engine, networking, rendering, content blockers, snapshots, printing, and DevTools.
+- **GTK3, GLib/GIO, libsoup 3, Cairo** — native Linux UI and supporting infrastructure.
+- **libsecret** — desktop Secret Service keyring integration for saved logins.
+- **libsodium** — Argon2id password hashing and XChaCha20-Poly1305 authenticated encryption for sync.
+- **libarchive** — extension ZIP extraction and profile backup/restore archives.
+- **Python 3, SQLite, libxml2, gettext** — build-time data/filter generation and tests, local storage, bookmark HTML processing, and localization.
+- **Ruffle 0.9.0-nightly.2026.12.23** (`@ruffle-rs/ruffle`, MIT OR Apache-2.0) — bundled Flash/SWF emulator in `third_party/ruffle/`; see the license files there.
+
+Thank you to the WebKitGTK, GTK, GNOME, and Ruffle communities.

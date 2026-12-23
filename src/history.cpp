@@ -4,6 +4,7 @@
 #include <sqlite3.h>
 
 #include <cstring>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "url_utils.h"
@@ -173,7 +174,20 @@ bool history_init(const gchar *database_path) {
                   "updated_at INTEGER NOT NULL,"
                   "messages_json TEXT NOT NULL DEFAULT '[]'"
                   ") WITHOUT ROWID;") ||
-        !exec_sql("CREATE INDEX IF NOT EXISTS ai_chats_updated ON ai_chats(updated_at DESC);")) {
+        !exec_sql("CREATE INDEX IF NOT EXISTS ai_chats_updated ON ai_chats(updated_at DESC);") ||
+        !exec_sql("CREATE TABLE IF NOT EXISTS downloads("
+                  "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                  "filename TEXT NOT NULL DEFAULT '',"
+                  "url TEXT NOT NULL DEFAULT '',"
+                  "destination TEXT NOT NULL DEFAULT '',"
+                  "received_bytes INTEGER NOT NULL DEFAULT 0,"
+                  "total_bytes INTEGER NOT NULL DEFAULT 0,"
+                  "started_at INTEGER NOT NULL DEFAULT 0,"
+                  "finished_at INTEGER NOT NULL DEFAULT 0,"
+                  "state TEXT NOT NULL DEFAULT 'in_progress',"
+                  "error_msg TEXT NOT NULL DEFAULT ''"
+                  ");") ||
+        !exec_sql("CREATE INDEX IF NOT EXISTS downloads_started ON downloads(started_at DESC);")) {
         history_close();
         return false;
     }
@@ -599,15 +613,16 @@ bool ai_chat_db_save(const std::string &id, const std::string &title, const std:
     return ok;
 }
 
-std::vector<AiChatRecord> ai_chat_db_list(int limit) {
+std::vector<AiChatRecord> ai_chat_db_list(int limit, const std::string &query) {
     std::vector<AiChatRecord> list;
     if (!db)
         return list;
     sqlite3_stmt *stmt = nullptr;
-    const char *sql = "SELECT id, title, updated_at FROM ai_chats ORDER BY updated_at DESC LIMIT ?;";
+    const char *sql = "SELECT id, title, updated_at FROM ai_chats WHERE instr(lower(title),lower(?2)) OR instr(lower(messages_json),lower(?2)) ORDER BY updated_at DESC LIMIT ?1;";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
         return list;
     sqlite3_bind_int(stmt, 1, capped_limit(limit));
+    sqlite3_bind_text(stmt, 2, query.c_str(), -1, SQLITE_TRANSIENT);
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         AiChatRecord rec;
         const unsigned char *id = sqlite3_column_text(stmt, 0);
@@ -951,5 +966,539 @@ bool history_snapshot(const char *path) {
         }
     }
     sqlite3_close(copy);
+    return ok;
+}
+
+static DownloadRecord read_download_row(sqlite3_stmt *stmt) {
+    DownloadRecord r;
+    auto col_str = [&](int c) -> std::string {
+        const unsigned char *p = sqlite3_column_text(stmt, c);
+        return p ? reinterpret_cast<const char *>(p) : "";
+    };
+    r.id = sqlite3_column_int64(stmt, 0);
+    r.filename = col_str(1);
+    r.url = col_str(2);
+    r.destination = col_str(3);
+    r.received_bytes = sqlite3_column_int64(stmt, 4);
+    r.total_bytes = sqlite3_column_int64(stmt, 5);
+    r.started_at = sqlite3_column_int64(stmt, 6);
+    r.finished_at = sqlite3_column_int64(stmt, 7);
+    r.state = col_str(8);
+    r.error_msg = col_str(9);
+    return r;
+}
+
+gint64 download_db_insert(const DownloadRecord &rec) {
+    if (!db)
+        return 0;
+    const char *sql =
+        "INSERT INTO downloads(filename,url,destination,received_bytes,total_bytes,started_at,finished_at,state,error_msg) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9);";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return 0;
+    sqlite3_bind_text(stmt, 1, rec.filename.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, rec.url.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, rec.destination.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, rec.received_bytes);
+    sqlite3_bind_int64(stmt, 5, rec.total_bytes);
+    sqlite3_bind_int64(stmt, 6, rec.started_at > 0 ? rec.started_at : g_get_real_time());
+    sqlite3_bind_int64(stmt, 7, rec.finished_at);
+    sqlite3_bind_text(stmt, 8, rec.state.empty() ? "in_progress" : rec.state.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, rec.error_msg.c_str(), -1, SQLITE_TRANSIENT);
+    gint64 id = sqlite3_step(stmt) == SQLITE_DONE ? sqlite3_last_insert_rowid(db) : 0;
+    sqlite3_finalize(stmt);
+    return id;
+}
+
+bool download_db_update(const DownloadRecord &rec) {
+    if (!db || rec.id <= 0)
+        return false;
+    const char *sql =
+        "UPDATE downloads SET filename=?1, url=?2, destination=?3, received_bytes=?4, total_bytes=?5, "
+        "finished_at=?6, state=?7, error_msg=?8 WHERE id=?9;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, rec.filename.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, rec.url.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, rec.destination.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 4, rec.received_bytes);
+    sqlite3_bind_int64(stmt, 5, rec.total_bytes);
+    sqlite3_bind_int64(stmt, 6, rec.finished_at);
+    sqlite3_bind_text(stmt, 7, rec.state.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, rec.error_msg.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 9, rec.id);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool download_db_get(gint64 id, DownloadRecord &out) {
+    if (!db || id <= 0)
+        return false;
+    const char *sql =
+        "SELECT id,filename,url,destination,received_bytes,total_bytes,started_at,finished_at,state,error_msg "
+        "FROM downloads WHERE id=?1;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(stmt, 1, id);
+    bool found = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        out = read_download_row(stmt);
+        found = true;
+    }
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+std::vector<DownloadRecord> download_db_list(const std::string &query, int limit) {
+    std::vector<DownloadRecord> out;
+    if (!db)
+        return out;
+    std::string sql =
+        "SELECT id,filename,url,destination,received_bytes,total_bytes,started_at,finished_at,state,error_msg "
+        "FROM downloads ";
+    if (!query.empty())
+        sql += "WHERE lower(filename) LIKE ?1 OR lower(url) LIKE ?1 OR lower(destination) LIKE ?1 ";
+    sql += "ORDER BY started_at DESC, id DESC LIMIT ?2;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    std::string pattern;
+    if (!query.empty()) {
+        g_autofree gchar *low = g_utf8_strdown(query.c_str(), -1);
+        pattern = std::string("%") + (low ? low : "") + "%";
+        sqlite3_bind_text(stmt, 1, pattern.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    sqlite3_bind_int(stmt, 2, capped_limit(limit));
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back(read_download_row(stmt));
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+bool download_db_delete(gint64 id) {
+    if (!db || id <= 0)
+        return false;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "DELETE FROM downloads WHERE id=?1;", -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(stmt, 1, id);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+void download_db_clear_finished() {
+    exec_sql("DELETE FROM downloads WHERE state IN ('completed','failed','cancelled');");
+}
+
+void download_db_clear_all() {
+    exec_sql("DELETE FROM downloads;");
+}
+
+void download_db_mark_interrupted_on_startup() {
+    exec_sql("UPDATE downloads SET state='paused', error_msg='Interrupted on previous session' "
+             "WHERE state='in_progress';");
+}
+
+static std::string canonical_dedup_key(const std::string &url) {
+    g_autoptr(GUri) parsed = g_uri_parse(url.c_str(), G_URI_FLAGS_NONE, nullptr);
+    if (!parsed)
+        return lower_ascii(url);
+    const char *scheme = g_uri_get_scheme(parsed);
+    const char *host = g_uri_get_host(parsed);
+    const char *path = g_uri_get_path(parsed);
+    const char *query = g_uri_get_query(parsed);
+    int port = g_uri_get_port(parsed);
+    std::string s = scheme ? lower_ascii(scheme) : "";
+    std::string h = host ? lower_ascii(host) : "";
+    std::string p = path ? path : "";
+    if (p.size() > 1 && p.back() == '/')
+        p.pop_back();
+    if (p.empty())
+        p = "/";
+    std::string out = s + "://" + h;
+    if (port > 0 && !((s == "http" && port == 80) || (s == "https" && port == 443)))
+        out += ":" + std::to_string(port);
+    out += p;
+    if (query && *query)
+        out += "?" + std::string(query);
+    return out;
+}
+
+std::vector<HistoryEntry> history_query(const std::string &query, gint64 from_us, gint64 to_us, int limit) {
+    std::vector<HistoryEntry> out;
+    if (!db)
+        return out;
+    std::string sql = "SELECT url,title,host,last_visit,visit_count FROM history WHERE 1=1";
+    if (!query.empty())
+        sql += " AND (lower(url) LIKE ?1 OR lower(title) LIKE ?1 OR lower(host) LIKE ?1)";
+    if (from_us > 0)
+        sql += " AND last_visit >= ?2";
+    if (to_us > 0)
+        sql += " AND last_visit <= ?3";
+    sql += " ORDER BY last_visit DESC LIMIT ?4;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    std::string pat;
+    if (!query.empty()) {
+        g_autofree gchar *low = g_utf8_strdown(query.c_str(), -1);
+        pat = std::string("%") + (low ? low : "") + "%";
+        sqlite3_bind_text(stmt, 1, pat.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (from_us > 0)
+        sqlite3_bind_int64(stmt, 2, from_us);
+    if (to_us > 0)
+        sqlite3_bind_int64(stmt, 3, to_us);
+    sqlite3_bind_int(stmt, 4, capped_limit(limit));
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+        out.push_back(read_entry(stmt));
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+int history_delete_urls(const std::vector<std::string> &urls) {
+    if (!db || urls.empty())
+        return 0;
+    int removed = 0;
+    bool in_tx = history_transaction_begin();
+    gint64 now = g_get_real_time();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "DELETE FROM history WHERE url=?1;", -1, &stmt, nullptr) == SQLITE_OK) {
+        for (const auto &u : urls) {
+            if (u.empty())
+                continue;
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+            sqlite3_bind_text(stmt, 1, u.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+                ++removed;
+                sync_record_deletion("history", u.c_str(), now);
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (in_tx)
+        history_transaction_commit();
+    return removed;
+}
+
+std::vector<HistoryEntry> bookmarks_query(const std::string &query, gint64 from_us, gint64 to_us, gint64 folder_id) {
+    std::vector<HistoryEntry> out;
+    if (!db)
+        return out;
+    std::string sql = "SELECT url,title,'',created,0,folder_id FROM bookmarks WHERE 1=1";
+    if (!query.empty())
+        sql += " AND (lower(url) LIKE ?1 OR lower(title) LIKE ?1)";
+    if (from_us > 0)
+        sql += " AND created >= ?2";
+    if (to_us > 0)
+        sql += " AND created <= ?3";
+    if (folder_id >= 0)
+        sql += " AND folder_id = ?4";
+    sql += " ORDER BY created DESC, url;";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        return out;
+    std::string pat;
+    if (!query.empty()) {
+        g_autofree gchar *low = g_utf8_strdown(query.c_str(), -1);
+        pat = std::string("%") + (low ? low : "") + "%";
+        sqlite3_bind_text(stmt, 1, pat.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (from_us > 0)
+        sqlite3_bind_int64(stmt, 2, from_us);
+    if (to_us > 0)
+        sqlite3_bind_int64(stmt, 3, to_us);
+    if (folder_id >= 0)
+        sqlite3_bind_int64(stmt, 4, folder_id);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        HistoryEntry e = read_entry(stmt);
+        e.folder_id = sqlite3_column_int64(stmt, 5);
+        e.host = url_host(e.url.c_str());
+        out.push_back(std::move(e));
+    }
+    sqlite3_finalize(stmt);
+    return out;
+}
+
+int bookmarks_delete_urls(const std::vector<std::string> &urls) {
+    if (!db || urls.empty())
+        return 0;
+    int removed = 0;
+    bool in_tx = history_transaction_begin();
+    gint64 now = g_get_real_time();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "DELETE FROM bookmarks WHERE url=?1;", -1, &stmt, nullptr) == SQLITE_OK) {
+        for (const auto &u : urls) {
+            if (u.empty())
+                continue;
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+            sqlite3_bind_text(stmt, 1, u.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+                ++removed;
+                sync_record_deletion("bookmark", u.c_str(), now);
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (in_tx)
+        history_transaction_commit();
+    return removed;
+}
+
+int bookmarks_move_urls(const std::vector<std::string> &urls, gint64 folder_id) {
+    if (!db || urls.empty() || folder_id < 0)
+        return 0;
+    int moved = 0;
+    bool in_tx = history_transaction_begin();
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "UPDATE bookmarks SET folder_id=?1 WHERE url=?2;", -1, &stmt, nullptr) == SQLITE_OK) {
+        for (const auto &u : urls) {
+            if (u.empty())
+                continue;
+            sqlite3_reset(stmt);
+            sqlite3_clear_bindings(stmt);
+            sqlite3_bind_int64(stmt, 1, folder_id);
+            sqlite3_bind_text(stmt, 2, u.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                ++moved;
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (in_tx)
+        history_transaction_commit();
+    return moved;
+}
+
+bool bookmark_update(const std::string &old_url, const std::string &new_url, const std::string &new_title,
+                     gint64 folder_id) {
+    if (!db || old_url.empty())
+        return false;
+    std::string target_url = new_url.empty() ? old_url : new_url;
+    if (target_url == old_url) {
+        sqlite3_stmt *stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "UPDATE bookmarks SET title=?1, folder_id=?2 WHERE url=?3;", -1, &stmt, nullptr) !=
+            SQLITE_OK)
+            return false;
+        sqlite3_bind_text(stmt, 1, new_title.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 2, folder_id >= 0 ? folder_id : 0);
+        sqlite3_bind_text(stmt, 3, old_url.c_str(), -1, SQLITE_TRANSIENT);
+        bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
+        sqlite3_finalize(stmt);
+        return ok;
+    }
+    bool in_tx = history_transaction_begin();
+    bool ok = bookmark_add(target_url.c_str(), new_title.c_str(), folder_id >= 0 ? folder_id : 0) &&
+              bookmark_remove(old_url.c_str());
+    if (in_tx) {
+        if (ok)
+            history_transaction_commit();
+        else
+            history_transaction_rollback();
+    }
+    return ok;
+}
+
+static DuplicateCleanupPreview find_duplicates_in(const std::vector<HistoryEntry> &entries) {
+    DuplicateCleanupPreview preview;
+    std::unordered_map<std::string, size_t> seen_count;
+    // Entries are ordered most-recent first; keep the first occurrence for each canonical URL.
+    for (const auto &entry : entries) {
+        std::string key = canonical_dedup_key(entry.url);
+        auto &cnt = seen_count[key];
+        ++cnt;
+        if (cnt == 2)
+            ++preview.duplicate_groups;
+        if (cnt >= 2) {
+            ++preview.duplicate_entries;
+            preview.urls_to_remove.push_back(entry.url);
+        }
+    }
+    return preview;
+}
+
+DuplicateCleanupPreview history_preview_duplicates() {
+    return find_duplicates_in(history_recent(50000));
+}
+
+size_t history_deduplicate() {
+    auto preview = history_preview_duplicates();
+    if (preview.urls_to_remove.empty())
+        return 0;
+    return static_cast<size_t>(history_delete_urls(preview.urls_to_remove));
+}
+
+DuplicateCleanupPreview bookmarks_preview_duplicates() {
+    return find_duplicates_in(bookmarks_list());
+}
+
+size_t bookmarks_deduplicate() {
+    auto preview = bookmarks_preview_duplicates();
+    if (preview.urls_to_remove.empty())
+        return 0;
+    return static_cast<size_t>(bookmarks_delete_urls(preview.urls_to_remove));
+}
+
+gint64 bookmark_folder_create(gint64 parent_id, const std::string &name) {
+    if (!db || name.empty() || parent_id < 0)
+        return 0;
+    g_autofree gchar *trimmed = g_strstrip(g_strdup(name.c_str()));
+    if (!trimmed || !*trimmed)
+        return 0;
+    sqlite3_stmt *stmt = nullptr;
+    int next_occ = 0;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT COALESCE(MAX(occurrence), -1) + 1 FROM bookmark_folders "
+                           "WHERE parent_id=?1 AND name=?2;",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, parent_id);
+        sqlite3_bind_text(stmt, 2, trimmed, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+            next_occ = sqlite3_column_int(stmt, 0);
+        sqlite3_finalize(stmt);
+    }
+    return bookmark_folder_ensure(parent_id, trimmed, next_occ);
+}
+
+bool bookmark_folder_rename(gint64 id, const std::string &new_name) {
+    if (!db || id <= 0 || new_name.empty())
+        return false;
+    g_autofree gchar *trimmed = g_strstrip(g_strdup(new_name.c_str()));
+    if (!trimmed || !*trimmed)
+        return false;
+
+    gint64 parent_id = 0;
+    sqlite3_stmt *q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT parent_id FROM bookmark_folders WHERE id=?1;", -1, &q, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(q, 1, id);
+    bool exists = sqlite3_step(q) == SQLITE_ROW;
+    if (exists)
+        parent_id = sqlite3_column_int64(q, 0);
+    sqlite3_finalize(q);
+    if (!exists)
+        return false;
+
+    int next_occ = 0;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT COALESCE(MAX(occurrence), -1) + 1 FROM bookmark_folders "
+                           "WHERE parent_id=?1 AND name=?2 AND id<>?3;",
+                           -1, &q, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(q, 1, parent_id);
+        sqlite3_bind_text(q, 2, trimmed, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(q, 3, id);
+        if (sqlite3_step(q) == SQLITE_ROW)
+            next_occ = sqlite3_column_int(q, 0);
+        sqlite3_finalize(q);
+    }
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "UPDATE bookmark_folders SET name=?1, occurrence=?2 WHERE id=?3;", -1, &stmt, nullptr) !=
+        SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, trimmed, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, next_occ);
+    sqlite3_bind_int64(stmt, 3, id);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+bool bookmark_folder_delete(gint64 id, bool delete_contents) {
+    if (!db || id <= 0)
+        return false;
+    gint64 parent_id = 0;
+    sqlite3_stmt *q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT parent_id FROM bookmark_folders WHERE id=?1;", -1, &q, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(q, 1, id);
+    bool exists = sqlite3_step(q) == SQLITE_ROW;
+    if (exists)
+        parent_id = sqlite3_column_int64(q, 0);
+    sqlite3_finalize(q);
+    if (!exists)
+        return false;
+
+    bool in_tx = history_transaction_begin();
+    bool ok = true;
+    if (delete_contents) {
+        sqlite3_stmt *del_bm = nullptr;
+        if (sqlite3_prepare_v2(db, "DELETE FROM bookmarks WHERE folder_id=?1;", -1, &del_bm, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(del_bm, 1, id);
+            ok = sqlite3_step(del_bm) == SQLITE_DONE;
+            sqlite3_finalize(del_bm);
+        }
+    } else {
+        sqlite3_stmt *mv_bm = nullptr;
+        if (sqlite3_prepare_v2(db, "UPDATE bookmarks SET folder_id=?1 WHERE folder_id=?2;", -1, &mv_bm, nullptr) ==
+            SQLITE_OK) {
+            sqlite3_bind_int64(mv_bm, 1, parent_id);
+            sqlite3_bind_int64(mv_bm, 2, id);
+            ok = sqlite3_step(mv_bm) == SQLITE_DONE;
+            sqlite3_finalize(mv_bm);
+        }
+    }
+    if (ok) {
+        sqlite3_stmt *mv_sub = nullptr;
+        if (sqlite3_prepare_v2(db, "UPDATE bookmark_folders SET parent_id=?1 WHERE parent_id=?2;", -1, &mv_sub,
+                               nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(mv_sub, 1, parent_id);
+            sqlite3_bind_int64(mv_sub, 2, id);
+            ok = sqlite3_step(mv_sub) == SQLITE_DONE;
+            sqlite3_finalize(mv_sub);
+        }
+    }
+    if (ok) {
+        sqlite3_stmt *del_f = nullptr;
+        if (sqlite3_prepare_v2(db, "DELETE FROM bookmark_folders WHERE id=?1;", -1, &del_f, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(del_f, 1, id);
+            ok = sqlite3_step(del_f) == SQLITE_DONE;
+            sqlite3_finalize(del_f);
+        }
+    }
+    if (in_tx) {
+        if (ok)
+            history_transaction_commit();
+        else
+            history_transaction_rollback();
+    }
+    return ok;
+}
+
+bool bookmark_folder_move(gint64 id, gint64 new_parent_id) {
+    if (!db || id <= 0 || new_parent_id < 0 || id == new_parent_id)
+        return false;
+    // Prevent cycles by walking ancestors of new_parent_id.
+    gint64 cur = new_parent_id;
+    int guard = 0;
+    while (cur > 0 && guard++ < 128) {
+        if (cur == id)
+            return false;
+        sqlite3_stmt *q = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT parent_id FROM bookmark_folders WHERE id=?1;", -1, &q, nullptr) !=
+            SQLITE_OK)
+            return false;
+        sqlite3_bind_int64(q, 1, cur);
+        gint64 next = (sqlite3_step(q) == SQLITE_ROW) ? sqlite3_column_int64(q, 0) : -1;
+        sqlite3_finalize(q);
+        if (next < 0)
+            return false;
+        cur = next;
+    }
+
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "UPDATE bookmark_folders SET parent_id=?1 WHERE id=?2;", -1, &stmt, nullptr) !=
+        SQLITE_OK)
+        return false;
+    sqlite3_bind_int64(stmt, 1, new_parent_id);
+    sqlite3_bind_int64(stmt, 2, id);
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
+    sqlite3_finalize(stmt);
     return ok;
 }

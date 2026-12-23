@@ -38,3 +38,24 @@ using SessionMigrationFn = bool (*)(GKeyFile *key_file, std::string &error);
 void session_register_migration(int target_version, const char *name, SessionMigrationFn fn);
 int session_schema_version();
 void session_reset_migrations_for_test();
+
+struct ClosedTabEntry {
+    std::string url;
+    std::string title;
+    gint64 closed_at = 0;
+};
+
+struct ClosedWindowEntry {
+    SavedTabGroup window;
+    gint64 closed_at = 0;
+};
+
+void session_record_closed_tab(const std::string &url, const std::string &title);
+std::vector<ClosedTabEntry> session_closed_tabs();
+bool session_pop_closed_tab(size_t index, ClosedTabEntry &out);
+
+void session_record_closed_window(const SavedTabGroup &window);
+std::vector<ClosedWindowEntry> session_closed_windows();
+bool session_pop_closed_window(size_t index, ClosedWindowEntry &out);
+
+void session_clear_closed_history();

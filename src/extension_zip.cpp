@@ -6,6 +6,7 @@
 #include <glib/gstdio.h>
 
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <set>
@@ -110,10 +111,34 @@ bool extract_extension_zip(const char *zip_path, const char *dest_dir, std::stri
         return false;
     }
 
+    g_autoptr(GMappedFile) package = nullptr;
     std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
-    if (!reader || archive_read_support_format_zip(reader.get()) != ARCHIVE_OK ||
-        archive_read_open_filename(reader.get(), zip_path, 65536) != ARCHIVE_OK) {
-        error = "Could not open the extension .zip archive.";
+    if (!reader || archive_read_support_format_zip(reader.get()) != ARCHIVE_OK) {
+        error = "Could not initialize ZIP support.";
+        return false;
+    }
+    int opened;
+    if (g_str_has_suffix(zip_path, ".crx")) {
+        package = g_mapped_file_new(zip_path, FALSE, nullptr);
+        auto size = package ? g_mapped_file_get_length(package) : 0;
+        auto *bytes = package ? g_mapped_file_get_contents(package) : nullptr;
+        if (size < 16 || std::memcmp(bytes, "Cr24\x03\0\0\0", 8)) {
+            error = "Expected a local CRX3 package.";
+            return false;
+        }
+        guint32 length;
+        std::memcpy(&length, bytes + 8, sizeof(length));
+        length = GUINT32_FROM_LE(length);
+        if (!length || length > size - 16 || std::memcmp(bytes + 12 + length, "PK\x03\x04", 4)) {
+            error = "Invalid CRX3 header or missing ZIP payload.";
+            return false;
+        }
+        opened = archive_read_open_memory(reader.get(), bytes + 12 + length, size - 12 - length);
+    } else {
+        opened = archive_read_open_filename(reader.get(), zip_path, 65536);
+    }
+    if (opened != ARCHIVE_OK) {
+        error = "Could not open the extension archive.";
         return false;
     }
 

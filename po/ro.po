@@ -1,0 +1,288 @@
+# ro translations for Kite Browser package.
+# Copyright (C) 2026 Kite Browser Contributors
+# This file is distributed under the same license as the Kite Browser package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Kite Browser 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-22 16:19+0200\n"
+"PO-Revision-Date: 2026-12-22 16:19+0200\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: ro\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1?0:((n==0 || (n%100>0 && n%100<20))?1:2));\n"
+
+msgid "Secure connection"
+msgstr "Conexiune sigură"
+
+msgid "Connection is not secure"
+msgstr "Conexiunea nu este sigură"
+
+msgid "Local file"
+msgstr "Fișier local"
+
+msgid "Kite page"
+msgstr "Pagină Kite"
+
+msgid "Bookmark"
+msgstr "Marcaj"
+
+msgid "Bookmark this page (Ctrl+D)"
+msgstr "Adaugă pagina la marcaje (Ctrl+D)"
+
+msgid "Address and search bar"
+msgstr "Bară de adrese și căutare"
+
+msgid "Search with %s or type a URL"
+msgstr "Caută cu %s sau introdu o adresă URL"
+
+msgid "Split view"
+msgstr "Vizualizare divizată"
+
+msgid "AI sidebar"
+msgstr "Bară laterală IA"
+
+msgid "Go (Enter)"
+msgstr "Deschide (Enter)"
+
+msgid "Stop loading"
+msgstr "Oprește încărcarea"
+
+msgid "Reload"
+msgstr "Reîncarcă"
+
+msgid "Kite Browser"
+msgstr "Navigatorul Kite"
+
+msgid "Shortcuts and gestures"
+msgstr "Scurtături și gesturi"
+
+msgid "Cancel"
+msgstr "Anulează"
+
+msgid "Defaults"
+msgstr "Valori implicite"
+
+msgid "Save"
+msgstr "Salvează"
+
+msgid "Disabled"
+msgstr "Dezactivat"
+
+msgid "Current version"
+msgstr "Versiunea actuală"
+
+msgid "Install type"
+msgstr "Tipul instalării"
+
+msgid "Update available"
+msgstr "Actualizare disponibilă"
+
+msgid "Latest version"
+msgstr "Ultima versiune"
+
+msgid "Download"
+msgstr "Descarcă"
+
+msgid "Close"
+msgstr "Închide"
+
+msgid "Print…"
+msgstr "Tipărește…"
+
+msgid "New window"
+msgstr "Fereastră nouă"
+
+msgid "New container tab"
+msgstr "Filă izolată nouă"
+
+msgid "Reading list"
+msgstr "Listă de lectură"
+
+msgid "Check for updates…"
+msgstr "Caută actualizări…"
+
+msgid "Back"
+msgstr "Înapoi"
+
+msgid "Forward"
+msgstr "Înainte"
+
+msgid "Home"
+msgstr "Acasă"
+
+msgid "New tab (Ctrl+T)"
+msgstr "Filă nouă (Ctrl+T)"
+
+msgid "Extensions"
+msgstr "Extensii"
+
+msgid "Browser tools"
+msgstr "Instrumente de navigare"
+
+msgid "Go back one page"
+msgstr "Înapoi cu o pagină"
+
+msgid "Go forward one page"
+msgstr "Înainte cu o pagină"
+
+msgid "Reload current page"
+msgstr "Reîncarcă pagina curentă"
+
+msgid "Open home page"
+msgstr "Deschide pagina de pornire"
+
+msgid "New tab"
+msgstr "Filă nouă"
+
+msgid "Open a new tab (Ctrl+T)"
+msgstr "Deschide o filă nouă (Ctrl+T)"
+
+msgid "Profiles"
+msgstr "Profiluri"
+
+msgid "Open browser tools menu"
+msgstr "Deschide meniul de instrumente"
+
+msgid "Downloads"
+msgstr "Descărcări"
+
+msgid "Close find bar"
+msgstr "Închide bara de căutare"
+
+msgid "History"
+msgstr "Istoric"
+
+msgid "Bookmarks"
+msgstr "Marcaje"
+
+msgid "Sync"
+msgstr "Sincronizare"
+
+msgid "Settings"
+msgstr "Setări"
+
+msgid "Search or type a URL"
+msgstr "Caută sau introdu o adresă URL"
+
+msgid "Remove"
+msgstr "Elimină"
+
+msgid "Delete"
+msgstr "Șterge"
+
+msgid "Enable"
+msgstr "Activează"
+
+msgid "Disable"
+msgstr "Dezactivează"
+
+msgid "Sync now"
+msgstr "Sincronizează acum"
+
+msgid "Export only"
+msgstr "Doar export"
+
+msgid "Shared folder"
+msgstr "Dosar partajat"
+
+msgid "Sync on startup"
+msgstr "Sincronizează la pornire"
+
+msgid "Include selected settings"
+msgstr "Include setările selectate"
+
+msgid "Passphrase encryption"
+msgstr "Criptare cu parolă"
+
+msgid "Encrypt and sync"
+msgstr "Criptează și sincronizează"
+
+msgid "What syncs"
+msgstr "Ce se sincronizează"
+
+msgid "Saved chats"
+msgstr "Conversații salvate"
+
+msgid "New"
+msgstr "Nou"
+
+msgid "Open in full tab"
+msgstr "Deschide în filă completă"
+
+msgid "Tab"
+msgstr "Filă"
+
+msgid "AI settings"
+msgstr "Setări IA"
+
+msgid "Close sidebar"
+msgstr "Închide bara laterală"
+
+msgid "Saved conversations"
+msgstr "Conversații salvate"
+
+msgid "Ask Kite AI"
+msgstr "Întreabă Kite AI"
+
+msgid "Summarize current page"
+msgstr "Rezumă pagina curentă"
+
+msgid "Ask about current page"
+msgstr "Întreabă despre pagina curentă"
+
+msgid "Explain a topic"
+msgstr "Explică un subiect"
+
+msgid "Summarize page"
+msgstr "Rezumă pagina"
+
+msgid "Ask about page"
+msgstr "Întreabă despre pagină"
+
+msgid "Send"
+msgstr "Trimite"
+
+msgid "Page not found"
+msgstr "Pagina nu a fost găsită"
+
+msgid "Flash games"
+msgstr "Jocuri Flash"
+
+msgid "Move tab to new window"
+msgstr "Mută fila în fereastră nouă"
+
+msgid "Duplicate"
+msgstr "Duplică"
+
+msgid "Copy URL"
+msgstr "Copiază adresa URL"
+
+msgid "Mute tab"
+msgstr "Dezactivează sunetul filei"
+
+msgid "Unmute tab"
+msgstr "Activează sunetul filei"
+
+msgid "Pin tab"
+msgstr "Fixează fila"
+
+msgid "Unpin tab"
+msgstr "Anulează fixarea filei"
+
+msgid "Close other tabs"
+msgstr "Închide celelalte file"
+
+msgid "Close tabs to the right"
+msgstr "Închide filele din dreapta"
+
+msgid "Source"
+msgstr "Sursă"
+
+msgid "Debian package (.deb)"
+msgstr "Pachet Debian (.deb)"

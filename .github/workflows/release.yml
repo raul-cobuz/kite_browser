@@ -16,6 +16,9 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set build timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -40,7 +43,11 @@ jobs:
           make test
 
       - name: Build Debian package
-        run: ./packaging/deb/build-deb.sh
+        run: |
+          ./packaging/deb/build-deb.sh
+          sha256sum dist/*.deb > "$RUNNER_TEMP/deb.sha256"
+          ./packaging/deb/build-deb.sh
+          sha256sum --check "$RUNNER_TEMP/deb.sha256"
 
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
@@ -55,13 +62,16 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set build timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
             cmake \
-            file \
+            file libgdk-pixbuf2.0-bin \
             gettext \
             pkg-config \
             libsecret-1-dev libsodium-dev libarchive-dev \
@@ -79,11 +89,15 @@ jobs:
       - name: Download appimagetool
         run: |
           wget -q -O /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          wget -q -O /tmp/runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  /tmp/appimagetool" | sha256sum -c -
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  /tmp/runtime-x86_64" | sha256sum -c -
           chmod +x /tmp/appimagetool
 
       - name: Build AppImage and zsync metadata
         env:
           APPIMAGETOOL: /tmp/appimagetool
+          APPIMAGE_RUNTIME: /tmp/runtime-x86_64
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: ./packaging/appimage/build-appimage.sh
 
@@ -105,6 +119,9 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set build timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
       - name: Build Flatpak bundle
         run: ./packaging/flatpak/build-flatpak.sh
 
@@ -120,16 +137,21 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
-        run: |
-          cd release-assets
-          sha256sum * > SHA256SUMS
+      - name: Install release signing support
+        run: sudo apt-get update && sudo apt-get install -y python3-cryptography
+
+      - name: Sign release artifacts and checksum manifest
+        env:
+          KITE_SIGNING_SEED: ${{ secrets.KITE_SIGNING_SEED }}
+        run: /usr/bin/python3 scripts/sign_release.py release-assets
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

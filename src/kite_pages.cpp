@@ -7,24 +7,33 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "adblock.h"
+#include "adblock_rules.h"
 #include "ai_chat.h"
 #include "ai_logic.h"
 #include "bookmark_html.h"
+#include "browser_importer.h"
 #include "browser_window.h"
 #include "bridge_logic.h"
 #include "dark_mode.h"
+#include "downloads.h"
 #include "extensions.h"
 #include "flash.h"
+#include "updater_logic.h"
 #include "history.h"
 #include "i18n.h"
+#include "page_tools.h"
+#include "password_manager.h"
 #include "privacy.h"
 #include "profile.h"
 #include "settings.h"
 #include "privacy_tools.h"
 #include "theme_logic.h"
+#include "tracking_protection.h"
 #include "url_utils.h"
 
 static std::string html_escape(const std::string &text) {
@@ -1489,6 +1498,8 @@ html[data-theme="dark"] .ai-msg.user .ai-bubble {
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
+#templates, #model-choice { max-width:min(100%, 170px); }
+#model-choice[hidden] { display:none; }
 .ai-page-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1831,6 +1842,19 @@ static std::string notice_box(const std::string &inner_html) {
 static std::string page_shell(const std::string &title, const std::string &body, const std::string &body_class = "",
                               bool force_dark = false) {
     bool dark = force_dark || settings_dark_mode();
+    bool high_contrast = kite_high_contrast();
+    std::string contrast = high_contrast ? "" : "@media (forced-colors:active), (prefers-contrast:more) {";
+    contrast += R"CSS(
+        body, body *:not(svg):not(path) {
+            color: CanvasText !important; background: Canvas !important;
+            border-color: CanvasText !important; box-shadow:none !important;
+        }
+        body a { color: LinkText !important; text-decoration:underline; }
+        body :is(button,input,textarea,select,.btn) { border:2px solid CanvasText !important; }
+        body :disabled { opacity:.65; }
+        body :focus-visible { outline:3px solid Highlight !important; outline-offset:2px; }
+    )CSS";
+    if (!high_contrast) contrast += "}";
     return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"" +
            std::string(dark ? " data-theme=\"dark\"" : "") +
            "><head><meta charset=\"utf-8\">"
@@ -1838,7 +1862,7 @@ static std::string page_shell(const std::string &title, const std::string &body,
            "<meta name=\"color-scheme\" content=\"light dark\">"
            "<title>" +
            html_escape(title) + "</title><style>" + PAGE_CSS +
-           theme_build_page_css(settings_accent_color()) +
+           theme_build_page_css(settings_accent_color()) + contrast +
            "</style></head><body" + (body_class.empty() ? "" : " class=\"" + body_class + "\"") + ">" +
            "<a class=\"skip-link\" href=\"#main-content\">" + html_escape(kite_tr("Skip to main content")) +
            "</a>" + body + "</body></html>";
@@ -1855,6 +1879,7 @@ static std::string topbar(bool incognito) {
                 "<a href=\"kite://ai\">" + html_escape(kite_tr("AI Chat")) + "</a>"
                 "<a href=\"kite://history\">" + html_escape(kite_tr("History")) + "</a>"
                 "<a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) + "</a>"
+                "<a href=\"kite://downloads\">" + html_escape(kite_tr("Downloads")) + "</a>"
                 "<a href=\"kite://reading\">" + html_escape(kite_tr("Reading list")) + "</a>"
                 "<a href=\"kite://extensions\">" + html_escape(kite_tr("Extensions")) + "</a>"
                 "<a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) + "</a>"
@@ -2312,39 +2337,38 @@ static std::string newtab_page(bool incognito, bool container, const std::string
     return page_shell(kite_tr("New tab"), body, body_class, false);
 }
 
-static const char *COLLECTION_FILTER = R"HTML(
-<div class="collection-tools">
-  <input type="search" aria-label="Filter by title or URL" placeholder="Filter by title or URL">
-  <output aria-live="polite"></output>
-</div>
-<script>
-document.addEventListener('DOMContentLoaded', () => {
-  const input = document.querySelector('.collection-tools input');
-  const output = document.querySelector('.collection-tools output');
-  const items = Array.from(document.querySelectorAll('.item'), row => ({
-    row, text: (row.querySelector('.title').textContent + ' ' + row.querySelector('.row').getAttribute('href')).toLowerCase()
-  }));
-  const folders = Array.from(document.querySelectorAll('.bookmark-folder details')).reverse();
-  let expanded;
-  input.addEventListener('input', () => {
-    const query = input.value.trim().toLowerCase();
-    if (query && !expanded) expanded = new Set(folders.filter(folder => folder.open));
-    let matches = 0;
-    for (const {row, text} of items) {
-      row.hidden = !text.includes(query);
-      if (!row.hidden) matches++;
+static gint64 parse_date_param(const std::string &ymd, bool end_of_day) {
+    if (ymd.size() != 10 || ymd[4] != '-' || ymd[7] != '-')
+        return 0;
+    int y = static_cast<int>(g_ascii_strtoll(ymd.substr(0, 4).c_str(), nullptr, 10));
+    int m = static_cast<int>(g_ascii_strtoll(ymd.substr(5, 2).c_str(), nullptr, 10));
+    int d = static_cast<int>(g_ascii_strtoll(ymd.substr(8, 2).c_str(), nullptr, 10));
+    if (y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31)
+        return 0;
+    GDateTime *dt = g_date_time_new_local(y, m, d, end_of_day ? 23 : 0, end_of_day ? 59 : 0, end_of_day ? 59.999999 : 0.0);
+    if (!dt)
+        return 0;
+    gint64 us = g_date_time_to_unix(dt) * G_USEC_PER_SEC + (end_of_day ? 999999 : 0);
+    g_date_time_unref(dt);
+    return us;
+}
+
+static std::vector<std::string> split_lines_param(const std::string &raw) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        size_t nl = raw.find('\n', start);
+        std::string item = nl == std::string::npos ? raw.substr(start) : raw.substr(start, nl - start);
+        if (!item.empty() && item.back() == '\r')
+            item.pop_back();
+        if (!item.empty())
+            out.push_back(std::move(item));
+        if (nl == std::string::npos)
+            break;
+        start = nl + 1;
     }
-    for (const folder of folders) {
-      const visible = !query || folder.querySelector('.item:not([hidden])');
-      folder.parentElement.hidden = !visible;
-      if (expanded) folder.open = query ? !!visible : expanded.has(folder);
-    }
-    if (!query) expanded = null;
-    output.textContent = query ? (matches ? matches + ' found' : 'No matches') : '';
-  });
-});
-</script>
-)HTML";
+    return out;
+}
 
 static std::string history_page(bool incognito, const std::string &path, const gchar *query) {
     if (incognito) {
@@ -2369,34 +2393,105 @@ static std::string history_page(bool incognito, const std::string &path, const g
             history_delete_url(url.c_str());
             notice = notice_box(html_escape(kite_tr("Removed that page from history.")));
         }
+    } else if (path == "/bulk-delete") {
+        auto urls = split_lines_param(query_param(query, "urls"));
+        int removed = history_delete_urls(urls);
+        notice = notice_box(html_escape(kite_tr("Removed")) + " " + std::to_string(removed) + " " +
+                            html_escape(kite_tr("history item(s).")));
+    } else if (path == "/dedupe") {
+        size_t removed = history_deduplicate();
+        notice = notice_box(html_escape(kite_tr("Duplicate cleanup removed")) + " " + std::to_string(removed) + " " +
+                            html_escape(kite_tr("duplicate history entry/entries.")));
     }
 
-    std::vector<HistoryEntry> entries = history_recent(200);
+    std::string q_text = query_param(query, "q");
+    std::string from_str = query_param(query, "from");
+    std::string to_str = query_param(query, "to");
+    gint64 from_us = parse_date_param(from_str, false);
+    gint64 to_us = parse_date_param(to_str, true);
+
+    std::vector<HistoryEntry> entries =
+        (!q_text.empty() || from_us > 0 || to_us > 0)
+            ? history_query(q_text, from_us, to_us, 300)
+            : history_recent(300);
+    auto dupes = history_preview_duplicates();
+
     std::string body = topbar(false);
     body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
             html_escape(kite_tr("History"));
     if (!entries.empty())
         body += "<span class=\"count\">" + std::to_string(entries.size()) + " " +
                 html_escape(kite_tr("pages")) + "</span>";
-    body += "</h1>";
+    body += "</h1><div class=\"page-actions\">";
+    if (dupes.duplicate_entries > 0) {
+        body += "<a class=\"btn\" href=\"kite://history/dedupe\">" +
+                html_escape(kite_tr("Clean duplicates")) + " (" + std::to_string(dupes.duplicate_entries) + ")</a>";
+    }
     if (!entries.empty())
         body += "<a class=\"danger-link\" href=\"kite://history/clear\">" +
                 html_escape(kite_tr("Clear all history")) + "</a>";
-    body += "</div>" + notice;
+    body += "</div></div>" + notice;
+
+    body += "<section class=\"settings-card\" style=\"margin-bottom:16px\">"
+            "<form class=\"settings-form\" action=\"kite://history\" method=\"get\" style=\"flex-wrap:wrap;gap:8px\">"
+            "<input type=\"search\" name=\"q\" value=\"" + html_escape(q_text) +
+            "\" placeholder=\"" + html_escape(kite_tr("Search title or URL…")) + "\" style=\"flex:2;min-width:200px\">"
+            "<label style=\"font-size:12px;color:var(--muted)\">From <input type=\"date\" name=\"from\" value=\"" +
+            html_escape(from_str) + "\"></label>"
+            "<label style=\"font-size:12px;color:var(--muted)\">To <input type=\"date\" name=\"to\" value=\"" +
+            html_escape(to_str) + "\"></label>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Filter")) + "</button>";
+    if (!q_text.empty() || !from_str.empty() || !to_str.empty())
+        body += "<a class=\"btn\" href=\"kite://history\">" + html_escape(kite_tr("Reset")) + "</a>";
+    body += "</form></section>";
 
     if (entries.empty()) {
         body += "<div class=\"empty-state\">" +
-                html_escape(kite_tr("No history yet. Browse the web and pages will show up here.")) + "</div>";
+                html_escape(kite_tr("No matching history entries.")) + "</div>";
     } else {
-        body += COLLECTION_FILTER;
+        body += "<form id=\"hist-bulk-form\" action=\"kite://history/bulk-delete\" method=\"get\" "
+                "style=\"display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap\">"
+                "<input type=\"hidden\" name=\"urls\" id=\"hist-bulk-urls\">"
+                "<label class=\"settings-check\"><input type=\"checkbox\" id=\"hist-select-all\"><span>" +
+                html_escape(kite_tr("Select all")) + "</span></label>"
+                "<button class=\"btn danger\" type=\"submit\" id=\"hist-bulk-del\" disabled>" +
+                html_escape(kite_tr("Delete selected")) + "</button>"
+                "<span id=\"hist-bulk-count\" class=\"count\"></span></form>";
+
         body += "<div class=\"panel\"><ul class=\"list\">";
-        for (const auto &entry : entries)
-            body += entry_row(entry, true, remove_href("history", entry.url), dark);
+        for (const auto &entry : entries) {
+            std::string row_html = entry_row(entry, true, remove_href("history", entry.url), dark);
+            size_t pos = row_html.find("<li class=\"row\">");
+            if (pos != std::string::npos) {
+                std::string cb = "<li class=\"row\"><input type=\"checkbox\" class=\"bulk-item\" value=\"" +
+                                 html_escape(entry.url) + "\" style=\"margin-right:8px\" aria-label=\"Select\">";
+                row_html.replace(pos, 16, cb);
+            }
+            body += row_html;
+        }
         body += "</ul></div>";
+        body += R"JS(<script>
+(() => {
+  const all = document.getElementById('hist-select-all');
+  const boxes = Array.from(document.querySelectorAll('.bulk-item'));
+  const btn = document.getElementById('hist-bulk-del');
+  const out = document.getElementById('hist-bulk-urls');
+  const cnt = document.getElementById('hist-bulk-count');
+  function sync() {
+    const sel = boxes.filter(b => b.checked).map(b => b.value);
+    out.value = sel.join('\n');
+    btn.disabled = sel.length === 0;
+    cnt.textContent = sel.length ? (sel.length + ' selected') : '';
+  }
+  boxes.forEach(b => b.addEventListener('change', sync));
+  if (all) all.addEventListener('change', () => { boxes.forEach(b => { b.checked = all.checked; }); sync(); });
+})();
+</script>)JS";
     }
     body += "</main>";
     body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
-            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) + "</a><span>" +
+            "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) +
+            "</a><a href=\"kite://downloads\">" + html_escape(kite_tr("Downloads")) + "</a><span>" +
             html_escape(kite_tr("Kite Browser")) + "</span></footer>";
     return page_shell(kite_tr("History"), body, "content-page", false);
 }
@@ -2484,11 +2579,19 @@ static std::string bookmark_transfer(bool importing) {
             BookmarkImport preview;
             size_t added = 0;
             if (bookmark_html_preview(filename, preview, error) && confirm_bookmark_import(preview) &&
-                bookmark_html_import(preview, added, error))
-                url += "?imported=" + std::to_string(added);
+                bookmark_html_import(preview, added, error)) {
+                url += "?imported=" + std::to_string(added) +
+                       "&dupes=" + std::to_string(preview.duplicates) +
+                       "&unsupported=" + std::to_string(preview.unsupported) +
+                       "&folders=" + std::to_string(preview.folders);
+            }
             refresh_bookmark_bars();
-        } else if (bookmark_html_export(filename, error)) {
-            url += "?exported=1";
+        } else {
+            BookmarkExportReport report;
+            if (bookmark_html_export(filename, report, error)) {
+                url += "?exported=" + std::to_string(report.exported_bookmarks) +
+                       "&exp_folders=" + std::to_string(report.exported_folders);
+            }
         }
 
         if (!error.empty()) {
@@ -2506,27 +2609,6 @@ static std::string bookmark_transfer(bool importing) {
            "<meta http-equiv=\"refresh\" content=\"0; url=" +
            url + "\"><title>" + html_escape(kite_tr("Bookmarks")) + "</title><script>window.location.replace('" + url +
            "');</script></head><body></body></html>";
-}
-
-static std::string bookmark_tree_rows(const std::vector<BookmarkNode> &nodes, bool dark, size_t &count) {
-    std::string html = "<ul class=\"list\">";
-    for (const auto &node : nodes) {
-        if (node.url.empty()) {
-            html += "<li class=\"bookmark-folder\"><details><summary>" + html_escape(node.title) + "</summary>";
-            if (node.children.empty())
-                html += "<p class=\"empty\">" + html_escape(kite_tr("Empty folder")) + "</p>";
-            else
-                html += bookmark_tree_rows(node.children, dark, count);
-            html += "</details></li>";
-        } else {
-            ++count;
-            HistoryEntry entry;
-            entry.url = node.url;
-            entry.title = node.title;
-            html += entry_row(entry, false, remove_href("bookmarks", entry.url), dark);
-        }
-    }
-    return html + "</ul>";
 }
 
 static std::string reading_page(bool incognito, const std::string &path, const char *query) {
@@ -2572,45 +2654,374 @@ static std::string bookmarks_page(bool incognito, const std::string &path, const
 
     bool dark = settings_dark_mode();
     std::string notice;
+    bool changed_bar = false;
+
     if (path == "/remove") {
         std::string url = query_param(query, "url");
-        if (!url.empty() && bookmark_remove(url.c_str()))
+        if (!url.empty() && bookmark_remove(url.c_str())) {
             notice = notice_box(html_escape(kite_tr("Bookmark removed.")));
+            changed_bar = true;
+        }
+    } else if (path == "/bulk-delete") {
+        auto urls = split_lines_param(query_param(query, "urls"));
+        int removed = bookmarks_delete_urls(urls);
+        notice = notice_box(html_escape(kite_tr("Removed")) + " " + std::to_string(removed) + " " +
+                            html_escape(kite_tr("bookmark(s).")));
+        changed_bar = true;
+    } else if (path == "/bulk-move") {
+        auto urls = split_lines_param(query_param(query, "urls"));
+        gint64 target = g_ascii_strtoll(query_param(query, "folder_id").c_str(), nullptr, 10);
+        int moved = bookmarks_move_urls(urls, target);
+        notice = notice_box(html_escape(kite_tr("Moved")) + " " + std::to_string(moved) + " " +
+                            html_escape(kite_tr("bookmark(s).")));
+        changed_bar = true;
+    } else if (path == "/edit") {
+        std::string old_url = query_param(query, "old_url");
+        std::string new_url = query_param(query, "url");
+        std::string new_title = query_param(query, "title");
+        gint64 folder_id = g_ascii_strtoll(query_param(query, "folder_id").c_str(), nullptr, 10);
+        if (!old_url.empty() && bookmark_update(old_url, new_url, new_title, folder_id)) {
+            notice = notice_box(html_escape(kite_tr("Bookmark updated.")));
+            changed_bar = true;
+        }
+    } else if (path == "/dedupe") {
+        size_t removed = bookmarks_deduplicate();
+        notice = notice_box(html_escape(kite_tr("Duplicate cleanup removed")) + " " + std::to_string(removed) + " " +
+                            html_escape(kite_tr("duplicate bookmark(s).")));
+        changed_bar = true;
+    } else if (path == "/folder-create") {
+        std::string name = query_param(query, "name");
+        gint64 parent = g_ascii_strtoll(query_param(query, "parent_id").c_str(), nullptr, 10);
+        if (bookmark_folder_create(parent >= 0 ? parent : 0, name) > 0) {
+            notice = notice_box(html_escape(kite_tr("Created folder")) + " <strong>" + html_escape(name) + "</strong>.");
+            changed_bar = true;
+        }
+    } else if (path == "/folder-rename") {
+        gint64 id = g_ascii_strtoll(query_param(query, "id").c_str(), nullptr, 10);
+        std::string name = query_param(query, "name");
+        if (bookmark_folder_rename(id, name)) {
+            notice = notice_box(html_escape(kite_tr("Renamed folder to")) + " <strong>" + html_escape(name) + "</strong>.");
+            changed_bar = true;
+        }
+    } else if (path == "/folder-move") {
+        gint64 id = g_ascii_strtoll(query_param(query, "id").c_str(), nullptr, 10);
+        gint64 parent = g_ascii_strtoll(query_param(query, "parent_id").c_str(), nullptr, 10);
+        if (bookmark_folder_move(id, parent >= 0 ? parent : 0)) {
+            notice = notice_box(html_escape(kite_tr("Moved folder.")));
+            changed_bar = true;
+        } else {
+            notice = notice_box(html_escape(kite_tr("Could not move folder (cannot move a folder into itself).")));
+        }
+    } else if (path == "/folder-delete") {
+        gint64 id = g_ascii_strtoll(query_param(query, "id").c_str(), nullptr, 10);
+        if (bookmark_folder_delete(id, false)) {
+            notice = notice_box(html_escape(kite_tr("Deleted folder and moved its items to the parent folder.")));
+            changed_bar = true;
+        }
     } else {
         std::string imported = query_param(query, "imported");
-        if (!imported.empty() && imported.find_first_not_of("0123456789") == std::string::npos)
-            notice = notice_box(html_escape(kite_tr("Imported")) + " " + imported + " " +
-                                html_escape(kite_tr("new bookmark(s).")));
-        else if (query_param(query, "exported") == "1")
-            notice = notice_box(html_escape(kite_tr("Bookmarks exported.")));
+        std::string exported = query_param(query, "exported");
+        if (!imported.empty() && imported.find_first_not_of("0123456789") == std::string::npos) {
+            std::string dupes_s = query_param(query, "dupes");
+            std::string unsup_s = query_param(query, "unsupported");
+            std::string fld_s = query_param(query, "folders");
+            std::string msg = html_escape(kite_tr("Import complete:")) + " <strong>" + imported + "</strong> " +
+                              html_escape(kite_tr("imported"));
+            if (!fld_s.empty())
+                msg += ", " + html_escape(fld_s) + " " + html_escape(kite_tr("folder(s)"));
+            if (!dupes_s.empty())
+                msg += ", " + html_escape(dupes_s) + " " + html_escape(kite_tr("duplicate(s) skipped"));
+            if (!unsup_s.empty() && unsup_s != "0")
+                msg += ", " + html_escape(unsup_s) + " " + html_escape(kite_tr("unsupported skipped"));
+            notice = notice_box(msg + ".");
+        } else if (!exported.empty() && exported.find_first_not_of("0123456789") == std::string::npos) {
+            std::string ef = query_param(query, "exp_folders");
+            notice = notice_box(html_escape(kite_tr("Export complete:")) + " <strong>" + exported + "</strong> " +
+                                html_escape(kite_tr("bookmark(s)")) +
+                                (ef.empty() ? "" : " &amp; " + html_escape(ef) + " " + html_escape(kite_tr("folder(s)"))) +
+                                ".");
+        }
     }
 
-    if (path == "/remove")
+    if (changed_bar)
         refresh_bookmark_bars();
-    auto nodes = bookmark_tree();
-    size_t count = 0;
-    std::string rows = nodes.empty() ? "" : bookmark_tree_rows(nodes, dark, count);
+
+    std::string q_text = query_param(query, "q");
+    std::string from_str = query_param(query, "from");
+    std::string to_str = query_param(query, "to");
+    std::string folder_str = query_param(query, "folder");
+    gint64 from_us = parse_date_param(from_str, false);
+    gint64 to_us = parse_date_param(to_str, true);
+    gint64 filter_folder = folder_str.empty() ? -1 : g_ascii_strtoll(folder_str.c_str(), nullptr, 10);
+
+    auto folders = bookmark_folders_list();
+    std::unordered_map<gint64, std::string> folder_names;
+    folder_names[0] = kite_tr("Unfiled (Root)");
+    for (const auto &f : folders)
+        folder_names[f.id] = f.name;
+
+    auto entries = bookmarks_query(q_text, from_us, to_us, filter_folder);
+    auto dupes = bookmarks_preview_duplicates();
+
+    auto folder_options = [&](gint64 selected, bool include_all = false) {
+        std::string opt;
+        if (include_all)
+            opt += "<option value=\"\"" + std::string(selected < 0 ? " selected" : "") + ">" +
+                   html_escape(kite_tr("All folders")) + "</option>";
+        opt += "<option value=\"0\"" + std::string(selected == 0 ? " selected" : "") + ">" +
+               html_escape(kite_tr("Unfiled (Root)")) + "</option>";
+        for (const auto &f : folders) {
+            opt += "<option value=\"" + std::to_string(f.id) + "\"" +
+                   (selected == f.id ? " selected" : "") + ">" + html_escape(f.name) + "</option>";
+        }
+        return opt;
+    };
+
     std::string body = topbar(false);
     body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
             html_escape(kite_tr("Bookmarks"));
-    if (count > 0)
-        body += "<span class=\"count\">" + std::to_string(count) + " " + html_escape(kite_tr("saved")) + "</span>";
-    body += "</h1><div class=\"page-actions\"><a class=\"btn\" href=\"kite://bookmarks/import\">" +
-            html_escape(kite_tr("Import HTML")) + "</a>"
-            "<a class=\"btn\" href=\"kite://bookmarks/export\">" +
-            html_escape(kite_tr("Export HTML")) + "</a></div></div>" + notice;
-    if (nodes.empty()) {
+    body += "<span class=\"count\">" + std::to_string(entries.size()) + " " + html_escape(kite_tr("saved")) + "</span>";
+    body += "</h1><div class=\"page-actions\">";
+    if (dupes.duplicate_entries > 0) {
+        body += "<a class=\"btn\" href=\"kite://bookmarks/dedupe\">" +
+                html_escape(kite_tr("Clean duplicates")) + " (" + std::to_string(dupes.duplicate_entries) + ")</a>";
+    }
+    body += "<a class=\"btn\" href=\"kite://bookmarks/import\">" + html_escape(kite_tr("Import HTML")) + "</a>"
+            "<a class=\"btn\" href=\"kite://bookmarks/export\">" + html_escape(kite_tr("Export HTML")) + "</a>"
+            "</div></div>" + notice;
+
+    body += "<section class=\"settings-card\" style=\"margin-bottom:14px\">"
+            "<form class=\"settings-form\" action=\"kite://bookmarks\" method=\"get\" style=\"flex-wrap:wrap;gap:8px\">"
+            "<input type=\"search\" name=\"q\" value=\"" + html_escape(q_text) +
+            "\" placeholder=\"" + html_escape(kite_tr("Search bookmarks by title or URL…")) + "\" style=\"flex:2;min-width:180px\">"
+            "<select name=\"folder\">" + folder_options(filter_folder, true) + "</select>"
+            "<label style=\"font-size:12px;color:var(--muted)\">From <input type=\"date\" name=\"from\" value=\"" +
+            html_escape(from_str) + "\"></label>"
+            "<label style=\"font-size:12px;color:var(--muted)\">To <input type=\"date\" name=\"to\" value=\"" +
+            html_escape(to_str) + "\"></label>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Filter")) + "</button>";
+    if (!q_text.empty() || !from_str.empty() || !to_str.empty() || filter_folder >= 0)
+        body += "<a class=\"btn\" href=\"kite://bookmarks\">" + html_escape(kite_tr("Reset")) + "</a>";
+    body += "</form></section>";
+
+    body += "<details class=\"settings-card\" style=\"margin-bottom:14px\"><summary style=\"cursor:pointer;font-weight:600\">" +
+            html_escape(kite_tr("Manage folders")) + " (" + std::to_string(folders.size()) + ")</summary>"
+            "<div style=\"margin-top:12px;display:flex;flex-direction:column;gap:10px\">"
+            "<form class=\"settings-form\" action=\"kite://bookmarks/folder-create\" method=\"get\" style=\"flex-wrap:wrap;gap:8px\">"
+            "<input type=\"text\" name=\"name\" placeholder=\"" + html_escape(kite_tr("New folder name")) + "\" required>"
+            "<select name=\"parent_id\">" + folder_options(0) + "</select>"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Create folder")) + "</button></form>";
+    for (const auto &f : folders) {
+        body += "<div style=\"display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border)\">"
+                "<form class=\"settings-form\" action=\"kite://bookmarks/folder-rename\" method=\"get\" style=\"gap:6px\">"
+                "<input type=\"hidden\" name=\"id\" value=\"" + std::to_string(f.id) + "\">"
+                "<input type=\"text\" name=\"name\" value=\"" + html_escape(f.name) + "\" required>"
+                "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Rename")) + "</button></form>"
+                "<form class=\"settings-form\" action=\"kite://bookmarks/folder-move\" method=\"get\" style=\"gap:6px\">"
+                "<input type=\"hidden\" name=\"id\" value=\"" + std::to_string(f.id) + "\">"
+                "<select name=\"parent_id\">" + folder_options(f.parent_id) + "</select>"
+                "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Move")) + "</button></form>"
+                "<a class=\"btn danger\" href=\"kite://bookmarks/folder-delete?id=" + std::to_string(f.id) + "\">" +
+                html_escape(kite_tr("Delete")) + "</a></div>";
+    }
+    body += "</div></details>";
+
+    if (entries.empty()) {
         body += "<div class=\"empty-state\">" +
-                html_escape(kite_tr("No bookmarks yet. Press Ctrl+D on a page to save it.")) + "</div>";
+                html_escape(kite_tr("No matching bookmarks. Press Ctrl+D on a page to save it.")) + "</div>";
     } else {
-        body += COLLECTION_FILTER;
-        body += "<div class=\"panel\">" + rows + "</div>";
+        body += "<div style=\"display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap\">"
+                "<label class=\"settings-check\"><input type=\"checkbox\" id=\"bm-select-all\"><span>" +
+                html_escape(kite_tr("Select all")) + "</span></label>"
+                "<form id=\"bm-bulk-move-form\" action=\"kite://bookmarks/bulk-move\" method=\"get\" style=\"display:flex;gap:6px;align-items:center\">"
+                "<input type=\"hidden\" name=\"urls\" id=\"bm-move-urls\">"
+                "<select name=\"folder_id\">" + folder_options(0) + "</select>"
+                "<button class=\"btn\" type=\"submit\" id=\"bm-bulk-move-btn\" disabled>" +
+                html_escape(kite_tr("Move selected")) + "</button></form>"
+                "<form id=\"bm-bulk-del-form\" action=\"kite://bookmarks/bulk-delete\" method=\"get\">"
+                "<input type=\"hidden\" name=\"urls\" id=\"bm-del-urls\">"
+                "<button class=\"btn danger\" type=\"submit\" id=\"bm-bulk-del-btn\" disabled>" +
+                html_escape(kite_tr("Delete selected")) + "</button></form>"
+                "<span id=\"bm-bulk-count\" class=\"count\"></span></div>";
+
+        body += "<div class=\"panel\"><ul class=\"list\">";
+        for (const auto &entry : entries) {
+            std::string fname = folder_names.count(entry.folder_id) ? folder_names[entry.folder_id] : "Unfiled";
+            body += "<li class=\"row\" style=\"flex-wrap:wrap;gap:8px\">"
+                    "<input type=\"checkbox\" class=\"bm-item\" value=\"" + html_escape(entry.url) + "\" aria-label=\"Select\">"
+                    "<a class=\"entry\" href=\"" + html_escape(entry.url) + "\" style=\"flex:1;min-width:220px\">"
+                    "<div class=\"meta\"><div class=\"title\">" +
+                    html_escape(entry.title.empty() ? entry.url : entry.title) + "</div>"
+                    "<div class=\"url\">" + html_escape(entry.url) + " · <span class=\"badge\">" +
+                    html_escape(fname) + "</span>" +
+                    (entry.last_visit > 0 ? " · " + html_escape(format_visit_time(entry.last_visit)) : "") +
+                    "</div></div></a>"
+                    "<details style=\"font-size:12px\"><summary class=\"btn\" style=\"cursor:pointer\">" +
+                    html_escape(kite_tr("Edit")) + "</summary>"
+                    "<form action=\"kite://bookmarks/edit\" method=\"get\" style=\"display:flex;gap:6px;flex-wrap:wrap;margin-top:6px\">"
+                    "<input type=\"hidden\" name=\"old_url\" value=\"" + html_escape(entry.url) + "\">"
+                    "<input type=\"text\" name=\"title\" value=\"" + html_escape(entry.title) + "\" placeholder=\"Title\">"
+                    "<input type=\"url\" name=\"url\" value=\"" + html_escape(entry.url) + "\" required>"
+                    "<select name=\"folder_id\">" + folder_options(entry.folder_id) + "</select>"
+                    "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save")) + "</button></form></details>"
+                    "<a class=\"remove\" href=\"" + html_escape(remove_href("bookmarks", entry.url)) +
+                    "\" aria-label=\"Remove\">&times;</a></li>";
+        }
+        body += "</ul></div>";
+        body += R"JS(<script>
+(() => {
+  const all = document.getElementById('bm-select-all');
+  const boxes = Array.from(document.querySelectorAll('.bm-item'));
+  const delBtn = document.getElementById('bm-bulk-del-btn');
+  const movBtn = document.getElementById('bm-bulk-move-btn');
+  const delUrls = document.getElementById('bm-del-urls');
+  const movUrls = document.getElementById('bm-move-urls');
+  const cnt = document.getElementById('bm-bulk-count');
+  function sync() {
+    const sel = boxes.filter(b => b.checked).map(b => b.value);
+    const joined = sel.join('\n');
+    delUrls.value = joined;
+    movUrls.value = joined;
+    delBtn.disabled = sel.length === 0;
+    movBtn.disabled = sel.length === 0;
+    cnt.textContent = sel.length ? (sel.length + ' selected') : '';
+  }
+  boxes.forEach(b => b.addEventListener('change', sync));
+  if (all) all.addEventListener('change', () => { boxes.forEach(b => { b.checked = all.checked; }); sync(); });
+})();
+</script>)JS";
+        (void)dark;
     }
     body += "</main>";
     body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
-            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) + "</a><span>" +
+            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) +
+            "</a><a href=\"kite://downloads\">" + html_escape(kite_tr("Downloads")) + "</a><span>" +
             html_escape(kite_tr("Kite Browser")) + "</span></footer>";
     return page_shell(kite_tr("Bookmarks"), body, "content-page", false);
+}
+
+static std::string format_dl_size(gint64 bytes) {
+    if (bytes <= 0)
+        return "—";
+    const char *units[] = {"B", "KB", "MB", "GB"};
+    double v = static_cast<double>(bytes);
+    int u = 0;
+    while (v >= 1024.0 && u < 3) {
+        v /= 1024.0;
+        ++u;
+    }
+    g_autofree gchar *buf = u == 0 ? g_strdup_printf("%" G_GINT64_FORMAT " B", bytes)
+                                   : g_strdup_printf("%.1f %s", v, units[u]);
+    return buf ? buf : "";
+}
+
+static std::string downloads_page(bool incognito, const std::string &path, const gchar *query) {
+    if (incognito) {
+        return page_shell(
+            kite_tr("Downloads"),
+            topbar(true) +
+                "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+                html_escape(kite_tr("Downloads")) + "</h1></div>"
+                "<div class=\"empty-state\">" +
+                html_escape(kite_tr("Download history is managed in a regular tab.")) + "</div></main>",
+            "content-page incognito-page", true);
+    }
+
+    std::string notice;
+    gint64 id = g_ascii_strtoll(query_param(query, "id").c_str(), nullptr, 10);
+    if (path == "/open" && id > 0) {
+        if (!download_open_file(id))
+            notice = notice_box(html_escape(kite_tr("Could not open file — it may have been moved or deleted.")));
+    } else if (path == "/folder" && id > 0) {
+        if (!download_open_folder(id))
+            notice = notice_box(html_escape(kite_tr("Containing folder is no longer available.")));
+    } else if (path == "/pause" && id > 0) {
+        download_pause(id);
+        notice = notice_box(html_escape(kite_tr("Download paused.")));
+    } else if (path == "/resume" && id > 0) {
+        if (download_resume_or_retry(id, true))
+            notice = notice_box(html_escape(kite_tr("Resuming download…")));
+    } else if (path == "/retry" && id > 0) {
+        if (download_resume_or_retry(id, false))
+            notice = notice_box(html_escape(kite_tr("Retrying download…")));
+    } else if (path == "/remove" && id > 0) {
+        download_remove(id);
+        notice = notice_box(html_escape(kite_tr("Removed download entry.")));
+    } else if (path == "/clear") {
+        downloads_clear_finished();
+        notice = notice_box(html_escape(kite_tr("Cleared finished downloads.")));
+    }
+
+    std::string q = query_param(query, "q");
+    auto rows = download_db_list(q, 200);
+
+    std::string body = topbar(false);
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
+            html_escape(kite_tr("Downloads")) + "<span class=\"count\">" + std::to_string(rows.size()) +
+            "</span></h1><div class=\"page-actions\">"
+            "<a class=\"btn\" href=\"kite://downloads/clear\">" + html_escape(kite_tr("Clear finished")) + "</a>"
+            "</div></div>" + notice;
+
+    body += "<section class=\"settings-card\" style=\"margin-bottom:14px\">"
+            "<form class=\"settings-form\" action=\"kite://downloads\" method=\"get\" style=\"gap:8px\">"
+            "<input type=\"search\" name=\"q\" value=\"" + html_escape(q) + "\" placeholder=\"" +
+            html_escape(kite_tr("Search downloads by filename, URL, or path…")) + "\" style=\"flex:1\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Search")) + "</button>";
+    if (!q.empty())
+        body += "<a class=\"btn\" href=\"kite://downloads\">" + html_escape(kite_tr("Reset")) + "</a>";
+    body += "</form></section>";
+
+    if (rows.empty()) {
+        body += "<div class=\"empty-state\">" + html_escape(kite_tr("No downloads recorded yet.")) + "</div>";
+    } else {
+        for (const auto &r : rows) {
+            bool missing = download_file_missing(r.destination, r.state);
+            std::string badge_cls = missing ? "warn" : (r.state == "completed" ? "enabled" : "");
+            std::string state_label = missing ? kite_tr("Missing file")
+                                    : r.state == "completed" ? kite_tr("Completed")
+                                    : r.state == "in_progress" ? kite_tr("Downloading")
+                                    : r.state == "paused" ? kite_tr("Paused")
+                                    : r.state == "cancelled" ? kite_tr("Cancelled")
+                                                             : kite_tr("Failed");
+            gint64 size = r.total_bytes > 0 ? r.total_bytes : r.received_bytes;
+            body += "<article class=\"settings-card\" style=\"margin-bottom:10px\">"
+                    "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap\">"
+                    "<div><strong>" + html_escape(r.filename.empty() ? "download" : r.filename) + "</strong> "
+                    "<span class=\"ext-state " + badge_cls + "\">" + html_escape(state_label) + "</span></div>"
+                    "<span class=\"count\">" + html_escape(format_dl_size(size)) +
+                    (r.started_at > 0 ? " · " + html_escape(format_visit_time(r.started_at)) : "") + "</span></div>";
+            if (!r.url.empty())
+                body += "<p class=\"ext-meta\" style=\"margin:6px 0 2px;word-break:break-all\">" + html_escape(r.url) + "</p>";
+            if (!r.destination.empty())
+                body += "<p class=\"ext-meta\" style=\"margin:2px 0\"><code>" + html_escape(r.destination) + "</code></p>";
+            if (missing)
+                body += "<p class=\"ext-meta\" style=\"color:#c93b2b\">" +
+                        html_escape(kite_tr("This file was moved or deleted from disk.")) + "</p>";
+            else if (!r.error_msg.empty() && r.state != "completed")
+                body += "<p class=\"ext-meta\">" + html_escape(r.error_msg) + "</p>";
+
+            body += "<div class=\"profile-actions\" style=\"margin-top:8px\">";
+            std::string sid = std::to_string(r.id);
+            if (r.state == "in_progress") {
+                body += "<a class=\"btn\" href=\"kite://downloads/pause?id=" + sid + "\">" + html_escape(kite_tr("Pause")) + "</a>";
+            } else if (r.state == "paused") {
+                body += "<a class=\"btn primary\" href=\"kite://downloads/resume?id=" + sid + "\">" + html_escape(kite_tr("Resume")) + "</a>";
+            } else if (r.state == "completed" && !missing) {
+                body += "<a class=\"btn primary\" href=\"kite://downloads/open?id=" + sid + "\">" + html_escape(kite_tr("Open file")) + "</a>";
+            }
+            if (!r.destination.empty())
+                body += "<a class=\"btn\" href=\"kite://downloads/folder?id=" + sid + "\">" + html_escape(kite_tr("Open folder")) + "</a>";
+            if (missing || r.state == "failed" || r.state == "cancelled")
+                body += "<a class=\"btn\" href=\"kite://downloads/retry?id=" + sid + "\">" + html_escape(kite_tr("Retry")) + "</a>";
+            body += "<a class=\"btn danger\" href=\"kite://downloads/remove?id=" + sid + "\">" + html_escape(kite_tr("Remove")) + "</a>"
+                    "</div></article>";
+        }
+    }
+    body += "</main><footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
+            "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) +
+            "</a><a href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a><span>" +
+            html_escape(kite_tr("Kite Browser")) + "</span></footer>";
+    return page_shell(kite_tr("Downloads"), body, "content-page", false);
 }
 
 static std::string extension_action_href(const char *action, const std::string &id) {
@@ -2695,7 +3106,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
             chose_folder = true;
             gchar *folder = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-            installed = folder && extensions_install_from_folder(folder, &error);
+            installed = folder && extensions_install_from_folder(folder, &error, true);
             g_free(folder);
         }
         gtk_widget_destroy(dialog);
@@ -2716,18 +3127,19 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         bool installed = false;
         bool chose_file = false;
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
-            kite_tr("Choose an extension .zip archive"),
+            kite_tr("Choose a local ZIP or CRX3 package"),
             browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr, GTK_FILE_CHOOSER_ACTION_OPEN,
             kite_tr("Cancel"), GTK_RESPONSE_CANCEL, kite_tr("Install"), GTK_RESPONSE_ACCEPT, nullptr);
         GtkFileFilter *filter = gtk_file_filter_new();
-        gtk_file_filter_set_name(filter, kite_tr("Extension archives (*.zip)"));
+        gtk_file_filter_set_name(filter, kite_tr("Extension archives (*.zip, *.crx)"));
         gtk_file_filter_add_pattern(filter, "*.zip");
+        gtk_file_filter_add_pattern(filter, "*.crx");
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
         gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
         if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
             chose_file = true;
             gchar *zip_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-            installed = zip_file && extensions_install_from_zip(zip_file, &error);
+            installed = zip_file && extensions_install_from_zip(zip_file, &error, true);
             g_free(zip_file);
         }
         gtk_widget_destroy(dialog);
@@ -2743,6 +3155,13 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
         return extensions_redirect_page();
     }
 
+    if (path == "/access" || path == "/private") {
+        auto site = query_param(query, "site");
+        if ((path == "/access" && site.empty()) ||
+            !extensions_change_access(query_param(query, "id"), path == "/private" ? "" : site))
+            pending_extension_notice = "change_failed";
+        return extensions_redirect_page();
+    }
     if (path == "/options") {
         std::string id = query_param(query, "id");
         if (!id.empty())
@@ -2797,7 +3216,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             "<a class=\"btn primary\" href=\"kite://extensions/install\">" +
             html_escape(kite_tr("Install from folder")) + "</a>"
             "<a class=\"btn\" href=\"kite://extensions/install-zip\">" +
-            html_escape(kite_tr("Install from .zip")) + "</a>"
+            html_escape(kite_tr("Install ZIP / CRX3")) + "</a>"
             "<a class=\"btn\" href=\"kite://extensions/reload\">" +
             html_escape(kite_tr("Reload all")) + "</a></div></div>" +
             notice;
@@ -2881,6 +3300,19 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             if (!extension.error.empty())
                 body += "<p class=\"ext-error\">" + html_escape(extension.error) + "</p>";
 
+            if (extension.valid) {
+                body += "<details><summary>Access and diagnostics</summary><p>Reload open pages after changing access.</p>";
+                body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("private", extension.id)) +
+                        "\">" + (extension.incognito ? "Revoke private access" : "Allow in private tabs") + "</a>";
+                for (auto &site : extension.sites) {
+                    bool withheld = std::find(extension.withheld.begin(), extension.withheld.end(), site) != extension.withheld.end();
+                    auto url = extension_action_href("access", extension.id) + "&site=" + escape_query_value(site);
+                    body += "<p><a class=\"btn\" href=\"" + html_escape(url) + "\">" +
+                            (withheld ? "Allow " : "Withhold ") + html_escape(site) + "</a></p>";
+                }
+                body += "<p>Site patterns control content injection and scripting. Other matching grants still apply.</p>"
+                        "<pre>" + html_escape(extension.diagnostics) + "</pre></details>";
+            }
             body += "<div class=\"ext-actions\">";
             if (extension.enabled && extension.has_options())
                 body += "<a class=\"btn\" href=\"" + html_escape(extension_action_href("options", extension.id)) +
@@ -2903,7 +3335,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
     body += "<section class=\"panel\" style=\"margin-top:18px\"><h2>" +
             html_escape(kite_tr("Build a custom extension")) + "</h2>"
             "<p class=\"ext-note\">" +
-            html_escape(kite_tr("Create a folder containing a manifest.json plus the scripts or styles you want to inject, then choose the folder with Install from folder.")) +
+            html_escape(kite_tr("Create a folder containing a manifest.json plus the scripts or styles you want to inject, then choose Install from folder. To update, install a folder or ZIP with the same base name and review the replacement.")) +
             " <code>" + html_escape(extensions_directory()) + "</code></p>"
             "<div class=\"code\">" +
             html_escape(EXTENSION_EXAMPLE) +
@@ -2911,7 +3343,7 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             "<p class=\"ext-note\">Supported pieces include content scripts/styles, background pages or scripts, "
             "<code>chrome.runtime</code>, <code>chrome.storage</code>, <code>chrome.tabs</code>, "
             "<code>chrome.notifications</code>, <code>chrome.permissions</code>, and "
-            "<code>kite-ext://</code> package resources. Chrome Web Store <code>.crx</code> packages and the full "
+            "<code>kite-ext://</code> package resources. Local CRX3 signatures are unchecked. Store installation and the full "
             "Chrome extension surface are not available in WebKitGTK.</p></section>";
 
     body += "</main>";
@@ -2929,6 +3361,30 @@ static std::string sync_redirect_page() {
            "<title>" + html_escape(kite_tr("Sync")) + "</title>"
            "<script>window.location.replace('kite://sync');</script>"
            "</head><body></body></html>";
+}
+
+static std::string pending_settings_notice;
+
+static void refresh_all_privacy_buttons() {
+    for (auto *window : browser_windows()) {
+        WindowScope scope(window->main_window);
+        update_privacy_button(get_active_webview());
+    }
+}
+
+static std::string normalize_host_input(const std::string &raw) {
+    g_autofree gchar *copy = g_strdup(raw.c_str());
+    std::string input = copy ? g_strstrip(copy) : "";
+    if (input.empty())
+        return "";
+    if (input.rfind("http://", 0) == 0 || input.rfind("https://", 0) == 0)
+        return lower_ascii(url_host(input));
+    bool ipv6 = g_hostname_is_ip_address(input.c_str()) && input.find(':') != std::string::npos;
+    if (ipv6)
+        return lower_ascii(input);
+    if (input.find_first_of(" /?#@*\\%=") != std::string::npos || input.find(':') != std::string::npos)
+        return "";
+    return lower_ascii(url_host("http://" + input));
 }
 
 static std::string settings_redirect_page(const char *notice = "saved") {
@@ -3020,6 +3476,189 @@ static std::string settings_page(bool incognito, const std::string &path, const 
         return settings_redirect_page("performance");
     }
 
+    if (path == "/save-privacy") {
+        settings_set_tracking_protection_mode(query_param(query, "tracking_mode").c_str());
+        bool block_ads = query_param(query, "block_ads") == "1" || query_param(query, "block_ads") == "on";
+        bool strip_params = query_param(query, "strip_tracking_params") == "1" ||
+                            query_param(query, "strip_tracking_params") == "on";
+        bool https_on = query_param(query, "https_only") == "1" || query_param(query, "https_only") == "on";
+        settings_set_block_ads(block_ads);
+        settings_set_strip_tracking_params(strip_params);
+        set_https_only(https_on);
+        save_settings();
+        adblock_set_enabled(block_ads);
+        adblock_reload_filters();
+        tracking_protection_set_enabled(strip_params);
+        tracking_protection_reload();
+        refresh_all_privacy_buttons();
+        return settings_redirect_page("privacy");
+    }
+
+    if (path == "/filter-add") {
+        std::string name = query_param(query, "name");
+        std::string url = query_param(query, "url");
+        std::string out_id;
+        std::string err;
+        if (filter_list_add(name, url, out_id, err)) {
+            std::string summary, update_err;
+            adblock_update_filters_sync(summary, update_err);
+            pending_settings_notice = "Added filter list." + (summary.empty() ? "" : " " + summary);
+        } else {
+            pending_settings_notice = "Could not add filter list: " + (err.empty() ? "invalid input." : err);
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/filter-toggle") {
+        std::string id = query_param(query, "id");
+        bool en = query_param(query, "enabled") == "1";
+        if (filter_list_set_enabled(id, en)) {
+            adblock_reload_filters();
+            pending_settings_notice = en ? "Filter list enabled." : "Filter list disabled.";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/filter-remove") {
+        std::string id = query_param(query, "id");
+        if (filter_list_remove(id)) {
+            adblock_reload_filters();
+            pending_settings_notice = "Filter list removed.";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/filters-update") {
+        std::string summary, err;
+        bool ok = adblock_update_filters_sync(summary, err);
+        if (ok) {
+            pending_settings_notice = summary.empty() ? "Filter lists updated and reloaded." : summary;
+        } else {
+            pending_settings_notice =
+                (summary.empty() ? "Filter update encountered an error: " : summary + " — ") + err;
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/http-exception-add") {
+        std::string host = normalize_host_input(query_param(query, "host"));
+        if (host.empty()) {
+            pending_settings_notice = "Enter a valid hostname (for example intranet.local) to allow HTTP.";
+        } else {
+            set_http_allowed(host, true);
+            refresh_all_privacy_buttons();
+            pending_settings_notice = "Allowed plain HTTP for " + host + ".";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/http-exception-remove") {
+        std::string host = normalize_host_input(query_param(query, "host"));
+        if (!host.empty()) {
+            set_http_allowed(host, false);
+            refresh_all_privacy_buttons();
+            pending_settings_notice = "Removed HTTP exception for " + host + ".";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/save-permissions-policy") {
+        settings_set_permission_preset(query_param(query, "preset").c_str());
+        int expiry = static_cast<int>(g_ascii_strtoll(query_param(query, "expiry_hours").c_str(), nullptr, 10));
+        settings_set_permission_expiry_hours(expiry);
+        settings_prune_expired_permissions(false);
+        save_settings();
+        return settings_redirect_page("permissions");
+    }
+
+    if (path == "/permission-set") {
+        std::string type = query_param(query, "type");
+        std::string raw_origin = query_param(query, "origin");
+        std::string decision = query_param(query, "decision");
+        bool exact = query_param(query, "exact") == "1";
+        std::string origin = raw_origin;
+        if (!exact && !origin.empty()) {
+            if (origin.find("://") == std::string::npos)
+                origin = "https://" + origin;
+            std::string norm = url_origin(origin, true);
+            if (!norm.empty())
+                origin = norm;
+        }
+        if (type.empty() || origin.empty() || origin.find("://") == std::string::npos) {
+            pending_settings_notice = "Enter a valid site origin (for example https://example.com).";
+        } else {
+            if (decision == "reset")
+                settings_clear_permission_decision(type.c_str(), origin.c_str());
+            else if (decision == "allow")
+                remember_permission_decision_ex(type.c_str(), origin.c_str(), TRUE, false);
+            else if (decision == "session")
+                remember_permission_decision_ex(type.c_str(), origin.c_str(), TRUE, true);
+            else if (decision == "deny")
+                remember_permission_decision_ex(type.c_str(), origin.c_str(), FALSE, false);
+            save_settings();
+            pending_settings_notice =
+                (decision == "reset" ? "Reset " : "Updated ") + type + " permission for " + origin + ".";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/permissions-clear-all") {
+        settings_clear_all_permissions();
+        save_settings();
+        pending_settings_notice = "Reset all stored site permissions.";
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/save-clear-exit") {
+        bool master = query_param(query, "clear_on_exit") == "1" || query_param(query, "clear_on_exit") == "on";
+        settings_set_clear_on_exit(master);
+        ClearOnExitConfig cfg;
+        cfg.history = query_param(query, "cat_history") == "1" || query_param(query, "cat_history") == "on";
+        cfg.cookies = query_param(query, "cat_cookies") == "1" || query_param(query, "cat_cookies") == "on";
+        cfg.cache = query_param(query, "cat_cache") == "1" || query_param(query, "cat_cache") == "on";
+        cfg.local_storage =
+            query_param(query, "cat_local_storage") == "1" || query_param(query, "cat_local_storage") == "on";
+        cfg.downloads = query_param(query, "cat_downloads") == "1" || query_param(query, "cat_downloads") == "on";
+        cfg.session_tabs =
+            query_param(query, "cat_session_tabs") == "1" || query_param(query, "cat_session_tabs") == "on";
+        settings_set_clear_on_exit_config(cfg);
+        save_settings();
+        refresh_all_privacy_buttons();
+        return settings_redirect_page("clear_exit");
+    }
+
+    if (path == "/clear-exception-add") {
+        std::string host = normalize_host_input(query_param(query, "host"));
+        if (host.empty()) {
+            pending_settings_notice = "Enter a valid hostname (for example example.com) to keep on exit.";
+        } else {
+            settings_set_clear_exception_host(host, true);
+            save_settings();
+            pending_settings_notice = "Cookies and site storage for " + host + " will be preserved on exit.";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/clear-exception-remove") {
+        std::string host = normalize_host_input(query_param(query, "host"));
+        if (!host.empty()) {
+            settings_set_clear_exception_host(host, false);
+            save_settings();
+            pending_settings_notice = "Removed clear-on-exit exception for " + host + ".";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/open-passwords") {
+        g_idle_add(
+            +[](gpointer) -> gboolean {
+                open_password_manager(nullptr);
+                return G_SOURCE_REMOVE;
+            },
+            nullptr);
+        return settings_redirect_page("passwords");
+    }
+
     if (path == "/newtab-bg-choose") {
         GtkWidget *dialog = gtk_file_chooser_dialog_new(
             "Choose a start-page background", browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
@@ -3074,7 +3713,54 @@ static std::string settings_page(bool incognito, const std::string &path, const 
         return settings_redirect_page("default");
     }
 
-    std::string notice;
+    if (path == "/reset-section") {
+        std::string sec = query_param(query, "section");
+        if (settings_reset_section(sec.c_str())) {
+            save_settings();
+            if (sec == "appearance") {
+                apply_theme_mode(settings_theme_mode());
+                apply_appearance_settings();
+            } else if (sec == "ai" && browser().ai_webview && webkit_web_view_get_uri(browser().ai_webview)) {
+                webkit_web_view_reload(browser().ai_webview);
+            } else if (sec == "privacy") {
+                adblock_set_enabled(settings_block_ads());
+                adblock_reload_filters();
+                adblock_reload_exceptions();
+                tracking_protection_set_enabled(settings_strip_tracking_params());
+                tracking_protection_reload();
+                refresh_all_privacy_buttons();
+            }
+            return settings_redirect_page(("reset_" + sec).c_str());
+        }
+        return settings_redirect_page("saved");
+    }
+
+    std::string import_notice;
+    if (path == "/import-browser") {
+        auto detected = detect_installed_browser_profiles();
+        gint64 idx = g_ascii_strtoll(query_param(query, "idx").c_str(), nullptr, 10);
+        bool do_bm = query_param(query, "bookmarks") == "1" || query_param(query, "bookmarks") == "on";
+        bool do_hist = query_param(query, "history") == "1" || query_param(query, "history") == "on";
+        if (idx >= 0 && static_cast<size_t>(idx) < detected.size()) {
+            BrowserImportReport rep;
+            import_from_browser_profile(detected[static_cast<size_t>(idx)], do_bm, do_hist, rep);
+            refresh_bookmark_bars();
+            std::string msg = html_escape(kite_tr("Imported from")) + " <strong>" +
+                              html_escape(detected[static_cast<size_t>(idx)].browser_name) + " (" +
+                              html_escape(detected[static_cast<size_t>(idx)].profile_name) + ")</strong>: " +
+                              std::to_string(rep.bookmarks_imported) + " bookmark(s), " +
+                              std::to_string(rep.history_imported) + " history item(s)";
+            if (rep.bookmarks_skipped > 0 || rep.history_skipped > 0)
+                msg += " (" + std::to_string(rep.bookmarks_skipped + rep.history_skipped) + " skipped)";
+            if (!rep.errors.empty())
+                msg += " — " + html_escape(rep.errors.front());
+            import_notice = notice_box(msg + ".");
+        } else {
+            import_notice = notice_box(html_escape(kite_tr("Selected browser profile is no longer available.")));
+        }
+    }
+
+    std::string notice = import_notice;
     std::string notice_key = query_param(query, "notice");
     if (notice_key == "saved")
         notice = notice_box(html_escape(kite_tr("Search settings saved.")));
@@ -3087,8 +3773,22 @@ static std::string settings_page(bool incognito, const std::string &path, const 
                             html_escape(kite_tr("Open AI Chat")) + "</a>");
     else if (notice_key == "performance")
         notice = notice_box(html_escape(kite_tr("Performance settings saved.")));
-    else if (notice_key == "default")
+    else if (notice_key == "privacy")
+        notice = notice_box(html_escape(kite_tr("Tracking protection & HTTPS-Only settings applied.")));
+    else if (notice_key == "permissions")
+        notice = notice_box(html_escape(kite_tr("Permissions policy & auto-expiry settings saved.")));
+    else if (notice_key == "clear_exit")
+        notice = notice_box(html_escape(kite_tr("Clear-on-exit categories saved.")));
+    else if (notice_key == "passwords")
+        notice = notice_box(html_escape(kite_tr("Opened Password Manager.")));
+    else if (notice_key == "custom" && !pending_settings_notice.empty()) {
+        notice = notice_box(html_escape(pending_settings_notice));
+        pending_settings_notice.clear();
+    } else if (notice_key == "default")
         notice = notice_box(html_escape(kite_tr("Asked xdg-settings to make Kite the default browser. The desktop environment may ask you to confirm.")));
+    else if (notice_key.rfind("reset_", 0) == 0)
+        notice = notice_box(html_escape(kite_tr("Reset section to defaults:")) + " <strong>" +
+                            html_escape(notice_key.substr(6)) + "</strong>.");
 
     std::string current = settings_search_engine() ? settings_search_engine() : "google";
     std::string options = search_engine_options(current);
@@ -3096,8 +3796,19 @@ static std::string settings_page(bool incognito, const std::string &path, const 
     std::string body = topbar(false);
     body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\"><div class=\"page-header\"><h1>" +
             html_escape(kite_tr("Settings")) + "</h1>"
-            "<span class=\"count\">" + html_escape(kite_tr("Browser")) + "</span></div>" +
+            "<div class=\"page-actions\"><a class=\"btn\" href=\"kite://welcome\">" +
+            html_escape(kite_tr("Feature tour & shortcuts")) + "</a></div></div>" +
             notice;
+
+    // Live search bar across all settings cards and labels.
+    body += "<section class=\"settings-card\" data-no-filter=\"1\" style=\"margin-bottom:14px\">"
+            "<div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap\">"
+            "<input id=\"settings-search\" type=\"search\" placeholder=\"" +
+            html_escape(kite_tr("Search settings (theme, search engine, AI, sleep, import, privacy…)")) +
+            "\" style=\"flex:1;min-width:220px\" autocomplete=\"off\">"
+            "<span id=\"settings-search-count\" class=\"count\"></span></div></section>"
+            "<div id=\"settings-search-empty\" class=\"empty-state\" hidden>" +
+            html_escape(kite_tr("No settings match your search.")) + "</div>";
 
     std::string cur_mode = settings_theme_mode() ? settings_theme_mode() : KITE_DEFAULT_THEME_MODE;
     std::string cur_accent = settings_accent_color() ? settings_accent_color() : KITE_DEFAULT_ACCENT;
@@ -3360,16 +4071,450 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             "var p=presets[sel.value];if(!p)return;"
             "ep.value=p.endpoint;md.value=p.model;if(hint)hint.textContent=p.hint;"
             "});})();</script></section>";
+
+    // Privacy, Tracking Protection, Filter Lists & HTTPS-Only Mode
+    std::string tp_mode = settings_tracking_protection_mode() ? settings_tracking_protection_mode() : "standard";
+    auto custom_lists = filter_lists_load();
+    gint64 last_filter_update = filter_lists_last_global_update_us();
+    auto http_ex_list = http_exceptions();
+
+    body += "<section class=\"settings-card\" id=\"privacy-settings\"><h2>" +
+            html_escape(kite_tr("Tracking protection & HTTPS-Only")) + "</h2><p>" +
+            html_escape(kite_tr("Choose how aggressively Kite blocks cross-site trackers, manage custom filter lists with one-click WebKit filter compilation and hot-reload, and control HTTPS-Only exceptions.")) +
+            "</p><form action=\"kite://settings/save-privacy\" method=\"get\">"
+            "<div class=\"ai-settings-field\"><label for=\"tp-mode\">" +
+            html_escape(kite_tr("Tracking protection level")) + "</label>"
+            "<select id=\"tp-mode\" name=\"tracking_mode\">"
+            "<option value=\"standard\"" + std::string(tp_mode != "strict" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Standard (Balanced — blocks ads, 3rd-party trackers & tracking URL params)")) +
+            "</option>"
+            "<option value=\"strict\"" + std::string(tp_mode == "strict" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Strict (Stronger — blocks 1st/3rd-party trackers, sends GPC/DNT, strips <a ping> & cross-site referrers)")) +
+            "</option></select></div>"
+            "<label class=\"settings-check\" style=\"margin-top:10px\"><input type=\"checkbox\" name=\"block_ads\" value=\"1\"" +
+            std::string(settings_block_ads() ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Block ads and known tracking scripts")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"strip_tracking_params\" value=\"1\"" +
+            std::string(settings_strip_tracking_params() ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Strip tracking parameters (utm_*, fbclid, gclid…) from links")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"https_only\" value=\"1\"" +
+            std::string(https_only() ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("HTTPS-Only Mode (upgrade connections to HTTPS and warn before plain HTTP)")) +
+            "</span></label>"
+            "<div class=\"profile-actions\" style=\"margin-top:12px\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save privacy settings")) + "</button>"
+            "<a class=\"btn\" href=\"kite://sites\">" + html_escape(kite_tr("Site data dashboard")) + "</a>"
+            "</div></form>";
+
+    body += "<div style=\"margin-top:16px;padding-top:14px;border-top:1px solid var(--border)\">"
+            "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px\">"
+            "<div><strong>" + html_escape(kite_tr("Content filter lists")) + "</strong>"
+            "<span class=\"ext-meta\" style=\"margin-left:8px\">" +
+            (last_filter_update > 0
+                 ? (html_escape(kite_tr("Last updated:")) + " " + html_escape(format_visit_time(last_filter_update)))
+                 : html_escape(kite_tr("Built-in filters active"))) +
+            "</span></div>"
+            "<a class=\"btn\" href=\"kite://settings/filters-update\">" +
+            html_escape(kite_tr("Update filters now")) + "</a></div>";
+
+    if (!custom_lists.empty()) {
+        body += "<div class=\"quicklink-list\" style=\"margin-top:10px\">";
+        for (const auto &fl : custom_lists) {
+            body += "<div class=\"quicklink-row\" style=\"flex-wrap:wrap;gap:8px\">"
+                    "<span class=\"quicklink-name\"><strong>" + html_escape(fl.name) + "</strong> "
+                    "<span class=\"ext-state " + std::string(fl.enabled ? "enabled" : "disabled") + "\">" +
+                    html_escape(fl.enabled ? kite_tr("Enabled") : kite_tr("Disabled")) + "</span></span>"
+                    "<span class=\"quicklink-url\">" + html_escape(fl.url) + " · " +
+                    std::to_string(fl.rule_count) + " rules" +
+                    (fl.last_updated_us > 0 ? " · " + html_escape(format_visit_time(fl.last_updated_us)) : "") +
+                    "</span>";
+            if (!fl.last_error.empty())
+                body += "<span class=\"ext-error\" style=\"width:100%\">" + html_escape(fl.last_error) + "</span>";
+            body += "<a class=\"btn\" href=\"kite://settings/filter-toggle?id=" + escape_query_value(fl.id) +
+                    "&enabled=" + std::string(fl.enabled ? "0" : "1") + "\">" +
+                    html_escape(fl.enabled ? kite_tr("Disable") : kite_tr("Enable")) + "</a>"
+                    "<a class=\"btn danger\" href=\"kite://settings/filter-remove?id=" + escape_query_value(fl.id) +
+                    "\">" + html_escape(kite_tr("Remove")) + "</a></div>";
+        }
+        body += "</div>";
+    }
+    body += "<form class=\"settings-form wide\" action=\"kite://settings/filter-add\" method=\"get\" style=\"margin-top:10px\">"
+            "<input type=\"text\" name=\"name\" placeholder=\"" + html_escape(kite_tr("List name (e.g. EasyPrivacy)")) +
+            "\" autocomplete=\"off\">"
+            "<input type=\"text\" name=\"url\" placeholder=\"https://example.com/filters.txt or file:///path/rules.txt\" required autocomplete=\"off\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Add filter list")) + "</button></form></div>";
+
+    body += "<div style=\"margin-top:16px;padding-top:14px;border-top:1px solid var(--border)\">"
+            "<strong>" + html_escape(kite_tr("HTTPS-Only HTTP exceptions")) + "</strong>"
+            "<p class=\"ext-meta\">" +
+            html_escape(kite_tr("Hosts listed below are allowed to load over unencrypted HTTP when HTTPS-Only Mode is enabled.")) +
+            "</p>";
+    if (http_ex_list.empty()) {
+        body += "<p class=\"ext-meta\">" + html_escape(kite_tr("No plain-HTTP exceptions configured.")) + "</p>";
+    } else {
+        body += "<div class=\"quicklink-list\">";
+        for (const auto &h : http_ex_list) {
+            body += "<div class=\"quicklink-row\"><span class=\"quicklink-name\"><code>" + html_escape(h) +
+                    "</code></span><span></span><a class=\"btn danger\" href=\"kite://settings/http-exception-remove?host=" +
+                    escape_query_value(h) + "\">" + html_escape(kite_tr("Remove")) + "</a></div>";
+        }
+        body += "</div>";
+    }
+    body += "<form class=\"settings-form\" action=\"kite://settings/http-exception-add\" method=\"get\" style=\"margin-top:8px\">"
+            "<input type=\"text\" name=\"host\" placeholder=\"intranet.local\" required autocomplete=\"off\">"
+            "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Allow HTTP host")) + "</button></form>"
+            "</div></section>";
+
+    // Centralized Permissions Management, Policy Presets & Automatic Expiry
+    std::string perm_preset = settings_permission_preset() ? settings_permission_preset() : "balanced";
+    int perm_expiry = settings_permission_expiry_hours();
+    auto stored_perms = settings_list_permissions();
+    const struct { int hrs; const char *label; } expiry_choices[] = {
+        {0, "Never expire"},
+        {-1, "Expire when Kite closes (session end)"},
+        {24, "Expire after 24 hours"},
+        {168, "Expire after 7 days"},
+        {720, "Expire after 30 days"},
+    };
+    std::string expiry_opts;
+    bool matched_exp = false;
+    for (const auto &ec : expiry_choices) {
+        bool sel = (perm_expiry == ec.hrs);
+        if (sel)
+            matched_exp = true;
+        expiry_opts += "<option value=\"" + std::to_string(ec.hrs) + "\"" + (sel ? " selected" : "") + ">" +
+                       html_escape(ec.label) + "</option>";
+    }
+    if (!matched_exp) {
+        expiry_opts += "<option value=\"" + std::to_string(perm_expiry) + "\" selected>Expire after " +
+                       std::to_string(perm_expiry) + " hours</option>";
+    }
+
+    body += "<section class=\"settings-card\" id=\"permissions-settings\"><h2>" +
+            html_escape(kite_tr("Site permissions & policy presets")) + "</h2><p>" +
+            html_escape(kite_tr("Set default permission behavior for camera, microphone, geolocation, notifications, clipboard, DRM, and pointer-lock, and automatically expire old or temporary site grants.")) +
+            "</p><form action=\"kite://settings/save-permissions-policy\" method=\"get\">"
+            "<div class=\"ai-settings-grid\">"
+            "<div class=\"ai-settings-field\"><label for=\"perm-preset\">" +
+            html_escape(kite_tr("Default policy preset")) + "</label>"
+            "<select id=\"perm-preset\" name=\"preset\">"
+            "<option value=\"strict\"" + std::string(perm_preset == "strict" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Strict (Block camera, mic, location, notifications & pointer-lock by default)")) +
+            "</option>"
+            "<option value=\"balanced\"" + std::string(perm_preset == "balanced" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Balanced (Prompt per site; allow DRM & clipboard on HTTPS)")) + "</option>"
+            "<option value=\"permissive\"" + std::string(perm_preset == "permissive" ? " selected" : "") + ">" +
+            html_escape(kite_tr("Permissive (Allow notifications, clipboard & DRM on HTTPS; prompt for camera/mic/location)")) +
+            "</option></select></div>"
+            "<div class=\"ai-settings-field\"><label for=\"perm-expiry\">" +
+            html_escape(kite_tr("Automatic permission expiry")) + "</label>"
+            "<select id=\"perm-expiry\" name=\"expiry_hours\">" + expiry_opts + "</select></div></div>"
+            "<div class=\"profile-actions\" style=\"margin-top:12px\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save permission policy")) +
+            "</button>";
+    if (!stored_perms.empty()) {
+        body += "<a class=\"btn danger\" href=\"kite://settings/permissions-clear-all\">" +
+                html_escape(kite_tr("Reset all site permissions")) + "</a>";
+    }
+    body += "</div></form>";
+
+    body += "<div style=\"margin-top:16px;padding-top:14px;border-top:1px solid var(--border)\">"
+            "<strong>" + html_escape(kite_tr("Per-site permissions")) + " (" +
+            std::to_string(stored_perms.size()) + ")</strong>";
+    if (stored_perms.empty()) {
+        body += "<p class=\"ext-meta\">" + html_escape(kite_tr("No per-site permission overrides saved yet.")) + "</p>";
+    } else {
+        body += "<div class=\"quicklink-list\" style=\"margin-top:8px\">";
+        for (const auto &sp : stored_perms) {
+            std::string state_txt = sp.allow ? (sp.session_only ? "Allowed (Session)" : "Allowed") : "Blocked";
+            std::string q_base = "type=" + escape_query_value(sp.type) +
+                                 "&origin=" + escape_query_value(sp.origin) + "&exact=1";
+            body += "<div class=\"quicklink-row\" style=\"flex-wrap:wrap;gap:8px\">"
+                    "<span class=\"quicklink-name\"><strong>" + html_escape(sp.origin) + "</strong> · <code>" +
+                    html_escape(sp.type) + "</code></span>"
+                    "<span class=\"quicklink-url\"><span class=\"ext-state " +
+                    std::string(sp.allow ? "enabled" : "warn") + "\">" + html_escape(state_txt) + "</span>" +
+                    (sp.updated_at_us > 0 ? " · " + html_escape(format_visit_time(sp.updated_at_us)) : "") +
+                    "</span>"
+                    "<div style=\"display:flex;gap:6px\">"
+                    "<a class=\"btn\" href=\"kite://settings/permission-set?" + q_base + "&decision=allow\">" +
+                    html_escape(kite_tr("Allow")) + "</a>"
+                    "<a class=\"btn\" href=\"kite://settings/permission-set?" + q_base + "&decision=deny\">" +
+                    html_escape(kite_tr("Block")) + "</a>"
+                    "<a class=\"btn danger\" href=\"kite://settings/permission-set?" + q_base + "&decision=reset\">" +
+                    html_escape(kite_tr("Reset")) + "</a></div></div>";
+        }
+        body += "</div>";
+    }
+    body += "<form class=\"settings-form wide\" action=\"kite://settings/permission-set\" method=\"get\" style=\"margin-top:10px;flex-wrap:wrap;gap:8px\">"
+            "<input type=\"text\" name=\"origin\" placeholder=\"https://example.com\" required autocomplete=\"off\">"
+            "<select name=\"type\">"
+            "<option value=\"media\">Camera &amp; Microphone (media)</option>"
+            "<option value=\"geolocation\">Geolocation</option>"
+            "<option value=\"notifications\">Notifications</option>"
+            "<option value=\"clipboard\">Clipboard</option>"
+            "<option value=\"drm\">DRM / Protected Media</option>"
+            "<option value=\"device-info\">Media Device Info</option>"
+            "<option value=\"pointer-lock\">Pointer Lock</option></select>"
+            "<select name=\"decision\">"
+            "<option value=\"allow\">Allow</option>"
+            "<option value=\"session\">Allow for session</option>"
+            "<option value=\"deny\">Block</option></select>"
+            "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Set rule")) + "</button></form>"
+            "</div></section>";
+
+    // Password Manager & Autofill card
+    size_t saved_logins_count = password_vault_list().size();
+    body += "<section class=\"settings-card\" id=\"passwords-settings\"><h2>" +
+            html_escape(kite_tr("Passwords & autofill")) + "</h2><p>" +
+            html_escape(kite_tr("Credentials are stored in your desktop Secret Service keyring with support for multiple accounts per site, a cryptographically secure password generator, and Argon2id + XChaCha20-Poly1305 encrypted import/export. Autofill fills login fields while keeping form submission manual by default.")) +
+            "</p><p class=\"ext-meta\"><strong>" + std::to_string(saved_logins_count) + "</strong> " +
+            html_escape(saved_logins_count == 1 ? kite_tr("saved credential in this profile.")
+                                                : kite_tr("saved credentials in this profile.")) +
+            "</p><div class=\"profile-actions\">"
+            "<a class=\"btn primary\" href=\"kite://settings/open-passwords\">" +
+            html_escape(kite_tr("Open Password Manager…")) + "</a></div></section>";
+
+    // Clear Data on Exit & Site Exceptions card
+    ClearOnExitConfig exit_cfg = settings_clear_on_exit_config();
+    auto keep_exit_hosts = settings_clear_exception_hosts();
+    body += "<section class=\"settings-card\" id=\"clear-exit-settings\"><h2>" +
+            html_escape(kite_tr("Clear data on exit")) + "</h2><p>" +
+            html_escape(kite_tr("Automatically purge selected browsing data categories every time Kite closes, while keeping cookies and storage for explicitly whitelisted sites.")) +
+            "</p><form action=\"kite://settings/save-clear-exit\" method=\"get\">"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"clear_on_exit\" value=\"1\"" +
+            std::string(settings_clear_on_exit() ? " checked" : "") + "><span><strong>" +
+            html_escape(kite_tr("Clear selected data categories when Kite closes")) + "</strong></span></label>"
+            "<div class=\"toolbar-checks\" style=\"margin-top:10px\">"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_history\" value=\"1\"" +
+            std::string(exit_cfg.history ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Browsing history")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_cookies\" value=\"1\"" +
+            std::string(exit_cfg.cookies ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Cookies")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_cache\" value=\"1\"" +
+            std::string(exit_cfg.cache ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Cache")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_local_storage\" value=\"1\"" +
+            std::string(exit_cfg.local_storage ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Local storage & IndexedDB")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_downloads\" value=\"1\"" +
+            std::string(exit_cfg.downloads ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Downloads history")) + "</span></label>"
+            "<label class=\"settings-check\"><input type=\"checkbox\" name=\"cat_session_tabs\" value=\"1\"" +
+            std::string(exit_cfg.session_tabs ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("Open tabs & closed-tab session history")) + "</span></label>"
+            "</div><div class=\"profile-actions\" style=\"margin-top:12px\">"
+            "<button class=\"btn primary\" type=\"submit\">" +
+            html_escape(kite_tr("Save clear-on-exit settings")) + "</button>"
+            "<a class=\"btn\" href=\"kite://sites\">" + html_escape(kite_tr("Manual clear & site dashboard")) + "</a>"
+            "</div></form>"
+            "<div style=\"margin-top:16px;padding-top:14px;border-top:1px solid var(--border)\">"
+            "<strong>" + html_escape(kite_tr("Whitelisted sites (preserved on exit)")) + "</strong>"
+            "<p class=\"ext-meta\">" +
+            html_escape(kite_tr("Cookies and local storage for these hosts are kept even when Clear on exit is enabled.")) +
+            "</p>";
+    if (keep_exit_hosts.empty()) {
+        body += "<p class=\"ext-meta\">" + html_escape(kite_tr("No whitelisted sites yet.")) + "</p>";
+    } else {
+        body += "<div class=\"quicklink-list\">";
+        for (const auto &kh : keep_exit_hosts) {
+            body += "<div class=\"quicklink-row\"><span class=\"quicklink-name\"><code>" + html_escape(kh) +
+                    "</code></span><span></span><a class=\"btn danger\" href=\"kite://settings/clear-exception-remove?host=" +
+                    escape_query_value(kh) + "\">" + html_escape(kite_tr("Remove")) + "</a></div>";
+        }
+        body += "</div>";
+    }
+    body += "<form class=\"settings-form\" action=\"kite://settings/clear-exception-add\" method=\"get\" style=\"margin-top:8px\">"
+            "<input type=\"text\" name=\"host\" placeholder=\"example.com\" required autocomplete=\"off\">"
+            "<button class=\"btn\" type=\"submit\">" + html_escape(kite_tr("Keep site on exit")) + "</button></form>"
+            "</div></section>";
+
+    // Per-section Reset to defaults panel
+    body += "<section class=\"settings-card\" id=\"reset-sections\"><h2>" +
+            html_escape(kite_tr("Reset settings by section")) + "</h2><p>" +
+            html_escape(kite_tr("Restore defaults for a single section without changing your other preferences.")) +
+            "</p><div class=\"profile-actions\" style=\"flex-wrap:wrap;gap:8px\">"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=appearance\">" + html_escape(kite_tr("Reset Appearance")) + "</a>"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=search\">" + html_escape(kite_tr("Reset Search")) + "</a>"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=newtab\">" + html_escape(kite_tr("Reset Start Page")) + "</a>"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=performance\">" + html_escape(kite_tr("Reset Performance")) + "</a>"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=ai\">" + html_escape(kite_tr("Reset AI")) + "</a>"
+            "<a class=\"btn\" href=\"kite://settings/reset-section?section=privacy\">" + html_escape(kite_tr("Reset Privacy")) + "</a>"
+            "</div></section>";
+
+    // First-run / on-demand browser importer
+    auto detected_browsers = detect_installed_browser_profiles();
+    body += "<section class=\"settings-card\" id=\"browser-import\"><h2>" +
+            html_escape(kite_tr("Import from another browser")) + "</h2><p>" +
+            html_escape(kite_tr("Import bookmarks and browsing history from detected Firefox, Chrome, Chromium, Brave, or Edge profiles.")) +
+            "</p>";
+    if (detected_browsers.empty()) {
+        body += "<p class=\"ext-meta\">" +
+                html_escape(kite_tr("No other browser profiles were detected on this account. You can still import HTML bookmarks from kite://bookmarks.")) +
+                "</p>";
+    } else {
+        for (size_t i = 0; i < detected_browsers.size(); ++i) {
+            const auto &bp = detected_browsers[i];
+            body += "<form class=\"settings-form\" action=\"kite://settings/import-browser\" method=\"get\" "
+                    "style=\"flex-wrap:wrap;gap:10px;padding:8px 0;border-top:1px solid var(--border)\">"
+                    "<input type=\"hidden\" name=\"idx\" value=\"" + std::to_string(i) + "\">"
+                    "<strong style=\"min-width:180px\">" + html_escape(bp.browser_name) + " · " +
+                    html_escape(bp.profile_name) + "</strong>"
+                    "<label class=\"settings-check\"><input type=\"checkbox\" name=\"bookmarks\" value=\"1\"" +
+                    std::string(bp.has_bookmarks ? " checked" : " disabled") + "><span>Bookmarks</span></label>"
+                    "<label class=\"settings-check\"><input type=\"checkbox\" name=\"history\" value=\"1\"" +
+                    std::string(bp.has_history ? " checked" : " disabled") + "><span>History</span></label>"
+                    "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Import")) + "</button></form>";
+        }
+    }
+    body += "</section>";
+
     body += "<section class=\"settings-card\"><h2>" + html_escape(kite_tr("About the Google fallback")) + "</h2>"
             "<p>" + html_escape(kite_tr("Google sometimes treats automated WebKit browsers as suspicious and redirects a search to /sorry/. By default Kite asks before sending the blocked query to DuckDuckGo. You can stay on Google, retry once, or enable automatic retries for future blocked searches.")) + "</p></section>";
+
+    body += R"JS(<script>
+(() => {
+  const input = document.getElementById('settings-search');
+  const count = document.getElementById('settings-search-count');
+  const empty = document.getElementById('settings-search-empty');
+  const cards = Array.from(document.querySelectorAll('section.settings-card:not([data-no-filter])'));
+  if (!input) return;
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    let shown = 0;
+    for (const card of cards) {
+      const match = !q || (card.textContent || '').toLowerCase().includes(q);
+      card.hidden = !match;
+      if (match) shown++;
+    }
+    if (count) count.textContent = q ? (shown + ' / ' + cards.length + ' sections') : '';
+    if (empty) empty.hidden = shown > 0;
+  });
+})();
+</script>)JS";
     body += "</main>";
     body += "<footer class=\"page-footer\"><a href=\"kite://newtab\">" + html_escape(kite_tr("Kite start page")) +
             "</a><a href=\"kite://history\">" + html_escape(kite_tr("History")) +
             "</a><a href=\"kite://bookmarks\">" + html_escape(kite_tr("Bookmarks")) +
+            "</a><a href=\"kite://downloads\">" + html_escape(kite_tr("Downloads")) +
             "</a><a href=\"kite://profiles\">" + html_escape(kite_tr("Profiles")) +
             "</a><a href=\"kite://sync\">" + html_escape(kite_tr("Sync")) + "</a><span>" +
             html_escape(kite_tr("Kite Browser")) + "</span></footer>";
     return page_shell(kite_tr("Settings"), body, "content-page", false);
+}
+
+static std::string welcome_page(bool incognito, const std::string &path, const gchar *query) {
+    if (path == "/complete") {
+        if (!incognito) {
+            std::string theme = query_param(query, "theme_mode");
+            std::string engine = query_param(query, "engine");
+            if (!theme.empty()) {
+                apply_theme_mode(theme.c_str());
+                apply_appearance_settings();
+            }
+            if (!engine.empty())
+                settings_set_search_engine(engine.c_str());
+            if (query_param(query, "configured") == "1") {
+                std::string tp = query_param(query, "tracking_mode");
+                if (!tp.empty())
+                    settings_set_tracking_protection_mode(tp.c_str());
+                bool https_on = query_param(query, "https_only") == "1" || query_param(query, "https_only") == "on";
+                set_https_only(https_on);
+                adblock_reload_filters();
+                tracking_protection_reload();
+                refresh_all_privacy_buttons();
+            }
+            settings_set_onboarding_completed(true);
+            save_settings();
+        }
+        return "<!DOCTYPE html><html lang=\"" + html_escape(kite_html_lang()) + "\"><head><meta charset=\"utf-8\">"
+               "<meta http-equiv=\"refresh\" content=\"0; url=kite://newtab\">"
+               "<script>window.location.replace('kite://newtab');</script></head><body></body></html>";
+    }
+
+    std::string notice;
+    if (path == "/import" && !incognito) {
+        auto detected = detect_installed_browser_profiles();
+        gint64 idx = g_ascii_strtoll(query_param(query, "idx").c_str(), nullptr, 10);
+        if (idx >= 0 && static_cast<size_t>(idx) < detected.size()) {
+            BrowserImportReport rep;
+            import_from_browser_profile(detected[static_cast<size_t>(idx)], true, true, rep);
+            refresh_bookmark_bars();
+            notice = notice_box(html_escape(kite_tr("Imported")) + " " +
+                                std::to_string(rep.bookmarks_imported) + " bookmark(s) &amp; " +
+                                std::to_string(rep.history_imported) + " history item(s) from " +
+                                html_escape(detected[static_cast<size_t>(idx)].browser_name) + ".");
+        }
+    }
+
+    auto detected = detect_installed_browser_profiles();
+    std::string cur_mode = settings_theme_mode() ? settings_theme_mode() : KITE_DEFAULT_THEME_MODE;
+    std::string cur_eng = settings_search_engine() ? settings_search_engine() : "google";
+
+    std::string body = topbar(incognito);
+    body += "<main id=\"main-content\" tabindex=\"-1\" class=\"content\">"
+            "<div class=\"page-header\"><h1>" + html_escape(kite_tr("Welcome to Kite Browser")) + "</h1>"
+            "<div class=\"page-actions\"><a class=\"btn\" href=\"kite://welcome/complete\">" +
+            html_escape(kite_tr("Skip tour")) + "</a></div></div>" + notice;
+
+    body += "<section class=\"settings-card\"><h2>1. " + html_escape(kite_tr("Essential shortcuts & features")) + "</h2>"
+            "<div class=\"ai-settings-grid\">"
+            "<div><strong>Ctrl+K</strong> — Command Palette &amp; quick search</div>"
+            "<div><strong>Ctrl+Shift+A</strong> — Visual Tab Overview with live previews</div>"
+            "<div><strong>Ctrl+Shift+U</strong> — Duplicate current tab</div>"
+            "<div><strong>Ctrl+Shift+N</strong> — Restore closed window</div>"
+            "<div><strong>F8</strong> — Reader Mode (Markdown/PDF export &amp; highlights)</div>"
+            "<div><strong>Ctrl+\\</strong> — Side-by-side Split View</div>"
+            "<div><strong>Ctrl+J</strong> — Persistent Downloads manager</div>"
+            "<div><strong>Ctrl+Shift+M</strong> — Save active page as PDF</div>"
+            "<div><strong>Ctrl+Shift+L</strong> — AI Assistant sidebar</div>"
+            "<div><strong>F9</strong> — Toggle Dark Mode</div>"
+            "</div></section>";
+
+    body += "<section class=\"settings-card\"><h2>2. " + html_escape(kite_tr("Bring your bookmarks & history")) + "</h2>";
+    if (detected.empty()) {
+        body += "<p>" + html_escape(kite_tr("No Firefox, Chrome, Chromium, Brave, or Edge profiles were found automatically. You can import HTML bookmarks anytime in kite://bookmarks.")) + "</p>";
+    } else {
+        body += "<p>" + html_escape(kite_tr("One-click import from browsers detected on this machine:")) + "</p><div class=\"profile-actions\" style=\"flex-wrap:wrap;gap:8px\">";
+        for (size_t i = 0; i < detected.size(); ++i) {
+            body += "<a class=\"btn\" href=\"kite://welcome/import?idx=" + std::to_string(i) + "\">" +
+                    html_escape(kite_tr("Import from")) + " " + html_escape(detected[i].browser_name) + " (" +
+                    html_escape(detected[i].profile_name) + ")</a>";
+        }
+        body += "</div>";
+    }
+    body += "</section>";
+
+    std::string cur_tp = settings_tracking_protection_mode() ? settings_tracking_protection_mode() : "standard";
+    body += "<section class=\"settings-card\"><h2>3. " + html_escape(kite_tr("Choose your defaults")) + "</h2>"
+            "<form action=\"kite://welcome/complete\" method=\"get\">"
+            "<input type=\"hidden\" name=\"configured\" value=\"1\">"
+            "<div class=\"ai-settings-grid\">"
+            "<div class=\"ai-settings-field\"><label for=\"w-theme\">" + html_escape(kite_tr("Theme")) + "</label>"
+            "<select id=\"w-theme\" name=\"theme_mode\">"
+            "<option value=\"light\"" + std::string(cur_mode == "light" ? " selected" : "") + ">Light</option>"
+            "<option value=\"dark\"" + std::string(cur_mode == "dark" ? " selected" : "") + ">Dark</option>"
+            "<option value=\"system\"" + std::string(cur_mode == "system" ? " selected" : "") + ">System</option>"
+            "</select></div>"
+            "<div class=\"ai-settings-field\"><label for=\"w-engine\">" + html_escape(kite_tr("Search engine")) + "</label>"
+            "<select id=\"w-engine\" name=\"engine\">" + search_engine_options(cur_eng) + "</select></div>"
+            "<div class=\"ai-settings-field\"><label for=\"w-tp\">" + html_escape(kite_tr("Tracking protection")) + "</label>"
+            "<select id=\"w-tp\" name=\"tracking_mode\">"
+            "<option value=\"standard\"" + std::string(cur_tp != "strict" ? " selected" : "") + ">Standard (Balanced)</option>"
+            "<option value=\"strict\"" + std::string(cur_tp == "strict" ? " selected" : "") + ">Strict (Stronger privacy &amp; GPC)</option>"
+            "</select></div>"
+            "</div>"
+            "<label class=\"settings-check\" style=\"margin-top:12px\"><input type=\"checkbox\" name=\"https_only\" value=\"1\"" +
+            std::string(https_only() ? " checked" : "") + "><span>" +
+            html_escape(kite_tr("HTTPS-Only Mode (Recommended — upgrade sites to HTTPS and warn before plain HTTP)")) +
+            "</span></label>"
+            "<div class=\"profile-actions\" style=\"margin-top:14px\">"
+            "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Start browsing")) + "</button>"
+            "<a class=\"btn\" href=\"kite://settings\">" + html_escape(kite_tr("All settings")) + "</a>"
+            "</div></form></section></main>";
+
+    return page_shell(kite_tr("Welcome to Kite"), body, "content-page", incognito);
 }
 
 static std::string profiles_page(bool incognito, const std::string &path, const gchar *query) {
@@ -3547,6 +4692,15 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
         bool on_startup = query_param(query, "on_startup") == "1" || query_param(query, "on_startup") == "on";
         bool include_settings =
             query_param(query, "sync_settings") == "1" || query_param(query, "sync_settings") == "on";
+        if (folder.find("://") != std::string::npos) {
+            g_autoptr(GUri) location = g_uri_parse(folder.c_str(), G_URI_FLAGS_NONE, nullptr);
+            if (!location || folder.rfind("davs://", 0) != 0 || !g_uri_get_host(location) ||
+                g_uri_get_userinfo(location) || g_uri_get_query(location) || g_uri_get_fragment(location))
+                return page_shell("Sync", topbar(false) + notice_box("Use a folder or davs://host/path without credentials.") +
+                                  "<a href='kite://sync'>Back to sync</a>", "content-page", false);
+        }
+        for (auto name : {"bookmarks", "pins", "history"})
+            set_sync_category(name, query_param(query, name) == "1");
         settings_set_sync_folder(folder.c_str());
         settings_set_sync_on_startup(on_startup);
         settings_set_sync_settings(include_settings);
@@ -3598,7 +4752,6 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
         if (!folder || !*folder) {
             notice = notice_box(html_escape(kite_tr("Choose a sync folder first.")));
         } else {
-            g_mkdir_with_parents(folder, 0700);
             gchar *path_out = g_build_filename(folder, sync_file_name(), nullptr);
             std::string error;
             if (interactive_sync(nullptr, error)) {
@@ -3627,13 +4780,22 @@ static std::string sync_page(bool incognito, const std::string &path, const gcha
             "<p>Kite writes <code>" +
             html_escape(sync_file_name()) +
             "</code> into a folder you control. Review conflicting titles and deletions before merging. Kite keeps newest history visits "
-            "and the five-pin limit.</p>"
+            "and the five-pin limit.</p><p>For WebDAV or Nextcloud, use an existing folder such as "
+            "<code>davs://cloud.example/remote.php/dav/files/user/Kite</code>. GVfs prompts for credentials.</p>"
             "<form action=\"kite://sync/save\" method=\"get\">"
             "<div class=\"settings-form\">"
-            "<input type=\"text\" name=\"folder\" value=\"" +
+            "<input aria-label='Sync folder or WebDAV address' type=\"text\" name=\"folder\" value=\"" +
             html_escape(folder) +
             "\" placeholder=\"/path/to/shared/folder\" autocomplete=\"off\">"
             "<button class=\"btn primary\" type=\"submit\">" + html_escape(kite_tr("Save")) + "</button></div>"
+            "<fieldset><legend>Sync categories</legend>";
+    for (auto name : {"bookmarks", "pins", "history"}) {
+        body += "<label class='settings-check'><input type='checkbox' name='" + std::string(name) +
+                "' value='1'" + (sync_category(name) ? " checked" : "") + "> " +
+                html_escape(kite_tr(g_str_equal(name, "pins") ? "Pinned links" :
+                                    g_str_equal(name, "history") ? "History" : "Bookmarks")) + "</label>";
+    }
+    body += "</fieldset>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"on_startup\" value=\"1\"" +
             std::string(settings_sync_on_startup() ? " checked" : "") +
             "> " + html_escape(kite_tr("Sync on startup")) + "</label>"
@@ -3682,7 +4844,35 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
     }
 
     std::string notice;
-    if (path == "/clear") {
+    if (path == "/permission") {
+        std::string type = query_param(query, "type");
+        std::string origin = query_param(query, "origin");
+        std::string decision = query_param(query, "decision");
+        if (!type.empty() && !origin.empty()) {
+            if (decision == "reset")
+                settings_clear_permission_decision(type.c_str(), origin.c_str());
+            else if (decision == "allow")
+                remember_permission_decision_ex(type.c_str(), origin.c_str(), TRUE, false);
+            else if (decision == "deny")
+                remember_permission_decision_ex(type.c_str(), origin.c_str(), FALSE, false);
+            save_settings();
+            notice = notice_box(html_escape((decision == "reset" ? "Reset " : "Updated ") + type +
+                                            " permission for ") +
+                                "<strong>" + html_escape(origin) + "</strong>.");
+        }
+    } else if (path == "/toggle-keep") {
+        std::string host = normalize_host_input(query_param(query, "host"));
+        bool keep = query_param(query, "keep") == "1";
+        if (!host.empty()) {
+            settings_set_clear_exception_host(host, keep);
+            save_settings();
+            notice = notice_box(
+                keep ? (html_escape(kite_tr("Whitelisted")) + " <strong>" + html_escape(host) + "</strong> — " +
+                        html_escape(kite_tr("its cookies and storage will be preserved on exit.")))
+                     : (html_escape(kite_tr("Removed clear-on-exit exception for")) + " <strong>" +
+                        html_escape(host) + "</strong>."));
+        }
+    } else if (path == "/clear") {
         SiteClearOptions opts;
         opts.host = query_param(query, "host");
         opts.range = site_clear_range_from_string(query_param(query, "range"));
@@ -3700,6 +4890,8 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
             if (!res.ok) {
                 notice = notice_box(html_escape(kite_tr("Could not clear all site data:")) + " " +
                                     html_escape(res.error.empty() ? kite_tr("unknown error") : res.error));
+            } else if (!res.summary.empty()) {
+                notice = notice_box(html_escape(res.summary));
             } else if (!opts.host.empty()) {
                 notice = notice_box(html_escape(kite_tr("Cleared site data for")) + " <strong>" +
                                     html_escape(opts.host) + "</strong>.");
@@ -3743,7 +4935,10 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
             html_escape(kite_tr("Zoom levels")) + "</span></label>"
             "<label class=\"settings-check\"><input type=\"checkbox\" name=\"exceptions\" value=\"1\"><span>" +
             html_escape(kite_tr("Content exceptions")) + "</span></label>"
-            "</div></form></section>";
+            "</div>"
+            "<p class=\"ext-meta\" id=\"clear-summary-preview\" style=\"margin-top:8px\">" +
+            html_escape(kite_tr("Will clear: Cookies, Storage & Cache across all sites (All time).")) +
+            "</p></form></section>";
 
     if (entries.empty()) {
         body += "<div class=\"empty-state\">" +
@@ -3770,11 +4965,15 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
                 }
                 body += "</div>";
             }
-            body += "</div><form class=\"site-clear-one\" action=\"kite://sites/clear\" method=\"get\">"
+            body += "</div><div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap\">"
+                    "<a class=\"btn\" href=\"kite://sites/toggle-keep?host=" + escape_query_value(entry.host) +
+                    "&keep=" + std::string(entry.keep_on_exit ? "0" : "1") + "\">" +
+                    html_escape(entry.keep_on_exit ? kite_tr("Kept on exit ✓") : kite_tr("Keep on exit")) + "</a>"
+                    "<form class=\"site-clear-one\" action=\"kite://sites/clear\" method=\"get\">"
                     "<input type=\"hidden\" name=\"host\" value=\"" + html_escape(entry.host) + "\">"
                     "<input type=\"hidden\" name=\"all\" value=\"1\">"
                     "<button class=\"btn danger clear-site-btn\" type=\"submit\">" +
-                    html_escape(kite_tr("Clear site")) + "</button></form></div>";
+                    html_escape(kite_tr("Clear site")) + "</button></form></div></div>";
 
             body += "<div class=\"site-meta-grid\">";
 
@@ -3819,8 +5018,16 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
             } else {
                 body += "<div class=\"site-pills\">";
                 for (const auto &perm : entry.permissions) {
+                    std::string q_perm = "type=" + escape_query_value(perm.type) +
+                                         "&origin=" + escape_query_value(perm.origin);
                     body += "<span class=\"site-pill\">" + html_escape(perm.type) + ": " +
-                            html_escape(perm.allow ? kite_tr("allow") : kite_tr("deny")) + "</span>";
+                            html_escape(perm.allow ? kite_tr("allow") : kite_tr("deny")) +
+                            (perm.session_only ? " (session)" : "") + " · "
+                            "<a href=\"kite://sites/permission?" + q_perm + "&decision=" +
+                            std::string(perm.allow ? "deny" : "allow") + "\">" +
+                            html_escape(perm.allow ? kite_tr("block") : kite_tr("allow")) + "</a> · "
+                            "<a href=\"kite://sites/permission?" + q_perm + "&decision=reset\">" +
+                            html_escape(kite_tr("reset")) + "</a></span>";
                 }
                 body += "</div>";
             }
@@ -3856,6 +5063,8 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
                 ex_labels.push_back(kite_tr("JavaScript off"));
             if (entry.images_disabled)
                 ex_labels.push_back(kite_tr("Images off"));
+            if (entry.keep_on_exit)
+                ex_labels.push_back(kite_tr("Preserved on exit"));
             if (ex_labels.empty()) {
                 body += html_escape(kite_tr("None"));
             } else {
@@ -3888,6 +5097,25 @@ static std::string sites_page(bool incognito, const std::string &path, const gch
 })();
 </script>)JS";
     }
+
+    body += R"JS(<script>
+(() => {
+  const form = document.getElementById('site-clear-form');
+  const range = document.getElementById('clear-range');
+  const preview = document.getElementById('clear-summary-preview');
+  if (!form || !range || !preview) return;
+  const update = () => {
+    const selected = Array.from(form.querySelectorAll('input[type="checkbox"]:checked'))
+      .map(cb => (cb.parentElement ? cb.parentElement.textContent.trim() : cb.name));
+    const rText = range.options[range.selectedIndex] ? range.options[range.selectedIndex].text : 'All time';
+    preview.textContent = selected.length
+      ? ('Will clear: ' + selected.join(', ') + ' across all sites (' + rText + ').')
+      : 'Select at least one category to clear.';
+  };
+  form.addEventListener('change', update);
+  update();
+})();
+</script>)JS";
 
     body += "</main><footer class=\"page-footer\">"
             "<a href=\"kite://settings\">" + html_escape(kite_tr("Settings")) + "</a>"
@@ -3960,10 +5188,11 @@ static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar 
                 "<div class=\"ai-history-head\"><span>" + html_escape(kite_tr("Saved conversations")) + "</span>"
                 "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-history-close\">" +
                 html_escape(kite_tr("Close")) + "</button></div>"
+                "<input id='chat-search' type='search' aria-label='Search saved conversations' placeholder='Search titles and messages'>"
                 "<div class=\"ai-history-list\" id=\"ai-history-list\"></div></div>";
     }
 
-    body += "<div class=\"ai-messages\" id=\"ai-messages\">"
+    body += "<div class=\"ai-messages\" id=\"ai-messages\" role='log' aria-label='Chat messages' >"
             "<div class=\"ai-empty\" id=\"ai-empty\">"
             "<h2>" + html_escape(kite_tr("Ask Kite AI")) + "</h2>"
             "<p>" +
@@ -3993,7 +5222,29 @@ static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar 
             html_escape(kite_tr("Remove")) + "</button>"
             "</div>";
 
-    body += "<div class=\"ai-composer-wrap\">"
+    body += R"HTML(
+<dialog id="context-preview" aria-labelledby="preview-title" style="max-width:90%;color:inherit;background:var(--bg)">
+  <h2 id="preview-title">Review page context</h2>
+  <p id="preview-provider"></p>
+  <pre tabindex="0" style="max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+  <button class="btn" id="preview-cancel" autofocus>Cancel</button>
+  <button class="btn primary" id="preview-send">Send with context</button>
+</dialog>
+<div class="ai-composer-wrap">
+  <div class="ai-page-actions" style="flex-wrap:wrap">
+    <select aria-label="Prompt templates" id="templates" class="btn ai-btn-sm">
+      <option value="">Templates</option>
+      <option>Explain this step by step with an example.</option>
+      <option>Compare the alternatives and list trade-offs.</option>
+      <option>Extract the main claims and supporting evidence.</option>
+      <option>Review this code for bugs and suggest tests.</option>
+    </select>
+    <button class="btn ai-btn-sm" type="button" id="discover">Find models</button>
+    <select hidden class="btn ai-btn-sm" id="model-choice" aria-label="Available models"></select>
+    <button class="btn ai-btn-sm" type="button" id="export-chat">Export chat</button>
+    <span role="status" id="ai-status"></span>
+  </div>
+)HTML"
             "<div class=\"ai-page-actions\">"
             "<button type=\"button\" class=\"btn ai-btn-sm\" id=\"ai-summarize-btn\">" +
             html_escape(kite_tr("Summarize page")) + "</button>"
@@ -4001,7 +5252,7 @@ static std::string ai_page(WebKitWebView *web_view, bool incognito, const gchar 
             html_escape(kite_tr("Ask about page")) + "</button>"
             "</div>"
             "<form class=\"ai-composer\" id=\"ai-form\">"
-            "<textarea id=\"ai-input\" rows=\"1\" placeholder=\"" +
+            "<textarea aria-label='Message Kite AI' id=\"ai-input\" rows=\"1\" placeholder=\"" +
             html_escape(kite_tr("Message Kite AI… (Enter to send, Shift+Enter for newline)")) + "\"></textarea>"
             "<button type=\"submit\" class=\"btn primary ai-btn-sm\" id=\"ai-send\">" +
             html_escape(kite_tr("Send")) + "</button>"
@@ -4355,9 +5606,47 @@ function buildPayloadMessages() {
   return msgs;
 }
 
-function sendMessage(text, isRetry) {
+const preview = document.getElementById('context-preview');
+const statusEl = document.getElementById('ai-status');
+const modelsEl = document.getElementById('model-choice');
+document.getElementById('templates').onchange = e => {
+  if (!e.target.value) return;
+  inputEl.value = e.target.value + '\n' + inputEl.value;
+  e.target.selectedIndex = 0;
+  autoResizeInput();
+  inputEl.focus();
+};
+document.getElementById('discover').onclick = () => {
+  statusEl.textContent = 'Looking for models…';
+  modelsEl.hidden = true;
+  postNative({action:'discover'});
+};
+modelsEl.onchange = () => {
+  if (modelsEl.value) postNative({action:'set_model', model:modelsEl.value});
+};
+document.getElementById('export-chat').onclick = () => {
+  if (!history.length) { statusEl.textContent = 'Start a conversation first.'; return; }
+  postNative({action:'export_chat', content:JSON.stringify(history, null, 2)});
+};
+const searchEl = document.getElementById('chat-search');
+if (searchEl) searchEl.oninput = () => postNative({action:'history_list', query:searchEl.value});
+document.getElementById('preview-cancel').onclick = () => preview.close();
+function sendMessage(text, isRetry, approvedContext) {
   const prompt = (text || '').trim();
   if (!prompt) return;
+  if (attachedContext && approvedContext !== attachedContext) {
+    const snapshot = attachedContext;
+    preview.querySelector('pre').textContent = buildPayloadMessages()[1].content;
+    document.getElementById('preview-provider').textContent = 'Send to ' + modelPillEl.textContent + '?';
+    if (!isRetry) { inputEl.value = prompt; autoResizeInput(); }
+    document.getElementById('preview-send').onclick = () => {
+      preview.close();
+      if (!isRetry) { inputEl.value = ''; autoResizeInput(); }
+      sendMessage(prompt, isRetry, snapshot);
+    };
+    if (!preview.open) preview.showModal();
+    return;
+  }
   if (streaming) cancelStream();
 
   lastUserPrompt = prompt;
@@ -4479,6 +5768,15 @@ window.__kiteAiOnEvent = function (ev) {
     return;
   }
 
+  if (ev.requestId === 'discover') {
+    const models = ev.models || [];
+    modelsEl.replaceChildren(new Option('Choose model', ''));
+    for (const model of models) modelsEl.add(new Option(model, model));
+    modelsEl.hidden = !models.length;
+    statusEl.textContent = models.length ? '' : 'No models found. Check the endpoint and API key.';
+    return;
+  }
+  if (ev.type === 'export_result') { statusEl.textContent = ev.message; return; }
   if (ev.type === 'model_updated') {
     if (modelPillEl && ev.model) modelPillEl.textContent = PROVIDER_ID + ' · ' + ev.model;
     return;
@@ -4491,6 +5789,8 @@ window.__kiteAiOnEvent = function (ev) {
 
   if (ev.type === 'history_loaded') {
     if (streaming) cancelStream();
+    attachedContext = null;
+    updateContextBar();
     currentChatId = ev.id || '';
     history = [];
     Array.from(messagesEl.children).forEach(child => {
@@ -4630,10 +5930,16 @@ if (fontBtn) {
 }
 
 if (historyBtn && historyDrawer) {
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !preview.open && !historyDrawer.hidden) {
+      historyDrawer.hidden = true;
+      historyBtn.focus();
+    }
+  });
   historyBtn.addEventListener('click', () => {
     const open = historyDrawer.hidden;
     historyDrawer.hidden = !open;
-    if (open) postNative({ action: 'history_list' });
+    if (open) { searchEl.focus(); postNative({action:'history_list', query:searchEl.value}); }
   });
 }
 if (historyCloseBtn && historyDrawer) {
@@ -4733,8 +6039,24 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
     std::string html;
     if (host_name.empty() || host_name == "newtab")
         html = newtab_page(incognito, web_view && g_object_get_data(G_OBJECT(web_view), "container"), path_name, query);
-    else if (host_name == "flash")
-        html = page_shell(kite_tr("Flash games"), topbar(incognito) + flash_player_content(), "content-page", incognito);
+    else if (host_name == "diagnostics") {
+        auto kind = kite_detect_current_install_kind();
+        std::string body = topbar(incognito) + "<main id='main-content' tabindex='-1' class='content'>"
+            "<h1>Diagnostics</h1><section class='settings-card'><h2>Kite " KITE_VERSION "</h2><p>Package · " +
+            html_escape(kite_install_kind_name(kind)) + "</p><p>WebKitGTK " +
+            std::to_string(webkit_get_major_version()) + "." + std::to_string(webkit_get_minor_version()) + "." +
+            std::to_string(webkit_get_micro_version()) + "</p><p>GTK " + std::to_string(gtk_get_major_version()) +
+            "." + std::to_string(gtk_get_minor_version()) + "." + std::to_string(gtk_get_micro_version()) +
+            "</p><p>Language · " + html_escape(kite_html_lang()) + "</p><p>Ruffle 0.9.0-nightly.2026.12.23</p>"
+            "<p>Mode · " + (incognito ? "Private" : profile_is_guest() ? "Guest" : "Regular") + "</p></section>"
+            "<section class='settings-card'><h2>Updates</h2><p>Tools → Check for updates</p><p style='white-space:pre-wrap;overflow-wrap:anywhere'>" +
+            html_escape(kite_update_install_guidance(kind, {})) + "</p></section></main>";
+        html = page_shell("Diagnostics", body, "content-page", incognito);
+    } else if (host_name == "flash") {
+        if (!incognito && path_name == "/clear") flash_clear_sites();
+        std::string reset = incognito ? "" : "<footer class='page-footer'><a href=\"kite://flash/clear\">Reset Flash site permissions</a></footer>";
+        html = page_shell(kite_tr("Flash games"), topbar(incognito) + flash_player_content() + reset, "content-page", incognito);
+    }
     else if (host_name == "reading") {
         // Keep escaped separators in the article URL until query_param decodes it.
         const char *raw = g_strstr_len(uri, -1, "?");
@@ -4743,6 +6065,8 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
         html = history_page(incognito, path_name, query);
     else if (host_name == "bookmarks")
         html = bookmarks_page(incognito, path_name, query);
+    else if (host_name == "downloads")
+        html = downloads_page(incognito, path_name, query);
     else if (host_name == "extensions")
         html = extensions_page(incognito, path_name, query);
     else if (host_name == "profiles")
@@ -4753,6 +6077,8 @@ static void on_kite_request(WebKitURISchemeRequest *request, gpointer user_data)
         html = settings_page(incognito, path_name, query);
     else if (host_name == "sites")
         html = sites_page(incognito, path_name, query);
+    else if (host_name == "welcome")
+        html = welcome_page(incognito, path_name, query);
     else if (host_name == "ai")
         html = ai_page(web_view, incognito, query);
     else

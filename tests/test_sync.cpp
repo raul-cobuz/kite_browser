@@ -367,6 +367,16 @@ int main() {
         if (entry.url == "https://conflict.test/")
             accepted = entry.title == "Incoming";
     check(accepted, "incoming title saved");
+    SyncOptions partial;
+    partial.bookmarks = false;
+    partial.history = false;
+    const char *partial_remote = R"({"bookmarks":[{"url":"https://remote.test/","title":"Remote"}],"deleted":[{"kind":"bookmark","url":"https://conflict.test/","deleted_at":4102444800}]})";
+    check(g_file_set_contents(sync_path, partial_remote, -1, nullptr), "prepare selective sync");
+    check(sync_folder(folder, false, &result, &sync_error, partial), "selective sync");
+    check(!bookmark_exists("https://remote.test/") && bookmark_exists("https://conflict.test/"), "skip excluded rows and deletions");
+    g_autofree char *snapshot = nullptr;
+    check(g_file_get_contents(sync_path, &snapshot, nullptr, nullptr) && strstr(snapshot, "remote.test") &&
+          strstr(snapshot, "4102444800") && !strstr(snapshot, "Incoming"), "preserve excluded remote content");
 
     save_settings();
     // Inject secrets into settings.ini to verify exclusion and redaction during backup.

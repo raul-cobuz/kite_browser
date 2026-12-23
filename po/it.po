@@ -1,0 +1,288 @@
+# it translations for Kite Browser package.
+# Copyright (C) 2026 Kite Browser Contributors
+# This file is distributed under the same license as the Kite Browser package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: Kite Browser 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-22 16:19+0200\n"
+"PO-Revision-Date: 2026-12-22 16:19+0200\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Secure connection"
+msgstr "Connessione sicura"
+
+msgid "Connection is not secure"
+msgstr "La connessione non è sicura"
+
+msgid "Local file"
+msgstr "File locale"
+
+msgid "Kite page"
+msgstr "Pagina Kite"
+
+msgid "Bookmark"
+msgstr "Segnalibro"
+
+msgid "Bookmark this page (Ctrl+D)"
+msgstr "Aggiungi ai segnalibri (Ctrl+D)"
+
+msgid "Address and search bar"
+msgstr "Barra degli indirizzi e di ricerca"
+
+msgid "Search with %s or type a URL"
+msgstr "Cerca con %s o digita un URL"
+
+msgid "Split view"
+msgstr "Vista divisa"
+
+msgid "AI sidebar"
+msgstr "Barra laterale IA"
+
+msgid "Go (Enter)"
+msgstr "Vai (Invio)"
+
+msgid "Stop loading"
+msgstr "Interrompi caricamento"
+
+msgid "Reload"
+msgstr "Ricarica"
+
+msgid "Kite Browser"
+msgstr "Browser Kite"
+
+msgid "Shortcuts and gestures"
+msgstr "Scorciatoie e gesti"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Defaults"
+msgstr "Valori predefiniti"
+
+msgid "Save"
+msgstr "Salva"
+
+msgid "Disabled"
+msgstr "Disattivato"
+
+msgid "Current version"
+msgstr "Versione corrente"
+
+msgid "Install type"
+msgstr "Tipo di installazione"
+
+msgid "Update available"
+msgstr "Aggiornamento disponibile"
+
+msgid "Latest version"
+msgstr "Ultima versione"
+
+msgid "Download"
+msgstr "Scarica"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Print…"
+msgstr "Stampa…"
+
+msgid "New window"
+msgstr "Nuova finestra"
+
+msgid "New container tab"
+msgstr "Nuova scheda isolata"
+
+msgid "Reading list"
+msgstr "Elenco di lettura"
+
+msgid "Check for updates…"
+msgstr "Controlla aggiornamenti…"
+
+msgid "Back"
+msgstr "Indietro"
+
+msgid "Forward"
+msgstr "Avanti"
+
+msgid "Home"
+msgstr "Pagina iniziale"
+
+msgid "New tab (Ctrl+T)"
+msgstr "Nuova scheda (Ctrl+T)"
+
+msgid "Extensions"
+msgstr "Estensioni"
+
+msgid "Browser tools"
+msgstr "Strumenti del browser"
+
+msgid "Go back one page"
+msgstr "Indietro di una pagina"
+
+msgid "Go forward one page"
+msgstr "Avanti di una pagina"
+
+msgid "Reload current page"
+msgstr "Ricarica la pagina corrente"
+
+msgid "Open home page"
+msgstr "Apri pagina iniziale"
+
+msgid "New tab"
+msgstr "Nuova scheda"
+
+msgid "Open a new tab (Ctrl+T)"
+msgstr "Apri una nuova scheda (Ctrl+T)"
+
+msgid "Profiles"
+msgstr "Profili"
+
+msgid "Open browser tools menu"
+msgstr "Apri il menu degli strumenti"
+
+msgid "Downloads"
+msgstr "Download"
+
+msgid "Close find bar"
+msgstr "Chiudi barra di ricerca"
+
+msgid "History"
+msgstr "Cronologia"
+
+msgid "Bookmarks"
+msgstr "Segnalibri"
+
+msgid "Sync"
+msgstr "Sincronizzazione"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Search or type a URL"
+msgstr "Cerca o digita un URL"
+
+msgid "Remove"
+msgstr "Rimuovi"
+
+msgid "Delete"
+msgstr "Elimina"
+
+msgid "Enable"
+msgstr "Attiva"
+
+msgid "Disable"
+msgstr "Disattiva"
+
+msgid "Sync now"
+msgstr "Sincronizza ora"
+
+msgid "Export only"
+msgstr "Solo esportazione"
+
+msgid "Shared folder"
+msgstr "Cartella condivisa"
+
+msgid "Sync on startup"
+msgstr "Sincronizza all’avvio"
+
+msgid "Include selected settings"
+msgstr "Includi impostazioni selezionate"
+
+msgid "Passphrase encryption"
+msgstr "Cifratura con frase segreta"
+
+msgid "Encrypt and sync"
+msgstr "Cifra e sincronizza"
+
+msgid "What syncs"
+msgstr "Cosa viene sincronizzato"
+
+msgid "Saved chats"
+msgstr "Chat salvate"
+
+msgid "New"
+msgstr "Nuovo"
+
+msgid "Open in full tab"
+msgstr "Apri in una scheda"
+
+msgid "Tab"
+msgstr "Scheda"
+
+msgid "AI settings"
+msgstr "Impostazioni IA"
+
+msgid "Close sidebar"
+msgstr "Chiudi barra laterale"
+
+msgid "Saved conversations"
+msgstr "Conversazioni salvate"
+
+msgid "Ask Kite AI"
+msgstr "Chiedi a Kite AI"
+
+msgid "Summarize current page"
+msgstr "Riassumi la pagina corrente"
+
+msgid "Ask about current page"
+msgstr "Chiedi della pagina corrente"
+
+msgid "Explain a topic"
+msgstr "Spiega un argomento"
+
+msgid "Summarize page"
+msgstr "Riassumi pagina"
+
+msgid "Ask about page"
+msgstr "Chiedi della pagina"
+
+msgid "Send"
+msgstr "Invia"
+
+msgid "Page not found"
+msgstr "Pagina non trovata"
+
+msgid "Flash games"
+msgstr "Giochi Flash"
+
+msgid "Move tab to new window"
+msgstr "Sposta scheda in una nuova finestra"
+
+msgid "Duplicate"
+msgstr "Duplica"
+
+msgid "Copy URL"
+msgstr "Copia URL"
+
+msgid "Mute tab"
+msgstr "Disattiva audio scheda"
+
+msgid "Unmute tab"
+msgstr "Attiva audio scheda"
+
+msgid "Pin tab"
+msgstr "Blocca scheda"
+
+msgid "Unpin tab"
+msgstr "Sblocca scheda"
+
+msgid "Close other tabs"
+msgstr "Chiudi le altre schede"
+
+msgid "Close tabs to the right"
+msgstr "Chiudi le schede a destra"
+
+msgid "Source"
+msgstr "Sorgente"
+
+msgid "Debian package (.deb)"
+msgstr "Pacchetto Debian (.deb)"

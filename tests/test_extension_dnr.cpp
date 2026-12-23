@@ -270,6 +270,14 @@ void test_dnr_rules_translation() {
           "merged rules sorted across rulesets by priority");
 
     // Invalid JSON error check
+    auto expanded = dnr_rules_to_webkit_json(R"([
+        {"id":1,"action":{"type":"redirect","redirect":{"transform":{"scheme":"https"}}},
+         "condition":{"requestDomains":["a.example"]}},
+        {"id":2,"action":{"type":"block"},"condition":{"requestMethods":["post"]}}
+    ])", &count, &err);
+    check(count == 1 && expanded.find("make-https") != std::string::npos &&
+          expanded.find("example") != std::string::npos, "scheme transforms and scoped request domains");
+
     size_t bad_count = 99;
     std::string bad_err;
     std::string bad = dnr_rules_to_webkit_json("{not-an-array", &bad_count, &bad_err);
@@ -314,6 +322,13 @@ void test_zip_extraction() {
     check(extract_extension_zip(root_zip.c_str(), root_dest.c_str(), err), "extract root manifest zip");
     check(fs::is_regular_file(root_dest / "manifest.json"), "root manifest.json exists");
     check(fs::is_regular_file(root_dest / "sub" / "hello.txt"), "nested file extracted");
+
+    fs::path crx = base / "fixture.crx";
+    std::ifstream zip(root_zip, std::ios::binary);
+    std::ofstream(crx, std::ios::binary).write("Cr24\x03\0\0\0\x01\0\0\0x", 13) << zip.rdbuf();
+    check(extract_extension_zip(crx.c_str(), (base / "crx").c_str(), err), "extract CRX3 payload");
+    std::ofstream(crx, std::ios::binary).write("Cr24\x03\0\0\0\xff\xff\xff\xffjunk", 16);
+    check(!extract_extension_zip(crx.c_str(), (base / "bad-crx").c_str(), err), "reject oversized CRX3 header");
 
     // 2. Single-top-level-directory wrapped zip
     fs::path wrapped_zip = base / "wrapped.zip";

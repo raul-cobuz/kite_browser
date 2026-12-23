@@ -591,6 +591,46 @@ static bool merge_json(const std::string &contents, bool include_settings, SyncR
     return true;
 }
 
+// Filter incoming data before conflict review. On export, take excluded
+// categories and their tombstones from the previous snapshot.
+static bool select_categories(std::string &json, const std::string &previous, const SyncOptions &options) {
+    if (options.bookmarks && options.pins && options.history) return true;
+    g_autoptr(JSCContext) context = jsc_context_new();
+    g_autoptr(JSCValue) root = jsc_value_new_from_json(context, json.c_str());
+    g_autoptr(JSCValue) old = jsc_value_new_from_json(context, previous.empty() ? "{}" : previous.c_str());
+    if (!root || !old || !jsc_value_is_object(root) || !jsc_value_is_object(old) ||
+        jsc_value_is_array(root) || jsc_value_is_array(old)) return false;
+    auto preserve = [&](const char *name) {
+        g_autoptr(JSCValue) entries = jsc_value_object_get_property(old, name);
+        if (jsc_value_is_undefined(entries)) jsc_value_object_delete_property(root, name);
+        else jsc_value_object_set_property(root, name, entries);
+    };
+    if (!options.bookmarks) preserve("bookmarks");
+    if (!options.pins) preserve("pins");
+    if (!options.history) preserve("history");
+    g_autoptr(JSCValue) deleted = jsc_value_new_from_json(context, "[]");
+    unsigned index = 0;
+    for (auto *source : {root, old}) {
+        g_autoptr(JSCValue) rows = jsc_value_object_get_property(source, "deleted");
+        if (!jsc_value_is_array(rows)) continue;
+        g_autoptr(JSCValue) length = jsc_value_object_get_property(rows, "length");
+        int count = jsc_value_to_int32(length);
+        for (int i = 0; i < count; ++i) {
+            g_autoptr(JSCValue) row = jsc_value_object_get_property_at_index(rows, i);
+            if (!jsc_value_is_object(row)) continue;
+            auto kind = json_string(row, "kind");
+            bool enabled = (kind == "bookmark" && options.bookmarks) || (kind == "pin" && options.pins) ||
+                           (kind == "history" && options.history);
+            if (enabled == (source == root)) jsc_value_object_set_property_at_index(deleted, index++, row);
+        }
+    }
+    jsc_value_object_set_property(root, "deleted", deleted);
+    g_autofree char *encoded = jsc_value_to_json(root, 0);
+    if (!encoded) return false;
+    json = encoded;
+    return true;
+}
+
 static bool process_file(const char *path, bool include_settings, SyncResult *result, std::string *error,
                          const SyncOptions &options, bool write, SyncProgressCallback progress, gpointer data) {
     std::string ignored;
@@ -599,7 +639,8 @@ static bool process_file(const char *path, bool include_settings, SyncResult *re
         message = "Choose a sync file first.";
         return false;
     }
-    g_autoptr(GFile) file = g_file_new_for_path(path);
+    bool remote = g_str_has_prefix(path, "davs://");
+    g_autoptr(GFile) file = remote ? g_file_new_for_uri(path) : g_file_new_for_path(path);
     g_autoptr(GError) failure = nullptr;
     g_autofree char *etag = nullptr;
     g_autofree char *raw = nullptr;
@@ -624,16 +665,25 @@ static bool process_file(const char *path, bool include_settings, SyncResult *re
     }
     if (result) {
         *result = {};
-        if (exists && !merge_json(previous, include_settings, *result, error, progress, data, options.review))
+        auto incoming = previous;
+        if (exists && !select_categories(incoming, "", options)) {
+            message = "Invalid sync JSON.";
+            return false;
+        }
+        if (exists && !merge_json(incoming, include_settings, *result, error, progress, data, options.review))
             return false;
     }
     if (!write)
         return true;
     auto bytes = serialize_sync(include_settings, previous);
+    if (!select_categories(bytes, previous, options)) {
+        message = "Cannot preserve excluded sync categories.";
+        return false;
+    }
     if (options.encrypt && !encrypt_sync(bytes, options.password, message))
         return false;
     g_autofree char *dir = g_path_get_dirname(path);
-    if (g_mkdir_with_parents(dir, 0700) != 0) {
+    if (!remote && g_mkdir_with_parents(dir, 0700) != 0) {
         message = g_strerror(errno);
         return false;
     }
@@ -662,6 +712,12 @@ bool sync_folder(const char *folder, bool include_settings, SyncResult *result, 
         if (error)
             *error = "Choose a sync folder first.";
         return false;
+    }
+    if (g_str_has_prefix(folder, "davs://")) {
+        g_autoptr(GFile) directory = g_file_new_for_uri(folder);
+        g_autoptr(GFile) child = g_file_get_child(directory, kSyncFile);
+        g_autofree char *uri = g_file_get_uri(child);
+        return process_file(uri, include_settings, result, error, options, true, progress, data);
     }
     g_autofree char *path = g_build_filename(folder, kSyncFile, nullptr);
     return process_file(path, include_settings, result, error, options, true, progress, data);

@@ -234,6 +234,8 @@ int main() {
     // AI chat SQLite persistence.
     check(ai_chat_db_save("chat-1", "First Chat", "[{\"role\":\"user\",\"content\":\"hi\"}]"), "AI chat saved");
     check(ai_chat_db_save("chat-2", "Second Chat", "[{\"role\":\"user\",\"content\":\"hello\"}]"), "second AI chat saved");
+    check(ai_chat_db_list(10, "HELLO").size() == 1, "search AI conversation text");
+    check(ai_chat_db_list(10, "First Chat").size() == 1, "search AI conversation titles");
     auto ai_list = ai_chat_db_list(10);
     check(ai_list.size() == 2, "two saved AI chats listed");
     AiChatRecord loaded_chat;

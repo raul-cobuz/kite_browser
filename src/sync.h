@@ -45,6 +45,9 @@ struct SyncOptions {
     bool encrypt = false;
     const char *password = nullptr;
     SyncReview review = nullptr;
+    bool bookmarks = true;
+    bool pins = true;
+    bool history = true;
 };
 
 bool sync_folder(const char *folder, bool include_settings, SyncResult *result, std::string *error,

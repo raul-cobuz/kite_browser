@@ -1,6 +1,7 @@
 #include "permissions.h"
 
 #include "browser_window.h"
+#include "i18n.h"
 #include "settings.h"
 #include "url_utils.h"
 
@@ -68,7 +69,7 @@ static gchar *permission_description(WebKitPermissionRequest *request, const gch
 
 typedef struct {
     WebKitPermissionRequest *request;
-    GtkWidget *remember;
+    GtkWidget *scope_combo;
     gchar *key;
     gchar *origin;
     gboolean incognito;
@@ -83,9 +84,13 @@ static void on_permission_dialog_response(GtkDialog *dialog, gint response, gpoi
     else
         webkit_permission_request_deny(prompt->request);
 
-    if (!prompt->incognito && prompt->remember &&
-        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(prompt->remember)))
-        remember_permission_decision(prompt->key, prompt->origin, allow);
+    if (!prompt->incognito && prompt->scope_combo && gtk_widget_get_sensitive(prompt->scope_combo)) {
+        const gchar *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(prompt->scope_combo));
+        if (g_strcmp0(id, "session") == 0)
+            remember_permission_decision_ex(prompt->key, prompt->origin, allow, true);
+        else if (g_strcmp0(id, "persist") == 0)
+            remember_permission_decision_ex(prompt->key, prompt->origin, allow, false);
+    }
 
     g_object_unref(prompt->request);
     g_free(prompt->key);
@@ -95,6 +100,7 @@ static void on_permission_dialog_response(GtkDialog *dialog, gint response, gpoi
 }
 
 gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest *request, gpointer user_data) {
+    (void)user_data;
     WindowScope scope(GTK_WIDGET(web_view));
     const gchar *key = nullptr;
     gchar *description = permission_description(request, &key);
@@ -119,6 +125,18 @@ gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest 
         }
     }
 
+    bool is_https = g_str_has_prefix(origin, "https://");
+    int preset_decision = settings_permission_preset_decision(settings_permission_preset(), key, is_https);
+    if (preset_decision >= 0) {
+        if (preset_decision > 0)
+            webkit_permission_request_allow(request);
+        else
+            webkit_permission_request_deny(request);
+        g_free(description);
+        g_free(origin);
+        return TRUE;
+    }
+
     PermissionPrompt *prompt = g_new0(PermissionPrompt, 1);
     prompt->request = (WebKitPermissionRequest *)g_object_ref(request);
     prompt->key = g_strdup(key);
@@ -133,24 +151,25 @@ gboolean on_permission_request(WebKitWebView *web_view, WebKitPermissionRequest 
     g_free(message);
     g_free(description);
 
-    gtk_window_set_title(GTK_WINDOW(dialog), "Permission request");
-    gtk_dialog_add_button(GTK_DIALOG(dialog), "_Block", GTK_RESPONSE_REJECT);
-    gtk_dialog_add_button(GTK_DIALOG(dialog), "_Allow", GTK_RESPONSE_ACCEPT);
+    gtk_window_set_title(GTK_WINDOW(dialog), kite_tr("Permission request"));
+    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("_Block"), GTK_RESPONSE_REJECT);
+    gtk_dialog_add_button(GTK_DIALOG(dialog), kite_tr("_Allow"), GTK_RESPONSE_ACCEPT);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_REJECT);
 
-    GtkWidget *remember = gtk_check_button_new_with_label("Remember this decision for this site");
-    if (incognito) {
-        gtk_button_set_label(GTK_BUTTON(remember), "Not remembered in incognito");
-        gtk_widget_set_sensitive(remember, FALSE);
-    } else if (g_strcmp0(origin, "this page") == 0) {
-        gtk_button_set_label(GTK_BUTTON(remember), "Not remembered for this page");
-        gtk_widget_set_sensitive(remember, FALSE);
-    }
-    gtk_widget_set_margin_start(remember, 12);
-    gtk_widget_set_margin_end(remember, 12);
-    gtk_widget_set_margin_bottom(remember, 8);
-    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), remember, FALSE, FALSE, 0);
-    prompt->remember = remember;
+    GtkWidget *combo = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "once", kite_tr("Ask again next time (one-time)"));
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "session", kite_tr("Remember for this session only"));
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "persist", kite_tr("Remember decision for this site"));
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),
+                                settings_permission_expiry_hours() == -1 ? "session" : "once");
+    if (incognito || g_strcmp0(origin, "this page") == 0)
+        gtk_widget_set_sensitive(combo, FALSE);
+
+    gtk_widget_set_margin_start(combo, 14);
+    gtk_widget_set_margin_end(combo, 14);
+    gtk_widget_set_margin_bottom(combo, 8);
+    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), combo, FALSE, FALSE, 0);
+    prompt->scope_combo = combo;
 
     g_signal_connect(dialog, "response", G_CALLBACK(on_permission_dialog_response), prompt);
     gtk_widget_show_all(dialog);

@@ -2,6 +2,8 @@
 #include "app_context.h"
 #include "browser_window.h"
 #include "extensions.h"
+#include "flash.h"
+#include "ai_chat.h"
 #include "kite_pages.h"
 #include "kite_urls.h"
 #include "privacy.h"
@@ -37,7 +39,13 @@ void write_file(const std::string &path, const char *contents) {
 void serve_page(SoupServer *, SoupServerMessage *message, const char *path, GHashTable *, gpointer) {
     std::string page;
     const char *mime = "text/html";
-    if (g_str_equal(path, "/child")) {
+    if (g_str_equal(path, "/v1/models")) {
+        mime = "application/json";
+        page = R"({"data":[{"id":"kite-test-model"}]})";
+    } else if (g_str_equal(path, "/v1/chat/completions")) {
+        mime = "text/event-stream";
+        page = "data: {\"choices\":[{\"delta\":{\"content\":\"Kite test reply\"}}]}\n\ndata: [DONE]\n\n";
+    } else if (g_str_equal(path, "/child")) {
         page = R"HTML(<body onload="parent.postMessage({topOnly:!!document.documentElement.dataset.top,
                     allFrames:document.documentElement.dataset.allFrames}, '*')">child</body>)HTML";
     } else if (g_str_equal(path, "/blocked.js")) {
@@ -222,6 +230,8 @@ int main(int argc, char **argv) {
     g_assert_true(profile_init_guest());
     load_settings();
     init_adblocker();
+    flash_init_embeds();
+    ai_chat_init();
     app_context_init();
     init_kite_pages(app_webkit_context());
     std::string dir = std::string(extensions_directory()) + "/fixture";
@@ -277,6 +287,14 @@ int main(int argc, char **argv) {
         return title && (g_str_equal(title, "PASS") || g_str_has_prefix(title, "FAIL"));
     }));
     g_assert_cmpstr(webkit_web_view_get_title(view), ==, "PASS");
+    g_assert_true(extensions_change_access("fixture", "<all_urls>"));
+    for (auto &ext : extensions_list()) {
+        g_assert_false(ext.incognito);
+        if (ext.id == "fixture") g_assert_cmpuint(ext.withheld.size(), ==, 1);
+    }
+    g_assert_true(extensions_change_access("fixture", ""));
+    for (auto &ext : extensions_list())
+        if (ext.id == "fixture") g_assert_true(ext.incognito);
     g_assert_true(extensions_remove("fixture"));
     g_assert_true(extensions_remove("all-frames"));
 
@@ -288,7 +306,8 @@ int main(int argc, char **argv) {
             "manifest_version": 3,
             "name": "DNR Suite",
             "version": "1.2",
-            "permissions": ["storage", "declarativeNetRequest"],
+            "permissions": ["storage", "alarms", "tabs", "scripting", "declarativeNetRequest"],
+            "host_permissions": ["http://127.0.0.1/*"],
             "options_ui": { "page": "options.html" },
             "action": { "default_popup": "popup.html", "default_title": "DNR Popup", "default_icon": "icon.svg" },
             "background": { "service_worker": "bg.js" },
@@ -328,6 +347,9 @@ int main(int argc, char **argv) {
             }
         ])JSON"},
         {"dnr-suite/bg.js", R"JS(
+            chrome.alarms.onAlarm.addListener(alarm => {
+                if (typeof document === "undefined") chrome.storage.session.set({fired: alarm.name});
+            });
             chrome.commands.onCommand.addListener((cmd) => {
                 chrome.storage.local.set({ lastCommand: cmd });
             });
@@ -338,6 +360,17 @@ int main(int argc, char **argv) {
                 try {
                     if (!chrome.runtime || !chrome.declarativeNetRequest || !chrome.commands || !chrome.action)
                         throw Error('missing chrome APIs');
+                    if ((await chrome.management.getSelf()).id !== "dnr-suite") throw Error("management");
+                    const target = (await chrome.tabs.query({})).find(tab => tab.url.endsWith("/dnr-test"));
+                    const results = await chrome.scripting.executeScript({
+                        target:{tabId:target.id}, func: n => n+1, args:[41]
+                    });
+                    if (results[0].result !== 42) throw Error("scripting");
+                    await chrome.alarms.create("wake", {when:Date.now()+50});
+                    for (let i=0; i<100 && !(await chrome.storage.session.get("fired")).fired; ++i)
+                        await new Promise(resolve => setTimeout(resolve, 20));
+                    if ((await chrome.storage.session.get("fired")).fired !== "wake") throw Error("worker alarm");
+                    if ((await chrome.storage.local.get("fired")).fired) throw Error("storage isolation");
                     const cmds = await chrome.commands.getAll();
                     if (!cmds || cmds.length !== 2) throw Error('bad commands count');
                     const rs = await chrome.declarativeNetRequest.getEnabledRulesets();
@@ -540,6 +573,113 @@ int main(int argc, char **argv) {
                std::string(cur).find("range=hour") != std::string::npos &&
                !webkit_web_view_is_loading(view);
     }));
+
+    auto open_internal = [&](const char *uri) {
+        webkit_web_view_load_uri(view, uri);
+        g_assert_true(wait_for([&] {
+            return !webkit_web_view_is_loading(view) && g_strcmp0(webkit_web_view_get_uri(view), uri) == 0;
+        }));
+    };
+    open_internal("kite://diagnostics");
+    g_assert_true(eval_js_string(view, "document.body.innerText").find("WebKitGTK") != std::string::npos);
+    for (GtkWidget *widget : {browser().btn_back, browser().btn_forward, browser().btn_reload,
+                              browser().btn_ai, browser().btn_tools, browser().url_entry}) {
+        auto *name = atk_object_get_name(gtk_widget_get_accessible(widget));
+        g_assert_true(name && *name);
+        g_assert_true(gtk_widget_get_can_focus(widget));
+    }
+    gtk_widget_grab_focus(browser().url_entry);
+    GdkEventKey key{};
+    key.type = GDK_KEY_PRESS;
+    key.keyval = GDK_KEY_F6;
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(browser().main_window, "key-press-event", &key, &handled);
+    g_assert_true(handled && gtk_widget_is_focus(GTK_WIDGET(view)));
+    key.state = GDK_SHIFT_MASK;
+    g_signal_emit_by_name(browser().main_window, "key-press-event", &key, &handled);
+    g_assert_true(handled && gtk_widget_is_focus(browser().url_entry));
+
+    settings_set_ai_provider("ollama");
+    settings_set_ai_endpoint((std::string(url) + "v1/chat/completions").c_str());
+    settings_set_ai_model("kite-test-model");
+    open_internal("kite://ai");
+    eval_js_string(view, R"JS((() => {
+        document.querySelector('#discover').click();
+        const timer = setInterval(() => {
+            if (document.querySelector('#model-choice').options[1]?.value === 'kite-test-model') {
+                clearInterval(timer);
+                document.title = 'MODELS_OK';
+            }
+        }, 100);
+        return 'started';
+    })())JS");
+    bool discovered = wait_for([&] { return g_strcmp0(webkit_web_view_get_title(view), "MODELS_OK") == 0; });
+    if (!discovered) g_test_message("%s", eval_js_string(view, "document.querySelector('#ai-status').textContent").c_str());
+    g_assert_true(discovered);
+    auto preview = eval_js_string(view, R"JS((() => {
+        window.__kiteAiOnEvent({type:'page_context', title:'Demo', text:'Private text', autoSummarize:true});
+        const dialog = document.querySelector('#context-preview');
+        if (!dialog.open || !dialog.innerText.includes('Private text')) return 'MISSING';
+        if (document.activeElement.id !== 'preview-cancel') return 'FOCUS';
+        document.activeElement.click();
+        return !dialog.open && !document.querySelector('.ai-msg.user') ? 'OK' : 'SENT';
+    })())JS");
+    g_assert_cmpstr(preview.c_str(), ==, "OK");
+    eval_js_string(view, R"JS((() => {
+        document.querySelector('#ai-context-clear').click();
+        document.querySelector('#ai-input').value = 'Test prompt';
+        document.querySelector('#ai-send').click();
+        const timer = setInterval(() => {
+            if (document.querySelector('#ai-messages').innerText.includes('Kite test reply')) {
+                clearInterval(timer);
+                document.title = 'STREAM_OK';
+            }
+        }, 100);
+        return 'started';
+    })())JS");
+    g_assert_true(wait_for([&] { return g_strcmp0(webkit_web_view_get_title(view), "STREAM_OK") == 0; }));
+    open_internal("kite://flash");
+    eval_js_string(view, R"JS((() => {
+        const files = new DataTransfer();
+        files.items.add(new File([new Uint8Array([70,87,83,7,29,0,0,0,112,0,12,128,0,0,150,0,0,24,1,0,67,2,18,119,170,64,0,0,0])], 'test.swf'));
+        const input = document.getElementById('file');
+        input.files = files.files;
+        input.dispatchEvent(new Event('change'));
+        const timer = setInterval(() => {
+            if (document.querySelector('ruffle-player')?.ruffle?.()?.metadata?.width === 320) {
+                clearInterval(timer);
+                document.title = 'SWF_OK';
+            }
+        }, 100);
+        return 'started';
+    })())JS");
+    bool played = wait_for([&] { return g_strcmp0(webkit_web_view_get_title(view), "SWF_OK") == 0; });
+    if (!played) g_test_message("%s", eval_js_string(view, "document.body.innerText").c_str());
+    g_assert_true(played);
+
+    webkit_web_view_load_uri(view, dnr_url.c_str());
+    g_assert_true(wait_for([&] { return g_strcmp0(webkit_web_view_get_title(view), "DNR_FAIL") == 0; }));
+    bool prompted = false;
+    auto source = g_timeout_add(50, [](gpointer data) -> gboolean {
+        GList *windows = gtk_window_list_toplevels();
+        for (auto *node = windows; node; node = node->next) {
+            if (!GTK_IS_MESSAGE_DIALOG(node->data) || !gtk_widget_get_visible(GTK_WIDGET(node->data))) continue;
+            *static_cast<bool *>(data) = true;
+            gtk_dialog_response(GTK_DIALOG(node->data), GTK_RESPONSE_ACCEPT);
+        }
+        g_list_free(windows);
+        return G_SOURCE_CONTINUE;
+    }, &prompted);
+    eval_js_string(view, R"JS((() => {
+        const embed = document.createElement('embed');
+        embed.type = 'application/x-shockwave-flash';
+        document.body.append(embed);
+        setInterval(() => { if (window.RufflePlayer?.newest) document.title = 'EMBED_OK'; }, 100);
+        return 'started';
+    })())JS");
+    g_assert_true(wait_for([&] { return g_strcmp0(webkit_web_view_get_title(view), "EMBED_OK") == 0; }));
+    g_source_remove(source);
+    g_assert_true(prompted);
 
     profile_cleanup_guest();
     std::filesystem::remove_all(tmp);

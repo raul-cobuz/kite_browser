@@ -23,6 +23,11 @@ WebKitWebView *create_lazy_tab(const gchar *url);
 void create_incognito_tab(const gchar *url);
 void close_tab(WebKitWebView *web_view);
 void reopen_last_closed_tab();
+void reopen_closed_tab_at(size_t index);
+void reopen_last_closed_window();
+void reopen_closed_window_at(size_t index);
+void show_tab_overview();
+GtkWidget *tabs_build_recently_closed_menu();
 void session_snapshot_saved(bool success);
 bool session_snapshot_pending();
 

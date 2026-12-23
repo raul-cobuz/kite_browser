@@ -13,9 +13,11 @@
 #include "app_context.h"
 #include "browser_window.h"
 #include "dark_mode.h"
+#include "history.h"
 #include "ini_store.h"
 #include "kite_urls.h"
 #include "profile.h"
+#include "session.h"
 #include "settings.h"
 #include "tabs.h"
 #include "tracking_protection.h"
@@ -82,31 +84,91 @@ void privacy_apply_context(WebKitWebContext *context) {
         webkit_website_data_manager_set_itp_enabled(manager, TRUE);
 }
 
-static void on_clear_on_exit_finished(GObject *source, GAsyncResult *res, gpointer user_data) {
-    GError *error = nullptr;
-    webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), res, &error);
-    if (error) {
-        g_printerr("[Kite] Could not clear site data on exit: %s\n", error->message);
-        g_error_free(error);
-    } else {
-        g_print("[Kite] Cookies and site data cleared.\n");
-    }
-    g_main_loop_quit((GMainLoop *)user_data);
-}
+static GList *fetch_website_data_sync(WebKitWebsiteDataManager *manager, WebKitWebsiteDataTypes types);
+static bool clear_website_data_sync(WebKitWebsiteDataManager *manager, WebKitWebsiteDataTypes types, GTimeSpan timespan,
+                                    std::string &error_out);
+static bool remove_website_data_sync(WebKitWebsiteDataManager *manager, WebKitWebsiteDataTypes types, GList *items,
+                                     std::string &error_out);
+static bool name_matches_site(const gchar *name, const gchar *host);
 
 void privacy_clear_on_exit() {
     if (!settings_clear_on_exit())
         return;
 
-    WebKitWebsiteDataManager *manager =
-        webkit_web_context_get_website_data_manager(app_webkit_context());
+    ClearOnExitConfig cfg = settings_clear_on_exit_config();
+    std::vector<std::string> keep_hosts = settings_clear_exception_hosts();
+
+    if (cfg.history && history_is_ready())
+        history_clear();
+    if (cfg.downloads && history_is_ready())
+        download_db_clear_all();
+    if (cfg.session_tabs) {
+        session_clear();
+        session_clear_closed_history();
+    }
+
+    WebKitWebsiteDataTypes cache_types = static_cast<WebKitWebsiteDataTypes>(0);
+    if (cfg.cache) {
+        cache_types = static_cast<WebKitWebsiteDataTypes>(
+            WEBKIT_WEBSITE_DATA_MEMORY_CACHE | WEBKIT_WEBSITE_DATA_DISK_CACHE |
+            WEBKIT_WEBSITE_DATA_OFFLINE_APPLICATION_CACHE | WEBKIT_WEBSITE_DATA_DOM_CACHE);
+    }
+
+    WebKitWebsiteDataTypes site_state_types = static_cast<WebKitWebsiteDataTypes>(0);
+    if (cfg.cookies)
+        site_state_types = static_cast<WebKitWebsiteDataTypes>(site_state_types | WEBKIT_WEBSITE_DATA_COOKIES);
+    if (cfg.local_storage) {
+        site_state_types = static_cast<WebKitWebsiteDataTypes>(
+            site_state_types | WEBKIT_WEBSITE_DATA_SESSION_STORAGE | WEBKIT_WEBSITE_DATA_LOCAL_STORAGE |
+            WEBKIT_WEBSITE_DATA_WEBSQL_DATABASES | WEBKIT_WEBSITE_DATA_INDEXEDDB_DATABASES |
+            WEBKIT_WEBSITE_DATA_ITP | WEBKIT_WEBSITE_DATA_SERVICE_WORKER_REGISTRATIONS);
+    }
+
+    if (!cache_types && !site_state_types)
+        return;
+
+    WebKitWebContext *ctx = app_webkit_context();
+    WebKitWebsiteDataManager *manager = ctx ? webkit_web_context_get_website_data_manager(ctx) : nullptr;
     if (!manager)
         return;
 
-    GMainLoop *loop = g_main_loop_new(nullptr, FALSE);
-    webkit_website_data_manager_clear(manager, persisted_types(), 0, nullptr, on_clear_on_exit_finished, loop);
-    g_main_loop_run(loop);
-    g_main_loop_unref(loop);
+    if (keep_hosts.empty() || !site_state_types) {
+        WebKitWebsiteDataTypes combined = static_cast<WebKitWebsiteDataTypes>(cache_types | site_state_types);
+        std::string err;
+        if (!clear_website_data_sync(manager, combined, 0, err))
+            g_printerr("[Kite] Could not clear site data on exit: %s\n", err.c_str());
+        else
+            g_print("[Kite] Selected site data cleared on exit.\n");
+        return;
+    }
+
+    if (cache_types) {
+        std::string err;
+        clear_website_data_sync(manager, cache_types, 0, err);
+    }
+
+    GList *fetched = fetch_website_data_sync(manager, site_state_types);
+    GList *to_remove = nullptr;
+    for (GList *item = fetched; item; item = item->next) {
+        auto *data = static_cast<WebKitWebsiteData *>(item->data);
+        const gchar *name = webkit_website_data_get_name(data);
+        bool keep = false;
+        for (const auto &kh : keep_hosts) {
+            if (name_matches_site(name, kh.c_str())) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep)
+            to_remove = g_list_prepend(to_remove, data);
+    }
+    if (to_remove) {
+        std::string err;
+        if (!remove_website_data_sync(manager, site_state_types, to_remove, err))
+            g_printerr("[Kite] Could not clear non-whitelisted site data on exit: %s\n", err.c_str());
+        g_list_free(to_remove);
+    }
+    g_list_free_full(fetched, free_website_data);
 }
 
 static bool name_matches_site(const gchar *name, const gchar *host) {
@@ -203,6 +265,10 @@ static void on_clear_site_data_clicked(GtkButton *button, gpointer user_data) {
         parent ? GTK_WINDOW(parent) : nullptr,
         (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
         "Clear cookies and site data for %s?", host.c_str());
+    gtk_message_dialog_format_secondary_text(
+        GTK_MESSAGE_DIALOG(dialog),
+        "This will permanently remove cookies, local storage, IndexedDB, service workers, and cached files stored by %s.",
+        host.c_str());
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Clear", GTK_RESPONSE_ACCEPT, NULL);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
     gint response = gtk_dialog_run(GTK_DIALOG(dialog));
@@ -295,6 +361,11 @@ void update_privacy_button(WebKitWebView *web_view) {
         gtk_switch_set_active(GTK_SWITCH(browser().site_switch), site_allowed);
     if (browser().site_dark_switch)
         gtk_switch_set_active(GTK_SWITCH(browser().site_dark_switch), incognito ? settings_dark_mode() : site_dark);
+    if (browser().tracking_mode_combo) {
+        const gchar *mode = settings_tracking_protection_mode();
+        gtk_combo_box_set_active_id(GTK_COMBO_BOX(browser().tracking_mode_combo),
+                                    (mode && g_strcmp0(mode, "strict") == 0) ? "strict" : "standard");
+    }
     if (browser().strip_check)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser().strip_check), settings_strip_tracking_params());
     if (browser().clear_on_exit_check)
@@ -326,6 +397,21 @@ void update_privacy_button(WebKitWebView *web_view) {
     }
 
     gtk_widget_set_sensitive(browser().clear_button, !host.empty() && !incognito);
+}
+
+static void on_tracking_mode_changed(GtkComboBox *combo, gpointer) {
+    if (browser().updating_controls)
+        return;
+    const gchar *id = gtk_combo_box_get_active_id(combo);
+    if (!id)
+        return;
+    settings_set_tracking_protection_mode(id);
+    save_settings();
+    adblock_reload_filters();
+    tracking_protection_reload();
+    set_status(g_strcmp0(id, "strict") == 0
+                   ? "Strict tracking protection enabled (GPC, DNT, cross-site referrer & tracker blocking)."
+                   : "Standard tracking protection enabled.");
 }
 
 static void on_global_switch_notify(GObject *object, GParamSpec *pspec, gpointer user_data) {
@@ -525,6 +611,17 @@ GtkWidget *create_privacy_button() {
     gtk_label_set_markup(GTK_LABEL(title), "<b>Privacy</b>");
     gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
     gtk_box_pack_start(GTK_BOX(content), title, FALSE, FALSE, 0);
+
+    GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *mode_lbl = gtk_label_new("Tracking protection");
+    gtk_label_set_xalign(GTK_LABEL(mode_lbl), 0.0f);
+    gtk_box_pack_start(GTK_BOX(mode_row), mode_lbl, TRUE, TRUE, 0);
+    browser().tracking_mode_combo = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(browser().tracking_mode_combo), "standard", "Standard");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(browser().tracking_mode_combo), "strict", "Strict");
+    gtk_box_pack_start(GTK_BOX(mode_row), browser().tracking_mode_combo, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), mode_row, FALSE, FALSE, 0);
+    g_signal_connect(browser().tracking_mode_combo, "changed", G_CALLBACK(on_tracking_mode_changed), nullptr);
 
     gtk_box_pack_start(GTK_BOX(content), make_switch_row("Block ads and trackers", &browser().global_switch, nullptr), FALSE,
                        FALSE, 0);
@@ -879,32 +976,21 @@ static void collect_webkit_site_data(std::map<std::string, SiteDataEntry> &sites
 }
 
 static void collect_settings_site_data(std::map<std::string, SiteDataEntry> &sites) {
+    for (const auto &perm : settings_list_permissions()) {
+        std::string host = site_host_for_value(perm.origin);
+        if (host.empty())
+            continue;
+        SiteDataEntry &entry = ensure_site_entry(sites, host);
+        add_unique(entry.origins, perm.origin);
+        entry.permissions.push_back({perm.type, perm.origin, perm.allow, perm.session_only});
+    }
+
     save_settings();
 
     g_autofree gchar *settings_path = g_build_filename(profile_config_dir(), "settings.ini", nullptr);
     GKeyFile *kf = g_key_file_new();
     if (settings_path && g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr)) {
         gsize n_keys = 0;
-        g_auto(GStrv) perm_keys = g_key_file_get_keys(kf, "permissions", &n_keys, nullptr);
-        for (gsize i = 0; perm_keys && perm_keys[i]; ++i) {
-            const char *sep = strchr(perm_keys[i], '|');
-            if (!sep)
-                continue;
-            std::string type(perm_keys[i], static_cast<size_t>(sep - perm_keys[i]));
-            std::string origin = decode_escaped_key_part(sep + 1);
-            if (type.empty() || origin.empty())
-                continue;
-            g_autofree gchar *val = g_key_file_get_string(kf, "permissions", perm_keys[i], nullptr);
-            if (!val || (g_strcmp0(val, "allow") != 0 && g_strcmp0(val, "deny") != 0))
-                continue;
-            std::string host = site_host_for_value(origin);
-            if (host.empty())
-                continue;
-            SiteDataEntry &entry = ensure_site_entry(sites, host);
-            add_unique(entry.origins, origin);
-            entry.permissions.push_back({type, origin, g_strcmp0(val, "allow") == 0});
-        }
-
         g_auto(GStrv) zoom_keys = g_key_file_get_keys(kf, "zoom", &n_keys, nullptr);
         for (gsize i = 0; zoom_keys && zoom_keys[i]; ++i) {
             if (!g_str_has_prefix(zoom_keys[i], "zoom|"))
@@ -963,6 +1049,12 @@ static void collect_settings_site_data(std::map<std::string, SiteDataEntry> &sit
         if (!host.empty())
             ensure_site_entry(sites, host).http_allowed = true;
     }
+
+    for (const auto &keep_host : settings_clear_exception_hosts()) {
+        std::string host = site_host_for_value(keep_host);
+        if (!host.empty())
+            ensure_site_entry(sites, host).keep_on_exit = true;
+    }
 }
 
 std::vector<SiteDataEntry> site_data_collect() {
@@ -986,21 +1078,20 @@ std::vector<SiteDataEntry> site_data_collect() {
     return result;
 }
 
-static bool write_key_file_settings(const char *path, GKeyFile *kf, std::string &error_out) {
-    if (kite_ini::atomic_write_key_file(path, kf, error_out))
-        return true;
-    gsize length = 0;
-    g_autofree gchar *data = g_key_file_to_data(kf, &length, nullptr);
-    if (!data)
-        return false;
-    GError *err = nullptr;
-    if (!g_file_set_contents(path, data, static_cast<gssize>(length), &err)) {
-        error_out = err && err->message ? err->message : "Could not write settings.ini";
-        if (err)
-            g_error_free(err);
-        return false;
+static const char *range_label_for(SiteClearRange range) {
+    switch (range) {
+    case SiteClearRange::Hour:
+        return "last hour";
+    case SiteClearRange::Day:
+        return "last 24 hours";
+    case SiteClearRange::Week:
+        return "last 7 days";
+    case SiteClearRange::Month:
+        return "last 4 weeks";
+    case SiteClearRange::All:
+        return "all time";
     }
-    return true;
+    return "all time";
 }
 
 SiteClearResult site_data_clear(const SiteClearOptions &options) {
@@ -1014,6 +1105,19 @@ SiteClearResult site_data_clear(const SiteClearOptions &options) {
         result.error = "Invalid site host.";
         return result;
     }
+
+    std::vector<std::string> cleared_labels;
+    if (options.cookies)
+        cleared_labels.push_back("cookies");
+    if (options.storage)
+        cleared_labels.push_back("storage & cache");
+    if (options.permissions)
+        cleared_labels.push_back("permissions");
+    if (options.zoom)
+        cleared_labels.push_back("zoom levels");
+    if (options.content_exceptions)
+        cleared_labels.push_back("content exceptions");
+    result.categories_cleared = cleared_labels.size();
 
     if (options.cookies || options.storage) {
         WebKitWebsiteDataManager *manager =
@@ -1055,41 +1159,21 @@ SiteClearResult site_data_clear(const SiteClearOptions &options) {
     }
 
     if (options.permissions) {
-        save_settings();
-        g_autofree gchar *settings_path = g_build_filename(profile_config_dir(), "settings.ini", nullptr);
-        GKeyFile *kf = g_key_file_new();
-        if (settings_path && g_key_file_load_from_file(kf, settings_path, G_KEY_FILE_NONE, nullptr)) {
+        if (target_host.empty()) {
+            settings_clear_all_permissions();
+            save_settings();
+        } else {
+            auto perms = settings_list_permissions();
             bool changed = false;
-            if (target_host.empty()) {
-                if (g_key_file_has_group(kf, "permissions")) {
-                    g_key_file_remove_group(kf, "permissions", nullptr);
+            for (const auto &p : perms) {
+                if (site_host_for_value(p.origin) == target_host || p.origin == options.host) {
+                    settings_clear_permission_decision(p.type.c_str(), p.origin.c_str());
                     changed = true;
                 }
-            } else {
-                gsize n_keys = 0;
-                g_auto(GStrv) keys = g_key_file_get_keys(kf, "permissions", &n_keys, nullptr);
-                for (gsize i = 0; keys && keys[i]; ++i) {
-                    const char *sep = strchr(keys[i], '|');
-                    if (!sep)
-                        continue;
-                    std::string origin = decode_escaped_key_part(sep + 1);
-                    if (site_host_for_value(origin) == target_host || origin == options.host) {
-                        g_key_file_remove_key(kf, "permissions", keys[i], nullptr);
-                        changed = true;
-                    }
-                }
             }
-            if (changed) {
-                std::string write_err;
-                if (!write_key_file_settings(settings_path, kf, write_err)) {
-                    result.ok = false;
-                    result.error = write_err;
-                } else {
-                    load_settings();
-                }
-            }
+            if (changed)
+                save_settings();
         }
-        g_key_file_free(kf);
     }
 
     if (options.zoom) {
@@ -1147,9 +1231,25 @@ SiteClearResult site_data_clear(const SiteClearOptions &options) {
             set_http_allowed(target_host, false);
             set_site_content("disable_javascript", target_host, true);
             set_site_content("disable_images", target_host, true);
+            if (settings_is_clear_exception_host(target_host))
+                settings_set_clear_exception_host(target_host, false);
         }
         save_settings();
         adblock_reload_exceptions();
+    }
+
+    if (result.ok) {
+        std::string cats;
+        for (size_t i = 0; i < cleared_labels.size(); ++i) {
+            if (i > 0)
+                cats += (i + 1 == cleared_labels.size()) ? " and " : ", ";
+            cats += cleared_labels[i];
+        }
+        if (!target_host.empty()) {
+            result.summary = "Cleared " + cats + " for " + target_host + ".";
+        } else {
+            result.summary = "Cleared " + cats + " across all sites (" + range_label_for(options.range) + ").";
+        }
     }
 
     return result;

@@ -62,10 +62,13 @@ std::vector<CommandItem> action_items() {
     add_action(items, "move-window", "Move tab to new window", "Keep this page open");
     add_action(items, "bookmark-bar", "Toggle bookmark bar", "Ctrl+Alt+B");
     add_action(items, "new-tab", "New tab", "Ctrl+T");
+    add_action(items, "tab-overview", "Tab overview", "Visual switcher with live previews (Ctrl+Shift+A)");
+    add_action(items, "duplicate-tab", "Duplicate current tab", "Ctrl+Shift+U");
     add_action(items, "container", "New container tab", "Separate temporary cookies");
     add_action(items, "new-incognito", "New incognito tab", "Ctrl+Shift+P");
     add_action(items, "close-tab", "Close current tab", "Ctrl+W");
     add_action(items, "reopen-tab", "Reopen closed tab", "Ctrl+Shift+T");
+    add_action(items, "reopen-window", "Restore closed window", "Ctrl+Shift+N");
     add_action(items, "reload", "Reload page", "Ctrl+R");
     add_action(items, "find", "Find in page", "Ctrl+F");
     if (!profile_is_guest() && !webview_is_incognito(get_active_webview()))
@@ -79,19 +82,24 @@ std::vector<CommandItem> action_items() {
     if (!webview_is_incognito(get_active_webview())) {
         add_action(items, "reading-save", "Save to reading list", "Highlight selection and edit notes · Ctrl+Alt+R");
         add_action(items, "reading-list", "Open reading list", "Notes and highlights");
-        if (!profile_is_guest())
-            add_action(items, "passwords", "Manage passwords", "Save, fill or forget this site's login");
+        if (!profile_is_guest()) {
+            add_action(items, "passwords", "Site login (Fill / Save / Generate)", "Autofill without auto-submitting");
+            add_action(items, "password-manager", "Open Password Manager", "Search, edit, generate, and encrypted export");
+        }
     }
     add_action(items, "reader-mode", "Toggle reader mode", "Distraction-free article view (F8)");
     add_action(items, "vertical-tabs", "Toggle vertical tabs", "Move tab strip to the left side (Ctrl+Shift+B)");
     add_action(items, "dark-mode", "Toggle dark mode", "F9");
     add_action(items, "flash", "Play Flash games", "Open a SWF file with Ruffle");
     add_action(items, "print", "Print page", "Ctrl+P");
+    add_action(items, "save-pdf", "Save page as PDF", "Export directly to PDF (Ctrl+Shift+M)");
     add_action(items, "screenshot-visible", "Screenshot visible area", "Save PNG");
     add_action(items, "screenshot-full", "Screenshot full page", "Save PNG");
     add_action(items, "history", "Open history", "Ctrl+H");
     add_action(items, "bookmarks", "Open bookmarks", "Ctrl+Shift+O");
+    add_action(items, "downloads", "Open downloads", "Ctrl+J · kite://downloads");
     add_action(items, "settings", "Open settings", "Search and start page");
+    add_action(items, "welcome", "Open feature tour & shortcuts", "kite://welcome");
     add_action(items, "sites", "Open site data & privacy", "Cookies, storage, permissions, and site settings");
     add_action(items, "extensions", "Open extensions", "Manage extensions");
     add_action(items, "profiles", "Open profiles", "Switch or create a profile");
@@ -175,6 +183,8 @@ void execute_item(const CommandItem &item) {
         create_new_tab(KITE_READING_URL);
     } else if (id == "passwords") {
         manage_password();
+    } else if (id == "password-manager") {
+        open_password_manager(nullptr);
     } else if (id == "new-window") {
         create_browser_window();
     } else if (id == "move-window") {
@@ -184,6 +194,11 @@ void execute_item(const CommandItem &item) {
     } else if (id == "new-tab") {
         create_new_tab(KITE_NEWTAB_URL);
         focus_url_bar();
+    } else if (id == "tab-overview") {
+        show_tab_overview();
+    } else if (id == "duplicate-tab") {
+        if (WebKitWebView *web_view = get_active_webview())
+            tab_duplicate(web_view);
     } else if (id == "container") {
         create_container_tab(KITE_NEWTAB_URL);
         focus_url_bar();
@@ -194,6 +209,8 @@ void execute_item(const CommandItem &item) {
         close_current_tab();
     } else if (id == "reopen-tab") {
         reopen_last_closed_tab();
+    } else if (id == "reopen-window") {
+        reopen_last_closed_window();
     } else if (id == "reload") {
         if (WebKitWebView *web_view = get_active_webview())
             webkit_web_view_reload(web_view);
@@ -237,6 +254,8 @@ void execute_item(const CommandItem &item) {
             create_new_tab(KITE_FLASH_URL);
     } else if (id == "print") {
         print_active_page();
+    } else if (id == "save-pdf") {
+        save_active_page_as_pdf();
     } else if (id == "screenshot-visible") {
         screenshot_active_page(false);
     } else if (id == "screenshot-full") {
@@ -245,8 +264,12 @@ void execute_item(const CommandItem &item) {
         create_new_tab(KITE_HISTORY_URL);
     } else if (id == "bookmarks") {
         create_new_tab(KITE_BOOKMARKS_URL);
+    } else if (id == "downloads") {
+        create_new_tab(KITE_DOWNLOADS_URL);
     } else if (id == "settings") {
         create_new_tab(KITE_SETTINGS_URL);
+    } else if (id == "welcome") {
+        create_new_tab(KITE_WELCOME_URL);
     } else if (id == "sites") {
         create_new_tab(KITE_SITES_URL);
     } else if (id == "extensions") {

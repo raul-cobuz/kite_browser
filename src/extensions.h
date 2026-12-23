@@ -30,6 +30,12 @@ struct ExtensionInfo {
     std::string icon_path;
     std::vector<ExtensionCommand> commands;
     int dnr_rule_count = 0;
+    bool worker = false;
+    bool incognito = false;
+    std::string token;
+    std::string diagnostics;
+    std::vector<std::string> sites;
+    std::vector<std::string> withheld;
     bool valid = false;
     bool enabled = false;
     int script_count = 0;
@@ -57,8 +63,8 @@ const gchar *extensions_directory();
 
 // Installs a folder containing manifest.json under the Kite data directory.
 // The folder is copied; the source is left untouched.
-bool extensions_install_from_folder(const gchar *source_dir, std::string *error);
-bool extensions_install_from_zip(const gchar *zip_path, std::string *error);
+bool extensions_install_from_folder(const gchar *source_dir, std::string *error, bool review = false);
+bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool review = false);
 bool extensions_set_enabled(const gchar *id, bool enabled);
 bool extensions_remove(const gchar *id);
 
@@ -68,3 +74,7 @@ void extensions_show_toolbar_popover(GtkWidget *relative_to);
 bool extensions_handle_key_press(guint keyval, GdkModifierType state, GtkWidget *popover_anchor);
 
 bool extension_has_permission(const gchar *id, const gchar *permission);
+
+void extensions_tab_event(WebKitWebView *view, const char *event);
+void extensions_page_menu(WebKitWebView *view, WebKitContextMenu *menu, WebKitHitTestResult *hit);
+bool extensions_change_access(const std::string &id, const std::string &site);

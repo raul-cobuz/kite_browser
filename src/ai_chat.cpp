@@ -169,7 +169,7 @@ void emit_error_with_models(const std::string &token, const std::string &request
     append_json_escaped(out, message);
     if (!models.empty()) {
         g_string_append(out, ",\"models\":[");
-        size_t limit = std::min<size_t>(models.size(), 6);
+        size_t limit = request_id == "discover" ? models.size() : std::min<size_t>(models.size(), 6);
         for (size_t i = 0; i < limit; ++i) {
             if (i > 0)
                 g_string_append_c(out, ',');
@@ -833,11 +833,11 @@ void maybe_warmup_ollama() {
     soup_session_send_and_read_async(get_soup_session(), msg, G_PRIORITY_LOW, nullptr, on_ollama_warmup_done, msg);
 }
 
-void emit_history_list(const std::string &token) {
+void emit_history_list(const std::string &token, const std::string &query = {}) {
     RegisteredView *rec = lookup_view(token);
     if (!rec)
         return;
-    std::vector<AiChatRecord> chats = webview_is_incognito(rec->view) ? std::vector<AiChatRecord>{} : ai_chat_db_list(30);
+    std::vector<AiChatRecord> chats = webview_is_incognito(rec->view) ? std::vector<AiChatRecord>{} : ai_chat_db_list(30, query);
     GString *out = g_string_sized_new(256);
     g_string_append(out, "{\"type\":\"history_list\",\"chats\":[");
     for (size_t i = 0; i < chats.size(); ++i) {
@@ -950,8 +950,37 @@ void on_kite_ai_message(WebKitUserContentManager *, WebKitJavascriptResult *js_r
         return;
     }
 
+    if (action == "discover") {
+        ActiveRequest request;
+        request.token = token;
+        request.request_id = "discover";
+        request.endpoint = settings_ai_endpoint();
+        request.api_key = settings_ai_api_key() ? settings_ai_api_key() : "";
+        if (request.api_key.empty() && g_strcmp0(settings_ai_provider(), "groq") == 0 && g_getenv("GROQ_API_KEY"))
+            request.api_key = g_getenv("GROQ_API_KEY");
+        fetch_available_models_for_error(&request, "Model discovery failed.");
+        return;
+    }
+    if (action == "export_chat") {
+        auto content = jsc_prop_string(value, "content");
+        GtkWidget *dialog = gtk_file_chooser_dialog_new("Export conversation", GTK_WINDOW(browser().main_window),
+            GTK_FILE_CHOOSER_ACTION_SAVE, "Cancel", GTK_RESPONSE_CANCEL, "Save", GTK_RESPONSE_ACCEPT, nullptr);
+        auto *chooser = GTK_FILE_CHOOSER(dialog);
+        gtk_file_chooser_set_current_name(chooser, "kite-chat.json");
+        gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
+        if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+            g_autofree char *path = gtk_file_chooser_get_filename(chooser);
+            g_autoptr(GError) failure = nullptr;
+            bool ok = path && g_file_set_contents_full(path, content.data(), content.size(),
+                G_FILE_SET_CONTENTS_CONSISTENT, 0600, &failure);
+            emit_simple_event(token, "export_result", "", "message",
+                              ok ? "Chat exported." : failure ? failure->message : "Export failed.");
+        }
+        gtk_widget_destroy(dialog);
+        return;
+    }
     if (action == "history_list") {
-        emit_history_list(token);
+        emit_history_list(token, jsc_prop_string(value, "query"));
         return;
     }
 

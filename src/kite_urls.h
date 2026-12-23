@@ -8,6 +8,8 @@
 #define KITE_SYNC_URL "kite://sync"
 #define KITE_SETTINGS_URL "kite://settings"
 #define KITE_SITES_URL "kite://sites"
+#define KITE_DOWNLOADS_URL "kite://downloads"
+#define KITE_WELCOME_URL "kite://welcome"
 #define KITE_AI_URL "kite://ai"
 #define KITE_FLASH_URL "kite://flash"
 #define KITE_READING_URL "kite://reading"

@@ -2,6 +2,7 @@
 #include "collections.h"
 #include "tabs.h"
 
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "kite_pages.h"
 #include "permissions.h"
 #include "privacy.h"
+#include "session.h"
 #include "settings.h"
 #include "tab_sleep_logic.h"
 #include "url_utils.h"
@@ -328,6 +330,8 @@ static void apply_site_zoom(WebKitWebView *web_view) {
     double zoom = settings_site_zoom(origin.c_str());
     if (zoom != webkit_web_view_get_zoom_level(web_view))
         webkit_web_view_set_zoom_level(web_view, zoom);
+    if (web_view == get_active_webview())
+        update_zoom_badge(web_view);
 }
 
 static void update_star(WebKitWebView *view) {
@@ -352,7 +356,8 @@ static void update_tab_visuals(WebKitWebView *web_view) {
     GtkWidget *label = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_label"));
     GtkWidget *close_btn = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_close"));
     GtkWidget *favicon = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_favicon"));
-    GtkWidget *mute = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_mute"));
+    GtkWidget *mute_btn = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_mute"));
+    GtkWidget *mute_icon = GTK_WIDGET(g_object_get_data(G_OBJECT(web_view), "tab_mute_icon"));
     bool pinned = tab_is_pinned(web_view);
     bool muted = webkit_web_view_get_is_muted(web_view) != FALSE;
 
@@ -416,11 +421,17 @@ static void update_tab_visuals(WebKitWebView *web_view) {
             gtk_widget_show(close_btn);
     }
 
-    if (mute) {
-        gtk_image_set_from_icon_name(GTK_IMAGE(mute), muted ? "audio-volume-muted-symbolic" :
-                                     "audio-volume-high-symbolic", GTK_ICON_SIZE_MENU);
-        gtk_widget_set_tooltip_text(mute, muted ? "Tab is muted" : "Playing audio");
-        gtk_widget_set_visible(mute, muted || webkit_web_view_is_playing_audio(web_view));
+    if (mute_btn) {
+        if (mute_icon) {
+            gtk_image_set_from_icon_name(GTK_IMAGE(mute_icon),
+                                         muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic",
+                                         GTK_ICON_SIZE_MENU);
+        }
+        gtk_widget_set_tooltip_text(mute_btn,
+                                    muted ? kite_tr("Tab is muted — click to unmute")
+                                          : kite_tr("Playing audio — click to mute"));
+        bool show_audio = muted || webkit_web_view_is_playing_audio(web_view);
+        gtk_widget_set_visible(mute_btn, show_audio);
     }
 
     const gchar *title = tab_effective_title(web_view);
@@ -455,18 +466,89 @@ static void remember_closed_tab(WebKitWebView *web_view) {
     const gchar *uri = tab_effective_uri(web_view);
     if (!uri || !*uri || g_str_has_prefix(uri, "kite://newtab") || g_str_has_prefix(uri, "about:"))
         return;
+    const gchar *title = tab_effective_title(web_view);
+    session_record_closed_tab(uri, title ? title : "");
 
     browser().closed_tabs.push_back(uri);
     if (browser().closed_tabs.size() > max_closed_tabs)
         browser().closed_tabs.erase(browser().closed_tabs.begin());
 }
 
-void reopen_last_closed_tab() {
-    if (browser().closed_tabs.empty())
+void reopen_closed_tab_at(size_t index) {
+    ClosedTabEntry entry;
+    if (session_pop_closed_tab(index, entry) && !entry.url.empty()) {
+        create_new_tab(entry.url.c_str());
         return;
-    std::string url = browser().closed_tabs.back();
-    browser().closed_tabs.pop_back();
-    create_new_tab(url.c_str());
+    }
+    if (index == 0 && !browser().closed_tabs.empty()) {
+        std::string url = browser().closed_tabs.back();
+        browser().closed_tabs.pop_back();
+        create_new_tab(url.c_str());
+    }
+}
+
+void reopen_last_closed_tab() {
+    reopen_closed_tab_at(0);
+}
+
+void reopen_closed_window_at(size_t index) {
+    ClosedWindowEntry entry;
+    if (!session_pop_closed_window(index, entry) || entry.window.tabs.urls.empty())
+        return;
+    open_window_from_group(entry.window);
+}
+
+void reopen_last_closed_window() {
+    reopen_closed_window_at(0);
+}
+
+static void capture_tab_thumbnail(WebKitWebView *web_view, GtkWidget *target_image = nullptr) {
+    if (!web_view || tab_is_suspended(web_view) || !gtk_widget_get_mapped(GTK_WIDGET(web_view)))
+        return;
+    struct ThumbReq {
+        WebKitWebView *view = nullptr;
+        GtkWidget *image = nullptr;
+    };
+    auto *req = new ThumbReq;
+    req->view = WEBKIT_WEB_VIEW(g_object_ref(web_view));
+    if (target_image) {
+        req->image = target_image;
+        g_object_add_weak_pointer(G_OBJECT(target_image), reinterpret_cast<gpointer *>(&req->image));
+    }
+    webkit_web_view_get_snapshot(
+        web_view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+        +[](GObject *source, GAsyncResult *res, gpointer data) {
+            auto *req = static_cast<ThumbReq *>(data);
+            g_autoptr(GError) err = nullptr;
+            cairo_surface_t *surface =
+                webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), res, &err);
+            if (surface) {
+                int w = cairo_image_surface_get_width(surface);
+                int h = cairo_image_surface_get_height(surface);
+                if (w > 0 && h > 0) {
+                    GdkPixbuf *pb = gdk_pixbuf_get_from_surface(surface, 0, 0, w, h);
+                    if (pb) {
+                        constexpr int kThumbW = 240;
+                        constexpr int kThumbH = 148;
+                        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pb, kThumbW, kThumbH, GDK_INTERP_BILINEAR);
+                        g_object_unref(pb);
+                        if (scaled) {
+                            g_object_set_data_full(G_OBJECT(req->view), "kite_tab_thumb",
+                                                   g_object_ref(scaled), g_object_unref);
+                            if (req->image && GTK_IS_IMAGE(req->image))
+                                gtk_image_set_from_pixbuf(GTK_IMAGE(req->image), scaled);
+                            g_object_unref(scaled);
+                        }
+                    }
+                }
+                cairo_surface_destroy(surface);
+            }
+            if (req->image)
+                g_object_remove_weak_pointer(G_OBJECT(req->image), reinterpret_cast<gpointer *>(&req->image));
+            g_object_unref(req->view);
+            delete req;
+        },
+        req);
 }
 
 static void retry_google_search(WebKitWebView *view, const gchar *uri) {
@@ -527,6 +609,10 @@ static gboolean offer_google_fallback(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static bool is_loopback_host(const std::string &host) {
+    return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]";
+}
+
 static gboolean on_site_response(WebKitWebView *view, WebKitPolicyDecision *decision,
                                  WebKitPolicyDecisionType type, gpointer) {
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && https_only()) {
@@ -534,20 +620,17 @@ static gboolean on_site_response(WebKitWebView *view, WebKitPolicyDecision *deci
         auto *action = webkit_navigation_policy_decision_get_navigation_action(navigation);
         auto *request = webkit_navigation_action_get_request(action);
         const char *uri = webkit_uri_request_get_uri(request);
-        if (uri && g_str_has_prefix(uri, "http://") && !http_allowed(url_host(uri))) {
-            // Replaying a POST as a GET would lose the request body. Block
-            // insecure submissions and downgrade redirects instead.
+        std::string host = uri ? url_host(uri) : "";
+        if (uri && g_str_has_prefix(uri, "http://") && !is_loopback_host(host) && !http_allowed(host)) {
             std::string secure = "https://" + std::string(uri + 7);
             const char *target = webkit_navigation_action_get_frame_name(action);
             bool top_level = !g_strcmp0(target, "_top") ||
                              (!target && (!g_strcmp0(uri, webkit_web_view_get_uri(view)) ||
                                           webkit_navigation_action_is_user_gesture(action) ||
                                           !webkit_web_view_get_uri(view)));
-            bool upgrade = top_level && g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0 &&
-                           !webkit_navigation_action_is_redirect(action);
             webkit_policy_decision_ignore(decision);
-            if (upgrade)
-                webkit_web_view_load_uri(view, secure.c_str());
+            if (top_level)
+                show_https_only_interstitial(view, uri, secure.c_str());
             return TRUE;
         }
     }
@@ -562,6 +645,9 @@ static gboolean on_site_response(WebKitWebView *view, WebKitPolicyDecision *deci
 }
 
 static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data) {
+    if (load_event == WEBKIT_LOAD_STARTED) extensions_tab_event(web_view, "webNavigation.onBeforeNavigate");
+    if (load_event == WEBKIT_LOAD_COMMITTED) extensions_tab_event(web_view, "webNavigation.onCommitted");
+    if (load_event == WEBKIT_LOAD_FINISHED) extensions_tab_event(web_view, "webNavigation.onCompleted");
     WindowScope scope(GTK_WIDGET(web_view));
     const gchar *uri = webkit_web_view_get_uri(web_view);
     // Observe top-level navigation, including server redirects. Leaving the
@@ -616,8 +702,10 @@ static void on_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event,
 
         update_bookmark_button(web_view);
         update_tab_visuals(web_view);
-        if (!webview_is_incognito(web_view))
+        if (!webview_is_incognito(web_view)) {
             schedule_session_save();
+            capture_tab_thumbnail(web_view);
+        }
     }
 
     if (web_view != get_active_webview())
@@ -801,6 +889,11 @@ static void show_tab_context_menu(WebKitWebView *web_view, GdkEventButton *event
     add_menu_item(menu, in_split ? kite_tr("Move out of split pane") : kite_tr("Move to split pane"),
                   G_CALLBACK(on_menu_move_split), web_view);
 
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    GtkWidget *recent_item = gtk_menu_item_new_with_label(kite_tr("Recently closed"));
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(recent_item), tabs_build_recently_closed_menu());
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), recent_item);
+
     gtk_widget_show_all(menu);
     gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(web_view), nullptr);
     g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
@@ -912,6 +1005,7 @@ static void page_action(GSimpleAction *action, GVariant *, WebKitWebView *view) 
 
 static gboolean page_menu(WebKitWebView *view, WebKitContextMenu *menu, GdkEvent *,
                           WebKitHitTestResult *hit, gpointer) {
+    extensions_page_menu(view, menu, hit);
     auto add = [&](const char *name, const char *title, const char *label = nullptr) {
         g_autoptr(GSimpleAction) action = g_simple_action_new(name, nullptr);
         if (label)
@@ -1000,10 +1094,18 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     GtkWidget *tab_favicon = gtk_image_new_from_icon_name("web-browser-symbolic", GTK_ICON_SIZE_MENU);
     gtk_widget_set_no_show_all(tab_favicon, TRUE);
     gtk_widget_set_valign(tab_favicon, GTK_ALIGN_CENTER);
-    GtkWidget *tab_mute = gtk_image_new_from_icon_name("audio-volume-muted-symbolic", GTK_ICON_SIZE_MENU);
+    GtkWidget *tab_mute_icon = gtk_image_new_from_icon_name("audio-volume-muted-symbolic", GTK_ICON_SIZE_MENU);
+    GtkWidget *tab_mute = gtk_button_new();
+    gtk_button_set_image(GTK_BUTTON(tab_mute), tab_mute_icon);
+    gtk_button_set_relief(GTK_BUTTON(tab_mute), GTK_RELIEF_NONE);
+    gtk_widget_set_focus_on_click(tab_mute, FALSE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab_mute), "tab-mute-btn");
     gtk_widget_set_no_show_all(tab_mute, TRUE);
     gtk_widget_set_valign(tab_mute, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(tab_mute, "Tab is muted");
+    gtk_widget_set_tooltip_text(tab_mute, kite_tr("Tab is muted — click to unmute"));
+    g_signal_connect(tab_mute, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+        tab_toggle_muted(WEBKIT_WEB_VIEW(data));
+    }), web_view);
 
     GtkWidget *spinner = gtk_spinner_new();
     gtk_widget_set_no_show_all(spinner, TRUE);
@@ -1027,6 +1129,7 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_object_set_data(G_OBJECT(web_view), "tab_box", tab_box);
     g_object_set_data(G_OBJECT(web_view), "tab_favicon", tab_favicon);
     g_object_set_data(G_OBJECT(web_view), "tab_mute", tab_mute);
+    g_object_set_data(G_OBJECT(web_view), "tab_mute_icon", tab_mute_icon);
     g_object_set_data(G_OBJECT(web_view), "tab_close", close_btn);
 
     if (container) {
@@ -1062,6 +1165,11 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     g_signal_connect(web_view, "notify::title", G_CALLBACK(on_title_changed), tab_label);
     g_signal_connect(web_view, "notify::is-playing-audio", G_CALLBACK(on_favicon_changed), NULL);
     g_signal_connect(web_view, "notify::favicon", G_CALLBACK(on_favicon_changed), NULL);
+    g_signal_connect(web_view, "mouse-target-changed",
+                     G_CALLBACK(+[](WebKitWebView *view, WebKitHitTestResult *hit, guint, gpointer) {
+                         WindowScope scope(GTK_WIDGET(view));
+                         update_link_preview(view, hit);
+                     }), nullptr);
     attach_mouse_gestures(GTK_WIDGET(web_view));
     g_signal_connect(web_view, "context-menu", G_CALLBACK(page_menu), nullptr);
     g_signal_connect(web_view, "create", G_CALLBACK(on_create_tab), NULL);
@@ -1078,6 +1186,10 @@ static WebKitWebView *create_tab_view(const gchar *url, gboolean incognito, WebK
     gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(browser().notebook), GTK_WIDGET(web_view), TRUE);
     if (select_tab)
         gtk_notebook_set_current_page(GTK_NOTEBOOK(browser().notebook), index);
+    extensions_tab_event(web_view, "tabs.onCreated");
+    g_signal_connect(web_view, "destroy", G_CALLBACK(+[](WebKitWebView *view, gpointer) {
+        extensions_tab_event(view, "tabs.onRemoved");
+    }), nullptr);
     if (load_url)
         webkit_web_view_load_uri(web_view, url);
     return web_view;
@@ -1367,4 +1479,307 @@ bool tab_close_id(int id) {
         return false;
     close_tab(web_view);
     return true;
+}
+
+GtkWidget *tabs_build_recently_closed_menu() {
+    GtkWidget *menu = gtk_menu_new();
+    auto closed_wins = session_closed_windows();
+    auto closed_tabs = session_closed_tabs();
+
+    if (closed_wins.empty() && closed_tabs.empty()) {
+        GtkWidget *empty = gtk_menu_item_new_with_label(kite_tr("No recently closed tabs or windows"));
+        gtk_widget_set_sensitive(empty, FALSE);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), empty);
+        return menu;
+    }
+
+    if (!closed_wins.empty()) {
+        GtkWidget *hdr = gtk_menu_item_new_with_label(kite_tr("Closed windows"));
+        gtk_widget_set_sensitive(hdr, FALSE);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), hdr);
+        size_t limit = std::min<size_t>(closed_wins.size(), 5);
+        for (size_t i = 0; i < limit; ++i) {
+            const auto &w = closed_wins[i].window.tabs;
+            std::string first = w.urls.empty() ? "" : url_host(w.urls.front());
+            if (first.empty() && !w.urls.empty())
+                first = w.urls.front();
+            g_autofree gchar *label = g_strdup_printf(
+                "%s (%zu %s)%s%s", kite_tr("Window"), w.urls.size(),
+                w.urls.size() == 1 ? kite_tr("tab") : kite_tr("tabs"),
+                first.empty() ? "" : " — ", first.c_str());
+            GtkWidget *item = gtk_menu_item_new_with_label(label);
+            g_signal_connect(item, "activate", G_CALLBACK(+[](GtkMenuItem *, gpointer data) {
+                reopen_closed_window_at(GPOINTER_TO_SIZE(data));
+            }), GSIZE_TO_POINTER(i));
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+        }
+        if (!closed_tabs.empty())
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    }
+
+    if (!closed_tabs.empty()) {
+        GtkWidget *hdr = gtk_menu_item_new_with_label(kite_tr("Closed tabs"));
+        gtk_widget_set_sensitive(hdr, FALSE);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), hdr);
+        size_t limit = std::min<size_t>(closed_tabs.size(), 10);
+        for (size_t i = 0; i < limit; ++i) {
+            std::string label = closed_tabs[i].title.empty() ? closed_tabs[i].url : closed_tabs[i].title;
+            if (label.size() > 54)
+                label = label.substr(0, 51) + "...";
+            GtkWidget *item = gtk_menu_item_new_with_label(label.c_str());
+            gtk_widget_set_tooltip_text(item, closed_tabs[i].url.c_str());
+            g_signal_connect(item, "activate", G_CALLBACK(+[](GtkMenuItem *, gpointer data) {
+                reopen_closed_tab_at(GPOINTER_TO_SIZE(data));
+            }), GSIZE_TO_POINTER(i));
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+        }
+    }
+
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+    GtkWidget *clear_item = gtk_menu_item_new_with_label(kite_tr("Clear recently closed"));
+    g_signal_connect(clear_item, "activate", G_CALLBACK(+[](GtkMenuItem *, gpointer) {
+        session_clear_closed_history();
+        browser().closed_tabs.clear();
+    }), nullptr);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), clear_item);
+    return menu;
+}
+
+void show_tab_overview() {
+    if (!browser().main_window)
+        return;
+
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        kite_tr("Tab overview"), GTK_WINDOW(browser().main_window),
+        static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        kite_tr("Close"), GTK_RESPONSE_CLOSE, nullptr);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 920, 600);
+
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 14);
+    gtk_box_set_spacing(GTK_BOX(content), 10);
+
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *search = gtk_search_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(search), kite_tr("Search open tabs by title or URL…"));
+    gtk_box_pack_start(GTK_BOX(top), search, TRUE, TRUE, 0);
+
+    GtkWidget *count_lbl = gtk_label_new("");
+    gtk_style_context_add_class(gtk_widget_get_style_context(count_lbl), "dim-label");
+    gtk_box_pack_start(GTK_BOX(top), count_lbl, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), top, FALSE, FALSE, 0);
+
+    GtkWidget *scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    GtkWidget *flow = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(flow), 4);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(flow), 2);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(flow), 12);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(flow), 12);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(flow), TRUE);
+    gtk_widget_set_valign(flow, GTK_ALIGN_START);
+    gtk_container_add(GTK_CONTAINER(scroll), flow);
+    gtk_box_pack_start(GTK_BOX(content), scroll, TRUE, TRUE, 0);
+
+    GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    auto closed_tabs = session_closed_tabs();
+    auto closed_wins = session_closed_windows();
+    if (!closed_tabs.empty()) {
+        GtkWidget *btn_rt = gtk_button_new_with_label(kite_tr("Reopen closed tab (Ctrl+Shift+T)"));
+        g_signal_connect(btn_rt, "clicked", G_CALLBACK(+[](GtkButton *, gpointer dlg) {
+            gtk_dialog_response(GTK_DIALOG(dlg), GTK_RESPONSE_CLOSE);
+            reopen_last_closed_tab();
+        }), dialog);
+        gtk_box_pack_start(GTK_BOX(footer), btn_rt, FALSE, FALSE, 0);
+    }
+    if (!closed_wins.empty()) {
+        GtkWidget *btn_rw = gtk_button_new_with_label(kite_tr("Restore closed window (Ctrl+Shift+N)"));
+        g_signal_connect(btn_rw, "clicked", G_CALLBACK(+[](GtkButton *, gpointer dlg) {
+            gtk_dialog_response(GTK_DIALOG(dlg), GTK_RESPONSE_CLOSE);
+            reopen_last_closed_window();
+        }), dialog);
+        gtk_box_pack_start(GTK_BOX(footer), btn_rw, FALSE, FALSE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(content), footer, FALSE, FALSE, 0);
+
+    struct OverviewState {
+        GtkWidget *dialog = nullptr;
+        GtkWidget *flow = nullptr;
+        GtkWidget *search = nullptr;
+        GtkWidget *count_lbl = nullptr;
+        int first_visible_id = 0;
+    };
+    auto *st = new OverviewState{dialog, flow, search, count_lbl, 0};
+    g_object_set_data_full(G_OBJECT(dialog), "kite-overview-state", st,
+                           [](gpointer p) { delete static_cast<OverviewState *>(p); });
+
+    auto populate = [](OverviewState *state) {
+        GList *children = gtk_container_get_children(GTK_CONTAINER(state->flow));
+        for (GList *l = children; l; l = l->next)
+            gtk_widget_destroy(GTK_WIDGET(l->data));
+        g_list_free(children);
+
+        const gchar *raw_q = gtk_entry_get_text(GTK_ENTRY(state->search));
+        g_autofree gchar *q_lower = g_utf8_strdown(raw_q ? raw_q : "", -1);
+        std::string needle = q_lower ? q_lower : "";
+
+        auto tabs = tabs_list();
+        size_t shown = 0;
+        state->first_visible_id = 0;
+
+        for (const auto &info : tabs) {
+            g_autofree gchar *t_low = g_utf8_strdown(info.title.c_str(), -1);
+            g_autofree gchar *u_low = g_utf8_strdown(info.url.c_str(), -1);
+            std::string hay = std::string(t_low ? t_low : "") + " " + (u_low ? u_low : "");
+            if (!needle.empty() && hay.find(needle) == std::string::npos)
+                continue;
+
+            if (state->first_visible_id == 0)
+                state->first_visible_id = info.id;
+            ++shown;
+
+            WebKitWebView *view = tab_webview_for_id(info.id);
+            bool playing = view && webkit_web_view_is_playing_audio(view);
+
+            GtkWidget *card_frame = gtk_frame_new(nullptr);
+            gtk_frame_set_shadow_type(GTK_FRAME(card_frame), GTK_SHADOW_IN);
+            GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+            gtk_container_set_border_width(GTK_CONTAINER(card), 8);
+            gtk_container_add(GTK_CONTAINER(card_frame), card);
+
+            // Header row: title + audio/mute toggle + close button
+            GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+            std::string title_str = info.title.empty() ? (info.url.empty() ? "New Tab" : info.url) : info.title;
+            GtkWidget *title_lbl = gtk_label_new(title_str.c_str());
+            gtk_label_set_ellipsize(GTK_LABEL(title_lbl), PANGO_ELLIPSIZE_END);
+            gtk_label_set_max_width_chars(GTK_LABEL(title_lbl), 24);
+            gtk_label_set_xalign(GTK_LABEL(title_lbl), 0.0f);
+            if (info.active) {
+                g_autofree gchar *esc = g_markup_escape_text(title_str.c_str(), -1);
+                g_autofree gchar *mk = g_strdup_printf("<b>%s</b>", esc);
+                gtk_label_set_markup(GTK_LABEL(title_lbl), mk);
+            }
+            gtk_box_pack_start(GTK_BOX(hdr), title_lbl, TRUE, TRUE, 0);
+
+            if (playing || info.muted) {
+                GtkWidget *mbtn = gtk_button_new_from_icon_name(
+                    info.muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic",
+                    GTK_ICON_SIZE_MENU);
+                gtk_button_set_relief(GTK_BUTTON(mbtn), GTK_RELIEF_NONE);
+                gtk_widget_set_tooltip_text(mbtn, info.muted ? kite_tr("Unmute tab") : kite_tr("Mute tab"));
+                g_object_set_data(G_OBJECT(mbtn), "kite-tab-id", GINT_TO_POINTER(info.id));
+                g_signal_connect(mbtn, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer) {
+                    int tid = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "kite-tab-id"));
+                    if (auto *v = tab_webview_for_id(tid)) {
+                        tab_toggle_muted(v);
+                        bool now_muted = webkit_web_view_get_is_muted(v) != FALSE;
+                        gtk_button_set_image(btn, gtk_image_new_from_icon_name(
+                            now_muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic",
+                            GTK_ICON_SIZE_MENU));
+                    }
+                }), nullptr);
+                gtk_box_pack_start(GTK_BOX(hdr), mbtn, FALSE, FALSE, 0);
+            }
+
+            GtkWidget *xbtn = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_MENU);
+            gtk_button_set_relief(GTK_BUTTON(xbtn), GTK_RELIEF_NONE);
+            gtk_widget_set_tooltip_text(xbtn, kite_tr("Close tab"));
+            g_object_set_data(G_OBJECT(xbtn), "kite-tab-id", GINT_TO_POINTER(info.id));
+            g_object_set_data(G_OBJECT(xbtn), "kite-overview-card", card_frame);
+            g_signal_connect(xbtn, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer dlg) {
+                int tid = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "kite-tab-id"));
+                auto *frame = GTK_WIDGET(g_object_get_data(G_OBJECT(btn), "kite-overview-card"));
+                tab_close_id(tid);
+                if (frame) {
+                    GtkWidget *parent = gtk_widget_get_parent(frame);
+                    if (parent)
+                        gtk_widget_destroy(parent);
+                }
+                if (tabs_list().empty())
+                    gtk_dialog_response(GTK_DIALOG(dlg), GTK_RESPONSE_CLOSE);
+            }), state->dialog);
+            gtk_box_pack_start(GTK_BOX(hdr), xbtn, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(card), hdr, FALSE, FALSE, 0);
+
+            // Preview thumbnail button (click to activate tab)
+            GtkWidget *thumb_btn = gtk_button_new();
+            gtk_button_set_relief(GTK_BUTTON(thumb_btn), GTK_RELIEF_NONE);
+            GtkWidget *thumb_img = nullptr;
+            GdkPixbuf *cached = view ? static_cast<GdkPixbuf *>(g_object_get_data(G_OBJECT(view), "kite_tab_thumb"))
+                                     : nullptr;
+            if (cached && !info.incognito) {
+                thumb_img = gtk_image_new_from_pixbuf(cached);
+            } else {
+                const char *fallback_icon = info.incognito ? "user-invisible-symbolic"
+                                          : info.suspended ? "weather-clear-night-symbolic"
+                                                           : "web-browser-symbolic";
+                thumb_img = gtk_image_new_from_icon_name(fallback_icon, GTK_ICON_SIZE_DIALOG);
+            }
+            gtk_widget_set_size_request(thumb_img, 200, 124);
+            gtk_container_add(GTK_CONTAINER(thumb_btn), thumb_img);
+            if (view && !info.incognito && !info.suspended)
+                capture_tab_thumbnail(view, thumb_img);
+
+            g_object_set_data(G_OBJECT(thumb_btn), "kite-tab-id", GINT_TO_POINTER(info.id));
+            g_signal_connect(thumb_btn, "clicked", G_CALLBACK(+[](GtkButton *btn, gpointer dlg) {
+                int tid = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "kite-tab-id"));
+                tab_activate_id(tid);
+                gtk_dialog_response(GTK_DIALOG(dlg), GTK_RESPONSE_CLOSE);
+            }), state->dialog);
+            gtk_box_pack_start(GTK_BOX(card), thumb_btn, TRUE, TRUE, 0);
+
+            // Meta line: host + badges
+            std::string meta = url_host(info.url);
+            if (meta.empty())
+                meta = info.url;
+            if (info.active)
+                meta += " · Active";
+            if (info.pinned)
+                meta += " · Pinned";
+            if (info.incognito)
+                meta += " · Incognito";
+            if (info.suspended)
+                meta += " · Sleeping";
+            GtkWidget *meta_lbl = gtk_label_new(meta.c_str());
+            gtk_label_set_ellipsize(GTK_LABEL(meta_lbl), PANGO_ELLIPSIZE_END);
+            gtk_label_set_max_width_chars(GTK_LABEL(meta_lbl), 28);
+            gtk_label_set_xalign(GTK_LABEL(meta_lbl), 0.0f);
+            gtk_style_context_add_class(gtk_widget_get_style_context(meta_lbl), "dim-label");
+            gtk_box_pack_start(GTK_BOX(card), meta_lbl, FALSE, FALSE, 0);
+
+            gtk_flow_box_insert(GTK_FLOW_BOX(state->flow), card_frame, -1);
+        }
+
+        g_autofree gchar *cnt = g_strdup_printf("%zu / %zu %s", shown, tabs.size(),
+                                                tabs.size() == 1 ? kite_tr("tab") : kite_tr("tabs"));
+        gtk_label_set_text(GTK_LABEL(state->count_lbl), cnt);
+        gtk_widget_show_all(state->flow);
+    };
+
+    populate(st);
+
+    g_signal_connect(search, "search-changed", G_CALLBACK(+[](GtkSearchEntry *, gpointer data) {
+        auto *state = static_cast<OverviewState *>(data);
+        // Re-run filter by emitting populate via stored function pointer.
+        auto fn = reinterpret_cast<void (*)(OverviewState *)>(
+            g_object_get_data(G_OBJECT(state->dialog), "kite-overview-populate"));
+        if (fn)
+            fn(state);
+    }), st);
+    g_object_set_data(G_OBJECT(dialog), "kite-overview-populate",
+                      reinterpret_cast<gpointer>(static_cast<void (*)(OverviewState *)>(populate)));
+
+    g_signal_connect(search, "activate", G_CALLBACK(+[](GtkEntry *, gpointer data) {
+        auto *state = static_cast<OverviewState *>(data);
+        if (state->first_visible_id > 0) {
+            tab_activate_id(state->first_visible_id);
+            gtk_dialog_response(GTK_DIALOG(state->dialog), GTK_RESPONSE_CLOSE);
+        }
+    }), st);
+
+    gtk_widget_show_all(content);
+    gtk_widget_grab_focus(search);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
 }

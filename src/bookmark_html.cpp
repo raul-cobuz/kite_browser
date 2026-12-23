@@ -63,6 +63,8 @@ struct PreviewParser {
                 std::string url = xml_text(xmlGetProp(node, BAD_CAST "href"));
                 if (!supported_url(url)) {
                     ++preview.unsupported;
+                    if (preview.errors.size() < 20)
+                        preview.errors.push_back("Unsupported URL: " + (url.empty() ? "(empty)" : url));
                     continue;
                 }
                 std::string title = xml_text(xmlNodeGetContent(node));
@@ -205,16 +207,30 @@ std::vector<BookmarkNode> bookmark_tree() {
     return std::move(bookmarks[0]);
 }
 
-bool bookmark_html_export(const char *filename, std::string &error) {
+void count_export_nodes(const std::vector<BookmarkNode> &nodes, BookmarkExportReport &report) {
+    for (const auto &node : nodes) {
+        if (node.url.empty()) {
+            ++report.exported_folders;
+            count_export_nodes(node.children, report);
+        } else {
+            ++report.exported_bookmarks;
+        }
+    }
+}
+
+bool bookmark_html_export(const char *filename, BookmarkExportReport &report, std::string &error) {
+    report = {};
     if (!history_is_ready()) {
         error = "The bookmark database is unavailable.";
         return false;
     }
 
+    auto tree = bookmark_tree();
+    count_export_nodes(tree, report);
     std::string html = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
                        "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
                        "<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n";
-    export_nodes(bookmark_tree(), html, 0);
+    export_nodes(tree, html, 0);
 
     g_autoptr(GError) write_error = nullptr;
     if (!g_file_set_contents_full(filename, html.data(), html.size(), G_FILE_SET_CONTENTS_CONSISTENT,
@@ -223,4 +239,9 @@ bool bookmark_html_export(const char *filename, std::string &error) {
         return false;
     }
     return true;
+}
+
+bool bookmark_html_export(const char *filename, std::string &error) {
+    BookmarkExportReport report;
+    return bookmark_html_export(filename, report, error);
 }

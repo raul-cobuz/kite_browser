@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 #include "ai_logic.h"
 #include "history.h"
@@ -39,6 +40,9 @@ static bool strip_tracking_params_enabled = true;
 static bool clear_on_exit = false;
 static gchar *sync_folder = nullptr;
 static bool sync_on_startup = true;
+static bool sync_bookmarks = true;
+static bool sync_pins = true;
+static bool sync_history = true;
 static bool sync_settings = true;
 static bool newtab_clock = true;
 static bool newtab_weather = false;
@@ -58,6 +62,17 @@ static gchar *ai_persona = nullptr;
 static gchar *ai_font_size = nullptr;
 static bool lazy_restore = true;
 static int tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+static bool onboarding_completed = false;
+static bool https_only_enabled = true;
+static gchar *tracking_protection_mode = nullptr;
+static gchar *permission_preset = nullptr;
+static int permission_expiry_hours = 0;
+static ClearOnExitConfig clear_exit_cfg;
+struct PermMeta {
+    gint64 updated_at_us = 0;
+    bool session_only = false;
+};
+static std::unordered_map<std::string, PermMeta> permission_metadata;
 static bool settings_migration_failed = false;
 
 static constexpr const char *kAiApiKeySecretName = "ai.api_key";
@@ -344,6 +359,9 @@ void load_settings() {
     free_secret_cstr(ai_api_key);
     g_free(ai_persona);
     g_free(ai_font_size);
+    g_free(tracking_protection_mode);
+    g_free(permission_preset);
+    permission_metadata.clear();
 
     permission_decisions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     site_zoom_levels = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -368,6 +386,9 @@ void load_settings() {
     clear_on_exit = false;
     sync_folder = g_strdup("");
     sync_on_startup = true;
+    sync_bookmarks = true;
+    sync_pins = true;
+    sync_history = true;
     sync_settings = true;
     newtab_clock = true;
     newtab_weather = false;
@@ -387,6 +408,12 @@ void load_settings() {
     ai_font_size = g_strdup(KITE_DEFAULT_AI_FONT_SIZE);
     lazy_restore = true;
     tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+    onboarding_completed = false;
+    https_only_enabled = true;
+    tracking_protection_mode = g_strdup("standard");
+    permission_preset = g_strdup("balanced");
+    permission_expiry_hours = 0;
+    clear_exit_cfg = ClearOnExitConfig{};
     settings_migration_failed = false;
 
     int file_version = 0;
@@ -464,10 +491,24 @@ void load_settings() {
             gchar *value = g_key_file_get_string(settings, "permissions", keys[i], nullptr);
             if (!value)
                 continue;
+            bool valid_perm = false;
             if (g_strcmp0(value, "allow") == 0) {
                 g_hash_table_replace(permission_decisions, g_strdup(keys[i]), GINT_TO_POINTER(1));
+                valid_perm = true;
             } else if (g_strcmp0(value, "deny") == 0) {
                 g_hash_table_replace(permission_decisions, g_strdup(keys[i]), GINT_TO_POINTER(0));
+                valid_perm = true;
+            }
+            if (valid_perm) {
+                PermMeta meta;
+                g_autofree gchar *raw_meta = g_key_file_get_string(settings, "permissions_meta", keys[i], nullptr);
+                if (raw_meta && *raw_meta) {
+                    const char *comma = std::strchr(raw_meta, ',');
+                    meta.updated_at_us = g_ascii_strtoll(raw_meta, nullptr, 10);
+                    if (comma && g_strcmp0(comma + 1, "session") == 0)
+                        meta.session_only = true;
+                }
+                permission_metadata[keys[i]] = meta;
             }
             g_free(value);
         }
@@ -479,6 +520,7 @@ void load_settings() {
         g_autofree gchar *raw_homepage = string_setting("general", "homepage", "kite://newtab");
         homepage = sanitize_homepage(raw_homepage);
     }
+    onboarding_completed = boolean_setting("general", "onboarding_completed", false);
 
     g_free(search_engine);
     gchar *configured_engine = string_setting("search", "engine", "google");
@@ -523,6 +565,41 @@ void load_settings() {
         clear_on_exit = clear_data;
     }
 
+    https_only_enabled = boolean_setting("privacy", "https_only", true);
+    g_free(tracking_protection_mode);
+    {
+        g_autofree gchar *raw_tp = string_setting("privacy", "tracking_protection_mode", "standard");
+        tracking_protection_mode = g_strdup(g_ascii_strcasecmp(raw_tp, "strict") == 0 ? "strict" : "standard");
+    }
+    g_free(permission_preset);
+    {
+        g_autofree gchar *raw_pp = string_setting("permissions_policy", "preset", "balanced");
+        if (g_ascii_strcasecmp(raw_pp, "strict") == 0)
+            permission_preset = g_strdup("strict");
+        else if (g_ascii_strcasecmp(raw_pp, "permissive") == 0)
+            permission_preset = g_strdup("permissive");
+        else
+            permission_preset = g_strdup("balanced");
+    }
+    {
+        GError *exp_err = nullptr;
+        gint hrs = g_key_file_get_integer(settings, "permissions_policy", "expiry_hours", &exp_err);
+        if (exp_err) {
+            g_clear_error(&exp_err);
+            permission_expiry_hours = 0;
+        } else {
+            permission_expiry_hours = (hrs < 0) ? -1 : CLAMP(hrs, 0, 8760);
+        }
+    }
+    clear_exit_cfg.history = boolean_setting("clear_on_exit", "history", false);
+    clear_exit_cfg.cookies = boolean_setting("clear_on_exit", "cookies", true);
+    clear_exit_cfg.cache = boolean_setting("clear_on_exit", "cache", true);
+    clear_exit_cfg.local_storage = boolean_setting("clear_on_exit", "local_storage", true);
+    clear_exit_cfg.downloads = boolean_setting("clear_on_exit", "downloads", false);
+    clear_exit_cfg.session_tabs = boolean_setting("clear_on_exit", "session_tabs", false);
+
+    settings_prune_expired_permissions(false);
+
     g_free(sync_folder);
     sync_folder = string_setting("sync", "folder", "");
 
@@ -533,6 +610,12 @@ void load_settings() {
         sync_on_startup = startup_sync;
     }
 
+    sync_bookmarks = !g_key_file_has_key(settings, "sync", "bookmarks", nullptr) ||
+        g_key_file_get_boolean(settings, "sync", "bookmarks", nullptr);
+    sync_pins = !g_key_file_has_key(settings, "sync", "pins", nullptr) ||
+        g_key_file_get_boolean(settings, "sync", "pins", nullptr);
+    sync_history = !g_key_file_has_key(settings, "sync", "history", nullptr) ||
+        g_key_file_get_boolean(settings, "sync", "history", nullptr);
     gboolean sync_settings_enabled = g_key_file_get_boolean(settings, "sync", "include_settings", &error);
     if (error) {
         g_clear_error(&error);
@@ -692,6 +775,7 @@ void save_settings() {
         g_free(key);
     }
     g_key_file_set_string(settings, "general", "homepage", settings_homepage());
+    g_key_file_set_boolean(settings, "general", "onboarding_completed", onboarding_completed);
     g_key_file_set_string(settings, "search", "engine", settings_search_engine());
     g_key_file_set_boolean(settings, "search", "google_fallback", google_fallback);
     g_key_file_set_boolean(settings, "search", "google_fallback_opt_in", google_fallback);
@@ -703,9 +787,24 @@ void save_settings() {
     g_key_file_set_boolean(settings, "privacy", "block_ads", block_ads);
     g_key_file_set_boolean(settings, "privacy", "strip_tracking_params", strip_tracking_params_enabled);
     g_key_file_set_boolean(settings, "privacy", "clear_on_exit", clear_on_exit);
+    g_key_file_set_boolean(settings, "privacy", "https_only", https_only_enabled);
+    g_key_file_set_string(settings, "privacy", "tracking_protection_mode", settings_tracking_protection_mode());
+
+    g_key_file_set_string(settings, "permissions_policy", "preset", settings_permission_preset());
+    g_key_file_set_integer(settings, "permissions_policy", "expiry_hours", permission_expiry_hours);
+
+    g_key_file_set_boolean(settings, "clear_on_exit", "history", clear_exit_cfg.history);
+    g_key_file_set_boolean(settings, "clear_on_exit", "cookies", clear_exit_cfg.cookies);
+    g_key_file_set_boolean(settings, "clear_on_exit", "cache", clear_exit_cfg.cache);
+    g_key_file_set_boolean(settings, "clear_on_exit", "local_storage", clear_exit_cfg.local_storage);
+    g_key_file_set_boolean(settings, "clear_on_exit", "downloads", clear_exit_cfg.downloads);
+    g_key_file_set_boolean(settings, "clear_on_exit", "session_tabs", clear_exit_cfg.session_tabs);
 
     g_key_file_set_string(settings, "sync", "folder", settings_sync_folder());
     g_key_file_set_boolean(settings, "sync", "on_startup", sync_on_startup);
+    g_key_file_set_boolean(settings, "sync", "bookmarks", sync_bookmarks);
+    g_key_file_set_boolean(settings, "sync", "pins", sync_pins);
+    g_key_file_set_boolean(settings, "sync", "history", sync_history);
     g_key_file_set_boolean(settings, "sync", "include_settings", sync_settings);
 
     g_key_file_set_string(settings, "ai", "provider", settings_ai_provider());
@@ -748,15 +847,25 @@ void save_settings() {
     }
 
     g_key_file_remove_group(settings, "permissions", nullptr);
+    g_key_file_remove_group(settings, "permissions_meta", nullptr);
 
     if (permission_decisions) {
         GHashTableIter iter;
         gpointer key = nullptr;
         gpointer value = nullptr;
         g_hash_table_iter_init(&iter, permission_decisions);
-        while (g_hash_table_iter_next(&iter, &key, &value))
-            g_key_file_set_string(settings, "permissions", (const gchar *)key,
+        while (g_hash_table_iter_next(&iter, &key, &value)) {
+            const gchar *k = static_cast<const gchar *>(key);
+            g_key_file_set_string(settings, "permissions", k,
                                   GPOINTER_TO_INT(value) ? "allow" : "deny");
+            auto it = permission_metadata.find(k);
+            if (it != permission_metadata.end() && (it->second.updated_at_us > 0 || it->second.session_only)) {
+                g_autofree gchar *m = g_strdup_printf("%" G_GINT64_FORMAT ",%s",
+                                                      it->second.updated_at_us,
+                                                      it->second.session_only ? "session" : "persist");
+                g_key_file_set_string(settings, "permissions_meta", k, m);
+            }
+        }
     }
 
     g_key_file_remove_group(settings, "zoom", nullptr);
@@ -809,24 +918,145 @@ gchar *permission_key(const gchar *type, const gchar *origin) {
     return g_string_free(escaped, FALSE);
 }
 
+static bool is_permission_expired(const std::string &key_str) {
+    auto it = permission_metadata.find(key_str);
+    if (it == permission_metadata.end())
+        return false;
+    if (permission_expiry_hours > 0 && it->second.updated_at_us > 0) {
+        gint64 cutoff = g_get_real_time() - static_cast<gint64>(permission_expiry_hours) * 3600LL * G_USEC_PER_SEC;
+        if (it->second.updated_at_us < cutoff)
+            return true;
+    }
+    return false;
+}
+
+static bool decode_permission_key_str(const char *raw_key, std::string &type_out, std::string &origin_out) {
+    if (!raw_key)
+        return false;
+    const char *bar = std::strchr(raw_key, '|');
+    if (!bar || bar == raw_key)
+        return false;
+    type_out.assign(raw_key, static_cast<size_t>(bar - raw_key));
+    origin_out.clear();
+    for (const char *p = bar + 1; *p; ++p) {
+        if (*p != '_') {
+            origin_out.push_back(*p);
+            continue;
+        }
+        if (!p[1] || !p[2])
+            return false;
+        int hi = g_ascii_xdigit_value(p[1]);
+        int lo = g_ascii_xdigit_value(p[2]);
+        if (hi < 0 || lo < 0 || (hi == 0 && lo == 0))
+            return false;
+        origin_out.push_back(static_cast<char>((hi << 4) | lo));
+        p += 2;
+    }
+    return !origin_out.empty();
+}
+
 gint get_permission_decision(const gchar *type, const gchar *origin) {
     if (!permission_decisions || !type || !origin)
         return -1;
 
     gchar *key = permission_key(type, origin);
+    if (is_permission_expired(key)) {
+        g_hash_table_remove(permission_decisions, key);
+        permission_metadata.erase(key);
+        g_free(key);
+        save_settings();
+        return -1;
+    }
     gpointer value = nullptr;
     gboolean found = g_hash_table_lookup_extended(permission_decisions, key, nullptr, &value);
     g_free(key);
     return found ? (GPOINTER_TO_INT(value) ? 1 : 0) : -1;
 }
 
-void remember_permission_decision(const gchar *type, const gchar *origin, gboolean allow) {
+void remember_permission_decision_ex(const gchar *type, const gchar *origin, gboolean allow, bool session_only) {
     if (!permission_decisions || !type || !origin)
         return;
 
     gchar *key = permission_key(type, origin);
+    std::string key_str(key);
     g_hash_table_replace(permission_decisions, key, GINT_TO_POINTER(allow ? 1 : 0));
+    permission_metadata[key_str] = PermMeta{g_get_real_time(), session_only || permission_expiry_hours == -1};
     save_settings();
+}
+
+void remember_permission_decision(const gchar *type, const gchar *origin, gboolean allow) {
+    remember_permission_decision_ex(type, origin, allow, permission_expiry_hours == -1);
+}
+
+void settings_clear_permission_decision(const gchar *type, const gchar *origin) {
+    if (!permission_decisions || !type || !origin)
+        return;
+    g_autofree gchar *key = permission_key(type, origin);
+    g_hash_table_remove(permission_decisions, key);
+    permission_metadata.erase(key);
+    save_settings();
+}
+
+void settings_clear_all_permissions() {
+    if (permission_decisions)
+        g_hash_table_remove_all(permission_decisions);
+    permission_metadata.clear();
+    save_settings();
+}
+
+int settings_prune_expired_permissions(bool session_ending) {
+    if (!permission_decisions)
+        return 0;
+    std::vector<std::string> to_remove;
+    GHashTableIter iter;
+    gpointer key = nullptr;
+    g_hash_table_iter_init(&iter, permission_decisions);
+    while (g_hash_table_iter_next(&iter, &key, nullptr)) {
+        std::string k(static_cast<const char *>(key));
+        auto it = permission_metadata.find(k);
+        bool session_perm = (it != permission_metadata.end() && it->second.session_only) ||
+                            (permission_expiry_hours == -1);
+        if ((session_ending && session_perm) || is_permission_expired(k))
+            to_remove.push_back(std::move(k));
+    }
+    for (const auto &k : to_remove) {
+        g_hash_table_remove(permission_decisions, k.c_str());
+        permission_metadata.erase(k);
+    }
+    if (!to_remove.empty() && settings && settings_file)
+        save_settings();
+    return static_cast<int>(to_remove.size());
+}
+
+std::vector<StoredPermission> settings_list_permissions() {
+    std::vector<StoredPermission> out;
+    if (!permission_decisions)
+        return out;
+    settings_prune_expired_permissions(false);
+    GHashTableIter iter;
+    gpointer key = nullptr;
+    gpointer value = nullptr;
+    g_hash_table_iter_init(&iter, permission_decisions);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        const char *k = static_cast<const char *>(key);
+        StoredPermission sp;
+        sp.key = k;
+        if (!decode_permission_key_str(k, sp.type, sp.origin))
+            continue;
+        sp.allow = GPOINTER_TO_INT(value) != 0;
+        auto it = permission_metadata.find(sp.key);
+        if (it != permission_metadata.end()) {
+            sp.updated_at_us = it->second.updated_at_us;
+            sp.session_only = it->second.session_only;
+        }
+        out.push_back(std::move(sp));
+    }
+    std::sort(out.begin(), out.end(), [](const StoredPermission &a, const StoredPermission &b) {
+        if (a.origin != b.origin)
+            return a.origin < b.origin;
+        return a.type < b.type;
+    });
+    return out;
 }
 
 bool settings_dark_mode() {
@@ -1085,6 +1315,18 @@ bool settings_sync_on_startup() {
 
 void settings_set_sync_on_startup(bool enabled) {
     sync_on_startup = enabled;
+}
+
+bool sync_category(const char *name) {
+    if (g_str_equal(name, "bookmarks")) return sync_bookmarks;
+    if (g_str_equal(name, "pins")) return sync_pins;
+    return sync_history;
+}
+
+void set_sync_category(const char *name, bool enabled) {
+    if (g_str_equal(name, "bookmarks")) sync_bookmarks = enabled;
+    else if (g_str_equal(name, "pins")) sync_pins = enabled;
+    else if (g_str_equal(name, "history")) sync_history = enabled;
 }
 
 bool settings_sync_settings() {
@@ -1352,25 +1594,31 @@ void set_input_binding(const char *section, const char *action, const char *valu
 }
 
 bool https_only() {
-    return settings && g_key_file_get_boolean(settings, "privacy", "https_only", nullptr);
+    return https_only_enabled;
 }
 
 bool http_allowed(const std::string &host) {
-    return settings && !host.empty() && g_key_file_get_boolean(settings, "http_exceptions", host.c_str(), nullptr);
+    if (host.empty())
+        return false;
+    g_autofree gchar *norm = normalize_host(host.c_str());
+    return settings && norm && g_key_file_get_boolean(settings, "http_exceptions", norm, nullptr);
 }
 
 void set_https_only(bool enabled) {
-    g_key_file_set_boolean(settings, "privacy", "https_only", enabled);
+    https_only_enabled = enabled;
+    if (settings)
+        g_key_file_set_boolean(settings, "privacy", "https_only", enabled);
     save_settings();
 }
 
 void set_http_allowed(const std::string &host, bool enabled) {
-    if (host.empty())
+    g_autofree gchar *norm = normalize_host(host.c_str());
+    if (!norm || !settings)
         return;
     if (enabled)
-        g_key_file_set_boolean(settings, "http_exceptions", host.c_str(), TRUE);
+        g_key_file_set_boolean(settings, "http_exceptions", norm, TRUE);
     else
-        g_key_file_remove_key(settings, "http_exceptions", host.c_str(), nullptr);
+        g_key_file_remove_key(settings, "http_exceptions", norm, nullptr);
     save_settings();
 }
 
@@ -1396,5 +1644,184 @@ void replace_http_exceptions(const std::vector<std::string> &hosts) {
     g_key_file_remove_group(settings, "http_exceptions", nullptr);
     for (const auto &host : hosts)
         g_key_file_set_boolean(settings, "http_exceptions", host.c_str(), TRUE);
+    save_settings();
+}
+
+bool settings_onboarding_completed() {
+    return onboarding_completed;
+}
+
+void settings_set_onboarding_completed(bool completed) {
+    onboarding_completed = completed;
+}
+
+bool settings_reset_section(const char *section) {
+    if (!section || !*section)
+        return false;
+    std::string sec(section);
+    if (sec == "appearance") {
+        dark_mode = false;
+        settings_set_theme_mode(KITE_DEFAULT_THEME_MODE);
+        settings_set_accent_color(KITE_DEFAULT_ACCENT);
+        settings_set_ui_density(KITE_DEFAULT_UI_DENSITY);
+        bookmark_bar = false;
+        vertical_tabs = false;
+        if (dark_mode_exceptions)
+            g_hash_table_remove_all(dark_mode_exceptions);
+        for (const char *btn_name : {"ai", "split", "extensions", "downloads", "tools", "dark", "reader"})
+            settings_set_toolbar_button_visible(btn_name, true);
+        return true;
+    }
+    if (sec == "search") {
+        engines = default_engines;
+        bangs = default_bangs;
+        settings_set_search_engine("google");
+        google_fallback = false;
+        if (settings) {
+            g_key_file_remove_group(settings, "engines", nullptr);
+            g_key_file_remove_group(settings, "bangs", nullptr);
+        }
+        return true;
+    }
+    if (sec == "newtab") {
+        newtab_clock = true;
+        newtab_weather = false;
+        settings_set_newtab_weather_city("");
+        settings_set_newtab_weather_units("celsius");
+        settings_set_newtab_background("");
+        newtab_bg_opacity = 76;
+        newtab_bg_blur = 0;
+        settings_set_newtab_greeting("");
+        newtab_compact = false;
+        newtab_links.clear();
+        return true;
+    }
+    if (sec == "ai") {
+        settings_set_ai_provider(KITE_DEFAULT_AI_PROVIDER);
+        settings_set_ai_endpoint(KITE_DEFAULT_AI_ENDPOINT);
+        settings_set_ai_model(KITE_DEFAULT_AI_MODEL);
+        settings_set_ai_api_key("");
+        settings_set_ai_persona(KITE_DEFAULT_AI_PERSONA);
+        settings_set_ai_font_size(KITE_DEFAULT_AI_FONT_SIZE);
+        return true;
+    }
+    if (sec == "performance") {
+        lazy_restore = true;
+        tab_sleep_minutes = KITE_DEFAULT_TAB_SLEEP_MINUTES;
+        return true;
+    }
+    if (sec == "privacy") {
+        block_ads = true;
+        strip_tracking_params_enabled = true;
+        clear_on_exit = false;
+        https_only_enabled = true;
+        settings_set_tracking_protection_mode("standard");
+        settings_set_permission_preset("balanced");
+        permission_expiry_hours = 0;
+        clear_exit_cfg = ClearOnExitConfig{};
+        if (adblock_exceptions)
+            g_hash_table_remove_all(adblock_exceptions);
+        if (settings) {
+            g_key_file_set_boolean(settings, "privacy", "https_only", TRUE);
+            g_key_file_remove_group(settings, "http_exceptions", nullptr);
+            g_key_file_remove_group(settings, "clear_exceptions", nullptr);
+        }
+        return true;
+    }
+    return false;
+}
+
+const gchar *settings_tracking_protection_mode() {
+    return (tracking_protection_mode && *tracking_protection_mode) ? tracking_protection_mode : "standard";
+}
+
+void settings_set_tracking_protection_mode(const gchar *mode) {
+    g_free(tracking_protection_mode);
+    tracking_protection_mode = g_strdup((mode && g_ascii_strcasecmp(mode, "strict") == 0) ? "strict" : "standard");
+}
+
+const gchar *settings_permission_preset() {
+    return (permission_preset && *permission_preset) ? permission_preset : "balanced";
+}
+
+void settings_set_permission_preset(const gchar *preset) {
+    g_free(permission_preset);
+    if (preset && g_ascii_strcasecmp(preset, "strict") == 0)
+        permission_preset = g_strdup("strict");
+    else if (preset && g_ascii_strcasecmp(preset, "permissive") == 0)
+        permission_preset = g_strdup("permissive");
+    else
+        permission_preset = g_strdup("balanced");
+}
+
+int settings_permission_preset_decision(const char *preset, const char *type, bool is_https_origin) {
+    if (!preset || !type)
+        return -1;
+    bool is_drm = (g_strcmp0(type, "drm") == 0 || g_strcmp0(type, "media-key-system") == 0);
+    if (g_ascii_strcasecmp(preset, "strict") == 0) {
+        if (g_strcmp0(type, "media") == 0 || g_strcmp0(type, "geolocation") == 0 ||
+            g_strcmp0(type, "notifications") == 0 || g_strcmp0(type, "device-info") == 0 ||
+            g_strcmp0(type, "xr") == 0 || g_strcmp0(type, "website-data") == 0 ||
+            g_strcmp0(type, "pointer-lock") == 0 || g_strcmp0(type, "clipboard") == 0) {
+            return 0;
+        }
+        return -1;
+    }
+    if (g_ascii_strcasecmp(preset, "balanced") == 0) {
+        if (is_https_origin && (is_drm || g_strcmp0(type, "clipboard") == 0))
+            return 1;
+        return -1;
+    }
+    if (g_ascii_strcasecmp(preset, "permissive") == 0 && is_https_origin) {
+        if (g_strcmp0(type, "notifications") == 0 || g_strcmp0(type, "clipboard") == 0 ||
+            is_drm || g_strcmp0(type, "pointer-lock") == 0 || g_strcmp0(type, "device-info") == 0) {
+            return 1;
+        }
+    }
+    return -1;
+}
+
+int settings_permission_expiry_hours() {
+    return permission_expiry_hours;
+}
+
+void settings_set_permission_expiry_hours(int hours) {
+    permission_expiry_hours = (hours < 0) ? -1 : CLAMP(hours, 0, 8760);
+}
+
+ClearOnExitConfig settings_clear_on_exit_config() {
+    return clear_exit_cfg;
+}
+
+void settings_set_clear_on_exit_config(const ClearOnExitConfig &cfg) {
+    clear_exit_cfg = cfg;
+}
+
+std::vector<std::string> settings_clear_exception_hosts() {
+    std::vector<std::string> out;
+    if (!settings)
+        return out;
+    g_auto(GStrv) keys = g_key_file_get_keys(settings, "clear_exceptions", nullptr, nullptr);
+    for (int i = 0; keys && keys[i]; ++i) {
+        if (g_key_file_get_boolean(settings, "clear_exceptions", keys[i], nullptr))
+            out.emplace_back(keys[i]);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool settings_is_clear_exception_host(const std::string &host) {
+    g_autofree gchar *norm = normalize_host(host.c_str());
+    return settings && norm && g_key_file_get_boolean(settings, "clear_exceptions", norm, nullptr);
+}
+
+void settings_set_clear_exception_host(const std::string &host, bool keep_data) {
+    g_autofree gchar *norm = normalize_host(host.c_str());
+    if (!norm || !settings)
+        return;
+    if (keep_data)
+        g_key_file_set_boolean(settings, "clear_exceptions", norm, TRUE);
+    else
+        g_key_file_remove_key(settings, "clear_exceptions", norm, nullptr);
     save_settings();
 }

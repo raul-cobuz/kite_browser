@@ -31,6 +31,7 @@ bool review_sync(std::vector<SyncConflict> &items) {
     int row = 0;
     auto cell = [&](int column, const std::string &value) {
         auto *label = GTK_LABEL(gtk_label_new(value.c_str()));
+        gtk_label_set_selectable(label, TRUE);
         gtk_label_set_line_wrap(label, TRUE);
         gtk_label_set_line_wrap_mode(label, PANGO_WRAP_WORD_CHAR);
         gtk_label_set_max_width_chars(label, 30);
@@ -48,8 +49,18 @@ bool review_sync(std::vector<SyncConflict> &items) {
         cell(1, item.local);
         cell(2, item.incoming);
         auto *check = gtk_check_button_new();
+        atk_object_set_name(gtk_widget_get_accessible(check), ("Accept incoming " + item.item).c_str());
         gtk_grid_attach(grid, check, 3, row, 1, 1);
         checks.push_back(GTK_TOGGLE_BUTTON(check));
+    }
+    for (const char *label : {"Keep all local", "Accept all incoming"}) {
+        auto *button = gtk_button_new_with_label(label);
+        g_object_set_data(G_OBJECT(button), "incoming", GINT_TO_POINTER(label[0] == 'A'));
+        g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton *button, gpointer data) {
+            for (auto *check : *static_cast<std::vector<GtkToggleButton *> *>(data))
+                gtk_toggle_button_set_active(check, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "incoming")));
+        }), &checks);
+        gtk_box_pack_start(box, button, FALSE, FALSE, 2);
     }
     gtk_widget_show_all(dialog);
     bool ok = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
@@ -239,16 +250,48 @@ bool confirm_restore_preview(const char *path, const BackupPreview &preview) {
 }
 }
 
+// GIO delegates DAV authentication and credential storage to the desktop.
+static bool mount_sync_folder(GFile *directory, std::string &error) {
+    g_autoptr(GMountOperation) operation = gtk_mount_operation_new(parent());
+    struct Mount {
+        GMainLoop *loop;
+        GError *failure;
+    } mount{g_main_loop_new(nullptr, FALSE), nullptr};
+    g_file_mount_enclosing_volume(directory, G_MOUNT_MOUNT_NONE, operation, nullptr,
+        [](GObject *object, GAsyncResult *result, gpointer data) {
+            auto *mount = static_cast<Mount *>(data);
+            g_file_mount_enclosing_volume_finish(G_FILE(object), result, &mount->failure);
+            g_main_loop_quit(mount->loop);
+        }, &mount);
+    g_main_loop_run(mount.loop);
+    g_main_loop_unref(mount.loop);
+    bool ok = !mount.failure || g_error_matches(mount.failure, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
+    if (!ok) error = std::string("WebDAV (GVfs): ") + mount.failure->message;
+    g_clear_error(&mount.failure);
+    return ok;
+}
+
 bool interactive_sync(SyncResult *result, std::string &error, int encryption_change) {
     std::string folder = settings_sync_folder();
     if (folder.empty() || profile_is_guest()) {
         error = "Choose a sync folder in a regular profile.";
         return false;
     }
-    std::ifstream input(folder + "/" + sync_file_name(), std::ios::binary);
+    bool remote = folder.rfind("davs://", 0) == 0;
+    g_autoptr(GFile) directory = remote ? g_file_new_for_uri(folder.c_str()) : g_file_new_for_path(folder.c_str());
+    if (remote && !mount_sync_folder(directory, error)) return false;
+    g_autoptr(GFile) file = g_file_get_child(directory, sync_file_name());
+    g_autoptr(GError) failure = nullptr;
+    g_autoptr(GFileInputStream) input = g_file_read(file, nullptr, &failure);
     char prefix[16];
-    input.read(prefix, sizeof prefix);
-    bool existing = encrypted_payload(std::string(prefix, input.gcount()));
+    gsize length = 0;
+    if ((!input && !g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) ||
+        (input && !g_input_stream_read_all(G_INPUT_STREAM(input), prefix, sizeof prefix, &length, nullptr, &failure))) {
+        error = failure->message;
+        return false;
+    }
+    g_clear_object(&input);
+    bool existing = encrypted_payload(std::string(prefix, length));
     bool encrypt = encryption_change > 0 || (encryption_change == 0 && (existing || sync_encryption_enabled()));
     if (encryption_change < 0 && !existing) {
         set_sync_encryption(false);
@@ -259,7 +302,8 @@ bool interactive_sync(SyncResult *result, std::string &error, int encryption_cha
         error = "Sync canceled.";
         return false;
     }
-    SyncOptions options{encrypt, password.c_str(), review_sync};
+    SyncOptions options{encrypt, password.c_str(), review_sync,
+                        sync_category("bookmarks"), sync_category("pins"), sync_category("history")};
     bool ok = sync_folder(folder.c_str(), settings_sync_settings(), result, &error, options);
     if (!password.empty())
         explicit_bzero(password.data(), password.size());

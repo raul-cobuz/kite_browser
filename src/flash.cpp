@@ -1,6 +1,9 @@
 #include "flash.h"
 
 #include "adblock.h"
+#include "browser_window.h"
+#include "profile.h"
+#include <glib/gstdio.h>
 
 extern "C" {
 extern const char kite_ruffle_license[], kite_ruffle_license_end[];
@@ -18,18 +21,62 @@ struct Asset {
     const char *mime;
 };
 
+std::string consent_path() {
+    return std::string(profile_config_dir()) + "/flash-sites.ini";
+}
+
+bool allow_player(WebKitWebView *view) {
+    if (!view) return false;
+    const char *url = webkit_web_view_get_uri(view);
+    if (!url) return false;
+    g_autoptr(GUri) uri = g_uri_parse(url, G_URI_FLAGS_NONE, nullptr);
+    if (!uri || !g_uri_get_host(uri)) return false;
+    const char *host = g_uri_get_host(uri);
+    const char *scheme = g_uri_get_scheme(uri);
+    if (g_str_equal(scheme, "kite")) return g_str_equal(host, "flash");
+    if (!g_str_equal(scheme, "https") && !g_str_equal(scheme, "http")) return false;
+    bool private_view = webview_is_incognito(view);
+    g_autofree char *origin = g_uri_join(G_URI_FLAGS_NONE, scheme, nullptr, host, g_uri_get_port(uri), "", nullptr, nullptr);
+    g_autoptr(GKeyFile) sites = g_key_file_new();
+    auto path = consent_path();
+    if (!private_view) {
+        g_key_file_load_from_file(sites, path.c_str(), G_KEY_FILE_NONE, nullptr);
+        if (g_key_file_get_boolean(sites, "allowed", origin, nullptr)) return true;
+    }
+    auto *parent = gtk_widget_get_toplevel(GTK_WIDGET(view));
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : nullptr,
+        GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Allow Flash playback on %s?", origin);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+        "Ruffle will run embedded SWF content on this page, including its frames.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "Block", GTK_RESPONSE_CANCEL, "Allow once", GTK_RESPONSE_ACCEPT, nullptr);
+    if (!private_view) gtk_dialog_add_button(GTK_DIALOG(dialog), "Always allow", GTK_RESPONSE_YES);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    int choice = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    if (!private_view && choice == GTK_RESPONSE_YES) {
+        g_key_file_set_boolean(sites, "allowed", origin, TRUE);
+        if (!g_key_file_save_to_file(sites, path.c_str(), nullptr)) g_warning("Could not save Flash consent");
+    }
+    return choice == GTK_RESPONSE_ACCEPT || choice == GTK_RESPONSE_YES;
+}
+
 // Expose only the immutable emulator assets. The browser's internal pages
 // have their own scheme and never acquire these cross-origin permissions.
 void serve_runtime(WebKitURISchemeRequest *request, gpointer) {
     static const Asset assets[] = {
         {"/license", kite_ruffle_license, kite_ruffle_license_end, "text/plain"},
         {"/ruffle.js", kite_ruffle_js, kite_ruffle_js_end, "application/javascript"},
-        {"/ruffle_web_bg.QDRSAAAZ.wasm", kite_ruffle_wasm, kite_ruffle_wasm_end, "application/wasm"},
-        {"/ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm", kite_ruffle_mvp, kite_ruffle_mvp_end, "application/wasm"},
+        {"/ruffle_web_bg.RZPQPLWJ.wasm", kite_ruffle_wasm, kite_ruffle_wasm_end, "application/wasm"},
+        {"/ruffle_web-wasm_mvp_bg.SSC7XAB6.wasm", kite_ruffle_mvp, kite_ruffle_mvp_end, "application/wasm"},
     };
     for (const auto &asset : assets) {
         if (g_strcmp0(webkit_uri_scheme_request_get_path(request), asset.path) != 0)
             continue;
+        if (asset.start == kite_ruffle_js && !allow_player(webkit_uri_scheme_request_get_web_view(request))) {
+            g_autoptr(GError) denied = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "Flash blocked");
+            webkit_uri_scheme_request_finish_error(request, denied);
+            return;
+        }
         auto length = asset.end - asset.start;
         g_autoptr(GInputStream) stream = g_memory_input_stream_new_from_data(asset.start, length, nullptr);
         g_autoptr(WebKitURISchemeResponse) response = webkit_uri_scheme_response_new(stream, length);
@@ -46,6 +93,10 @@ void serve_runtime(WebKitURISchemeRequest *request, gpointer) {
 }
 
 } // namespace
+
+void flash_clear_sites() {
+    g_remove(consent_path().c_str());
+}
 
 void flash_register_runtime(WebKitWebContext *context) {
     auto *security = webkit_web_context_get_security_manager(context);
@@ -64,6 +115,13 @@ void flash_init_embeds() {
         observer.disconnect();
         if (window.RufflePlayer) return;
         const script = document.createElement('script');
+        script.onerror = () => {
+          const note = document.createElement('p');
+          note.setAttribute('role', 'status');
+          note.textContent = 'Flash playback blocked or unavailable. Reload to review access or open a standalone SWF in Kite’s Flash player.';
+          const target = document.querySelector(selector);
+          (target?.closest('object') || target)?.before(note);
+        };
         script.src = 'kite-ruffle://runtime/ruffle.js';
         (document.head || document.documentElement).appendChild(script);
       }
@@ -116,7 +174,7 @@ const char *flash_player_content() {
 </div></div>
 <div id="stage"><p>Drop a .swf game here</p></div>
 <p role="status" id="status">Powered by Ruffle · Works offline</p>
-<a href="kite-ruffle://runtime/license">Ruffle 0.8.0 license</a>
+<a href="kite-ruffle://runtime/license">Ruffle 0.9.0-nightly.2026.12.23 license</a>
 </main>
 <script>window.RufflePlayer = {config:{polyfills:false, autoplay:'on', allowScriptAccess:false,
   backgroundExecutionMode:'none', allowNetworking:'none', openUrlMode:'deny'}};</script>
@@ -149,7 +207,7 @@ const char *flash_player_content() {
       restart.disabled = fullscreen.disabled = false;
       player.focus();
     } catch (error) {
-      if (file === current) status.textContent = 'Unable to play this file. ' + error.message;
+      if (file === current) status.textContent = 'Unable to play this file. ' + error.message + ' Try a standalone SWF. External assets, network calls and some ActionScript features may be unavailable.';
     }
   }
   document.getElementById('open').onclick = () => input.click();

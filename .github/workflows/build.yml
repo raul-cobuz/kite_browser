@@ -28,6 +28,9 @@ jobs:
             libxml2-dev \
             python3
 
+      - name: Validate translations and coverage
+        run: python3 scripts/check_translations.py
+
       - name: Build
         run: make
 

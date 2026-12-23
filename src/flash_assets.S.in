@@ -9,6 +9,6 @@
 
 asset kite_ruffle_license LICENSE_MIT
 asset kite_ruffle_js ruffle.js
-asset kite_ruffle_wasm ruffle_web_bg.QDRSAAAZ.wasm
-asset kite_ruffle_mvp ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm
+asset kite_ruffle_wasm ruffle_web_bg.RZPQPLWJ.wasm
+asset kite_ruffle_mvp ruffle_web-wasm_mvp_bg.SSC7XAB6.wasm
 .section .note.GNU-stack,"",@progbits

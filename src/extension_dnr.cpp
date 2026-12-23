@@ -194,6 +194,14 @@ bool parse_rule(JSCValue *rule_obj, WebKitRule &out) {
         out.is_allow = true;
     } else if (action_type == "upgradeScheme") {
         out.action_type = "make-https";
+    } else if (action_type == "redirect") {
+        g_autoptr(JSCValue) redirect = jsc_value_object_get_property(action_obj, "redirect");
+        if (!jsc_value_is_object(redirect)) return false;
+        g_autoptr(JSCValue) transform = jsc_value_object_get_property(redirect, "transform");
+        if (!jsc_value_is_object(transform) || get_string(transform, "scheme") != "https") return false;
+        g_auto(GStrv) fields = jsc_value_object_enumerate_properties(transform);
+        if (!fields || g_strv_length(fields) != 1) return false;
+        out.action_type = "make-https";
     } else if (action_type == "modifyHeaders") {
         if (modifies_cookie_removal(action_obj, "requestHeaders") ||
             modifies_cookie_removal(action_obj, "responseHeaders")) {
@@ -213,6 +221,22 @@ bool parse_rule(JSCValue *rule_obj, WebKitRule &out) {
 
     std::string regex_filter = get_string(cond_obj, "regexFilter");
     std::string url_filter = get_string(cond_obj, "urlFilter");
+    // Dropping an unsupported condition would silently broaden the rule.
+    g_auto(GStrv) keys = jsc_value_object_enumerate_properties(cond_obj);
+    const std::unordered_set<std::string> supported = {
+        "domainType", "urlFilter", "regexFilter", "resourceTypes", "excludedResourceTypes",
+        "isUrlFilterCaseSensitive", "initiatorDomains", "domains", "excludedInitiatorDomains",
+        "excludedDomains", "requestDomains"
+    };
+    for (auto key = keys; key && *key; ++key)
+        if (!supported.count(*key)) return false;
+    if (jsc_value_object_has_property(cond_obj, "requestDomains")) {
+        auto domains = get_string_array(cond_obj, "requestDomains");
+        if (domains.size() != 1 || !regex_filter.empty() || !url_filter.empty() || domains.front().empty() ||
+            domains.front().find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") != std::string::npos)
+            return false;
+        url_filter = "||" + domains.front() + "^";
+    }
     if (!regex_filter.empty()) {
         out.url_filter = regex_filter;
     } else if (!url_filter.empty()) {

@@ -8,3 +8,7 @@ gboolean on_load_failed(WebKitWebView *web_view, WebKitLoadEvent load_event, con
 gboolean on_load_failed_with_tls_errors(WebKitWebView *web_view, const gchar *failing_uri, GTlsCertificate *certificate,
                                         GTlsCertificateFlags errors, gpointer user_data);
 void on_web_process_terminated(WebKitWebView *web_view, WebKitWebProcessTerminationReason reason, gpointer user_data);
+
+// Renders an HTTPS-Only Mode warning interstitial allowing the user to try
+// HTTPS or explicitly add a plain-HTTP exception for the blocked host.
+void show_https_only_interstitial(WebKitWebView *web_view, const gchar *http_uri, const gchar *https_uri);

@@ -79,6 +79,8 @@ void settings_set_sync_folder(const gchar *path);
 bool settings_sync_on_startup();
 void settings_set_sync_on_startup(bool enabled);
 bool settings_sync_settings();
+bool sync_category(const char *name);
+void set_sync_category(const char *name, bool enabled);
 void settings_set_sync_settings(bool enabled);
 
 // Start-page customization. These preferences are separate from the five
@@ -147,3 +149,55 @@ std::vector<std::string> http_exceptions();
 bool sync_encryption_enabled();
 void set_sync_encryption(bool enabled);
 void replace_http_exceptions(const std::vector<std::string> &hosts);
+
+bool settings_onboarding_completed();
+void settings_set_onboarding_completed(bool completed);
+
+// Resets a single settings section ("appearance", "search", "newtab", "ai",
+// "performance", "privacy") back to defaults without modifying other sections.
+bool settings_reset_section(const char *section);
+
+// Tracking protection mode: "standard" (default) or "strict".
+const gchar *settings_tracking_protection_mode();
+void settings_set_tracking_protection_mode(const gchar *mode);
+
+// Permission policy preset: "strict", "balanced" (default), or "permissive".
+const gchar *settings_permission_preset();
+void settings_set_permission_preset(const gchar *preset);
+// Returns 1 (auto-allow), 0 (auto-deny), or -1 (prompt user) for an undecided site.
+int settings_permission_preset_decision(const char *preset, const char *type, bool is_https_origin);
+
+// Permission auto-expiry in hours: 0 = never expire, -1 = expire on session end,
+// >0 = expire after N hours (e.g. 24, 168, 720).
+int settings_permission_expiry_hours();
+void settings_set_permission_expiry_hours(int hours);
+
+struct StoredPermission {
+    std::string key;
+    std::string type;
+    std::string origin;
+    bool allow = false;
+    gint64 updated_at_us = 0;
+    bool session_only = false;
+};
+
+std::vector<StoredPermission> settings_list_permissions();
+void remember_permission_decision_ex(const gchar *type, const gchar *origin, gboolean allow, bool session_only);
+void settings_clear_permission_decision(const gchar *type, const gchar *origin);
+void settings_clear_all_permissions();
+int settings_prune_expired_permissions(bool session_ending = false);
+
+struct ClearOnExitConfig {
+    bool history = false;
+    bool cookies = true;
+    bool cache = true;
+    bool local_storage = true;
+    bool downloads = false;
+    bool session_tabs = false;
+};
+
+ClearOnExitConfig settings_clear_on_exit_config();
+void settings_set_clear_on_exit_config(const ClearOnExitConfig &cfg);
+std::vector<std::string> settings_clear_exception_hosts();
+bool settings_is_clear_exception_host(const std::string &host);
+void settings_set_clear_exception_host(const std::string &host, bool keep_data);

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <fcntl.h>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -69,6 +70,7 @@ struct BackgroundHost {
 };
 
 struct RegisteredHandler {
+    WebKitUserContentManager *manager = nullptr;
     std::string name;
     std::string world;
     gulong signal_id = 0;
@@ -80,6 +82,16 @@ struct PendingReply {
     std::string extension_id;
     guint timeout_id = 0;
 };
+
+struct Alarm {
+    guint timer;
+    double scheduled;
+    double period;
+};
+using ExtensionKey = std::pair<std::string, std::string>;
+std::map<ExtensionKey, Alarm> alarms;
+std::map<ExtensionKey, std::string> menus;
+std::map<std::string, std::string> session_storage;
 
 gchar *extension_root = nullptr;
 WebKitWebContext *web_context = nullptr;
@@ -284,6 +296,8 @@ void parse_action_object(JSCValue *root, const char *key, ExtensionInfo &info) {
         g_object_unref(action);
 }
 
+bool resolve_extension_file(const std::string &, const std::string &, std::string &);
+
 bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector<ContentScriptSpec> &scripts,
                     std::vector<DnrRulesetSpec> &dnr_rulesets) {
     gchar *contents = nullptr;
@@ -308,6 +322,9 @@ bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector
         return false;
     }
 
+    int version = json_int(root, "manifest_version");
+    if (version != 2 && version != 3)
+        info.error = "Expected manifest_version 2 or 3.";
     info.name = json_string(root, "name");
     info.version = json_string(root, "version");
     info.description = json_string(root, "description");
@@ -395,8 +412,12 @@ bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector
         info.background_page = json_string(background, "page");
         if (info.background_scripts.empty()) {
             std::string worker = json_string(background, "service_worker");
-            if (!worker.empty())
+            if (!worker.empty()) {
+                info.worker = true;
                 info.background_scripts.push_back(worker);
+                if (json_string(background, "type") == "module")
+                    info.error = "Module workers are unsupported. Bundle a classic script.";
+            }
         }
     }
     if (background)
@@ -427,8 +448,8 @@ bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector
 
             info.script_count += (int)spec.js.size();
             info.style_count += (int)spec.css.size();
-            if (!spec.js.empty() || !spec.css.empty())
-                scripts.push_back(spec);
+            if (spec.js.empty() && spec.css.empty()) info.error = "Content scripts require js or css files.";
+            else scripts.push_back(spec);
         }
     }
     if (content_scripts)
@@ -437,9 +458,38 @@ bool parse_manifest(const gchar *manifest_path, ExtensionInfo &info, std::vector
     g_object_unref(root);
     g_object_unref(context);
 
-    if (info.name.empty())
-        info.name = "Unnamed extension";
-    return true;
+    if (info.name.empty() || !g_regex_match_simple("^[0-9]+(\\.[0-9]+){0,3}$", info.version.c_str(),
+                                                  G_REGEX_DEFAULT, G_REGEX_MATCH_DEFAULT))
+        info.error = "A name and numeric version (example 1.0) are required.";
+    g_autofree gchar *base = g_path_get_dirname(manifest_path);
+    auto check = [&](const std::string &file) {
+        std::string path;
+        if (!resolve_extension_file(base, file, path) || !g_file_test(path.c_str(), G_FILE_TEST_IS_REGULAR))
+            info.error = "Missing or invalid extension file: " + file;
+    };
+    if (!info.background_page.empty() && !info.background_scripts.empty())
+        info.error = "Use one background entry point.";
+    for (auto &file : info.background_scripts) check(file);
+    for (auto &file : {info.background_page, info.options_page, info.popup_page})
+        if (!file.empty()) check(file);
+    for (auto &rule : dnr_rulesets) check(rule.path);
+    for (auto &permission : info.permissions)
+        if (permission == "<all_urls>" || permission.find("://") != std::string::npos)
+            info.host_permissions.push_back(permission);
+    info.sites = info.host_permissions;
+    for (auto &spec : scripts) {
+        if (spec.matches.empty()) info.error = "Missing content_scripts.matches.";
+        for (auto &match : spec.matches)
+            if (match != "<all_urls>" && !g_regex_match_simple("^((https?|[*])://[^/]+/|file:///)", match.c_str(),
+                                                               G_REGEX_DEFAULT, G_REGEX_MATCH_DEFAULT))
+                info.error = "Unsupported content match: " + match;
+        for (auto &file : spec.js) check(file);
+        for (auto &file : spec.css) check(file);
+        for (auto &match : spec.matches)
+            if (std::find(info.sites.begin(), info.sites.end(), match) == info.sites.end())
+                info.sites.push_back(match);
+    }
+    return info.error.empty();
 }
 
 // ---------------------------------------------------------------------------
@@ -475,17 +525,12 @@ gchar *extension_path(const std::string &id) {
 }
 
 std::string world_name_for(const std::string &id) {
-    std::string world = "kite_ext_";
-    for (unsigned char c : id)
-        world.push_back((g_ascii_isalnum(c) || c == '_') ? (char)c : '_');
-    return world;
+    return "kite_ext_" + id;
 }
 
 std::string handler_name_for(const std::string &id) {
-    std::string name = "kiteExt_";
-    for (unsigned char c : id)
-        name.push_back((g_ascii_isalnum(c) || c == '_') ? (char)c : '_');
-    return name;
+    g_autofree gchar *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, id.c_str(), -1);
+    return std::string("kiteExt_") + digest;
 }
 
 bool resolve_extension_file(const std::string &base, const std::string &relative, std::string &result) {
@@ -595,26 +640,29 @@ std::string replace_token(std::string source, const std::string &token, const st
 
 const char *CHROME_SHIM = R"JS(
 (function () {
-  if (window.__kiteExtensionShim) return;
-  window.__kiteExtensionShim = true;
+  if (globalThis.__kiteExtensionShim) return;
+  globalThis.__kiteExtensionShim = true;
 
   var EXT_ID = "__KITE_EXT_ID__";
   var HANDLER_NAME = "__KITE_HANDLER__";
+  var token = "__TOKEN__";
   var CONTEXT = "__KITE_CONTEXT__";
   var MANIFEST = __KITE_MANIFEST__;
   var PERMISSIONS = __KITE_PERMISSIONS__;
+  var origins = __ORIGINS__;
   var runtimeListeners = [];
   var installedListeners = [];
   var startupListeners = [];
   var commandListeners = [];
 
   function handler() {
-    return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[HANDLER_NAME];
+    return globalThis.webkit && globalThis.webkit.messageHandlers && globalThis.webkit.messageHandlers[HANDLER_NAME];
   }
 
   function post(payload) {
     var channel = handler();
     if (!channel) return Promise.reject(new Error("Kite extension API bridge is unavailable"));
+    payload.token = token;
     payload.extensionId = EXT_ID;
     payload.context = CONTEXT;
     return Promise.resolve(channel.postMessage(payload));
@@ -666,8 +714,8 @@ const char *CHROME_SHIM = R"JS(
     };
   }
 
-  var chrome = window.chrome || {};
-  window.chrome = chrome;
+  var chrome = globalThis.chrome || {};
+  globalThis.chrome = chrome;
   chrome.runtime = chrome.runtime || {};
   chrome.runtime.id = EXT_ID;
   chrome.runtime.lastError = undefined;
@@ -694,25 +742,26 @@ const char *CHROME_SHIM = R"JS(
     return withCallback(call("runtime.openOptionsPage", {}), callback);
   };
 
-  function storageArea() {
+  function storageArea(session) {
     return {
       get: function (keys, callback) {
-        return withCallback(call("storage.get", {keys: normalizeKeys(keys)}), callback);
+        return withCallback(call("storage.get", {session: !!session, keys: normalizeKeys(keys)}), callback);
       },
       set: function (items, callback) {
-        return withCallback(call("storage.set", {items: items || {}}), callback);
+        return withCallback(call("storage.set", {session: !!session, items: items || {}}), callback);
       },
       remove: function (keys, callback) {
-        return withCallback(call("storage.remove", {keys: normalizeKeys(keys)}), callback);
+        return withCallback(call("storage.remove", {session: !!session, keys: normalizeKeys(keys)}), callback);
       },
       clear: function (callback) {
-        return withCallback(call("storage.clear", {}), callback);
+        return withCallback(call("storage.clear", {session: !!session}), callback);
       }
     };
   }
   chrome.storage = chrome.storage || {};
   chrome.storage.QUOTA_BYTES = __KITE_QUOTA_BYTES__;
   chrome.storage.local = storageArea();
+  chrome.storage.session = storageArea(true);
   // Kite's folder sync handles cross-device data; extension sync storage uses
   // the same local store.
   chrome.storage.sync = storageArea();
@@ -764,11 +813,64 @@ const char *CHROME_SHIM = R"JS(
         id: id,
         title: options.title || "",
         message: options.message || "",
+        buttons: (options.buttons || []).map(b => b.title),
         iconUrl: options.iconUrl || ""
       }), callback);
     }
   };
 
+  const events = {};
+  function event(name) {
+    events[name] = [];
+    return eventObject(events[name]);
+  }
+  for (const name of ["onCreated","onActivated","onUpdated","onRemoved"])
+    chrome.tabs[name] = event("tabs." + name);
+  chrome.webNavigation = {};
+  for (const name of ["onBeforeNavigate","onCommitted","onCompleted"])
+    chrome.webNavigation[name] = event("webNavigation." + name);
+  chrome.notifications.onButtonClicked = event("notifications.onButtonClicked");
+  chrome.alarms = {onAlarm: event("alarms.onAlarm"),
+    create(name, options, cb) {
+      if (typeof name !== "string") { cb = options; options = name; name = ""; }
+      return withCallback(call("alarms.create", {name, options}), cb);
+    }
+  };
+  for (const op of ["get","getAll","clear","clearAll"])
+    chrome.alarms[op] = (name, cb) => withCallback(call("alarms."+op,
+      {name: typeof name === "string" ? name : ""}), typeof name === "function" ? name : cb);
+  chrome.contextMenus = {
+    onClicked: event("contextMenus.onClicked"),
+    create(options, cb) {
+      const id = String(options.id ?? Math.random());
+      withCallback(call("menus.create", {id,title:options.title}), cb);
+      return id;
+    },
+    remove: (id, cb) => withCallback(call("menus.remove", {id:String(id)}), cb),
+    removeAll: cb => withCallback(call("menus.removeAll"), cb)
+  };
+  chrome.management = {getSelf: cb => withCallback(call("management.getSelf"), cb),
+                        getAll: cb => withCallback(call("management.getAll"), cb)};
+  chrome.scripting = {
+    executeScript(options, cb) {
+      const {target, files, func, args = []} = options;
+      return withCallback(call("scripting.executeScript", {target, files,
+        code: func ? "(" + func.toString() + ")(..." + JSON.stringify(args) + ")" : ""}), cb);
+    }
+  };
+  const messages = __MESSAGES__;
+  chrome.i18n = {
+    getUILanguage: () => navigator.language,
+    getMessage(name, args = []) {
+      if (name === "@@extension_id") return EXT_ID;
+      if (name === "@@ui_locale") return navigator.language.replace("-", "_");
+      const entry = messages[name];
+      if (!entry) return "";
+      if (!Array.isArray(args)) args = [args];
+      return entry.message.replace(/\$(\w+)\$/g, (_, key) => entry.placeholders?.[key]?.content || "")
+                          .replace(/\$([1-9])/g, (_, i) => args[i-1] ?? "");
+    }
+  };
   function permissionSet() {
     var set = {};
     PERMISSIONS.forEach(function (permission) { set[permission] = true; });
@@ -777,21 +879,23 @@ const char *CHROME_SHIM = R"JS(
 
   chrome.permissions = {
     getAll: function (callback) {
-      var all = {permissions: PERMISSIONS.slice(), origins: []};
+      var all = {permissions: PERMISSIONS.slice(), origins: origins.slice()};
       if (typeof callback === "function") { callback(all); return undefined; }
       return Promise.resolve(all);
     },
     contains: function (request, callback) {
       var declared = permissionSet();
       var wanted = (request && request.permissions) || [];
-      var ok = wanted.every(function (permission) { return !!declared[permission]; });
+      var ok = wanted.every(permission => !!declared[permission]) &&
+               (request?.origins || []).every(origin => origins.includes(origin));
       if (typeof callback === "function") { callback(ok); return undefined; }
       return Promise.resolve(ok);
     },
     request: function (request, callback) {
       var declared = permissionSet();
       var wanted = (request && request.permissions) || [];
-      var ok = wanted.every(function (permission) { return !!declared[permission]; });
+      var ok = wanted.every(permission => !!declared[permission]) &&
+               (request?.origins || []).every(origin => origins.includes(origin));
       if (typeof callback === "function") { callback(ok); return undefined; }
       return Promise.resolve(ok);
     },
@@ -867,7 +971,7 @@ const char *CHROME_SHIM = R"JS(
     try {
       channel.postMessage({
         type: "runtime.response",
-        extensionId: EXT_ID,
+        extensionId: EXT_ID, token: token,
         requestId: requestId,
         response: JSON.stringify({__kiteNoReceiver: true})
       }).catch(function () {});
@@ -888,7 +992,7 @@ const char *CHROME_SHIM = R"JS(
       try {
         channel.postMessage({
           type: "runtime.response",
-          extensionId: EXT_ID,
+          extensionId: EXT_ID, token: token,
           requestId: requestId,
           response: text
         }).catch(function () {});
@@ -923,11 +1027,15 @@ const char *CHROME_SHIM = R"JS(
     }
   }
 
-  window.kiteExtDispatchMessage = function (requestId, message, sender) {
+  globalThis.kiteExtDispatchMessage = function (requestId, message, sender) {
     dispatchRuntimeMessage(requestId, message, sender);
   };
-  window.kiteExtEmitEvent = function (name, payload) {
-    if (name === "runtime.onInstalled") emitEvent(installedListeners, payload);
+  globalThis.kiteExtEmitEvent = function (name, payload) {
+    if (events[name]) {
+      for (const fn of events[name].slice()) {
+        try { fn(...payload); } catch (e) { console.error(e); }
+      }
+    } else if (name === "runtime.onInstalled") emitEvent(installedListeners, payload);
     else if (name === "runtime.onStartup") emitEvent(startupListeners, payload);
     else if (name === "commands.onCommand") emitEvent(commandListeners, payload);
   };
@@ -944,10 +1052,28 @@ std::string build_shim(const ExtensionInfo &info, const char *context_name) {
     permissions += "]";
 
     std::string source = CHROME_SHIM;
+    g_autoptr(JSCContext) context = jsc_context_new();
+    g_autoptr(JSCValue) manifest = jsc_value_new_from_json(context, info.manifest_json.c_str());
+    std::string locale = json_string(manifest, "default_locale");
+    std::string messages, path;
+    if (!locale.empty() && resolve_extension_file(info.path, "_locales/" + locale + "/messages.json", path)
+        && read_text_file(path, messages)) {
+        g_autoptr(JSCValue) catalog = jsc_value_new_from_json(context, messages.c_str());
+        messages = catalog ? value_to_json(catalog) : "{}";
+    }
+    source = replace_token(source, "__MESSAGES__", messages.empty() ? "{}" : messages);
     source = replace_token(source, "__KITE_QUOTA_BYTES__", std::to_string(storage_quota_bytes));
     source = replace_token(source, "__KITE_EXT_ID__", info.id);
     source = replace_token(source, "__KITE_HANDLER__", handler_name_for(info.id));
     source = replace_token(source, "__KITE_CONTEXT__", context_name);
+    std::string origins = "[";
+    for (auto &site : info.host_permissions) {
+        if (std::find(info.withheld.begin(), info.withheld.end(), site) != info.withheld.end()) continue;
+        if (origins.size() > 1) origins += ",";
+        origins += js_string(site);
+    }
+    source = replace_token(source, "__ORIGINS__", origins + "]");
+    source = replace_token(source, "__TOKEN__", info.token);
     source = replace_token(source, "__KITE_MANIFEST__", info.manifest_json.empty() ? "{}" : info.manifest_json);
     source = replace_token(source, "__KITE_PERMISSIONS__", permissions);
     return source;
@@ -1124,7 +1250,7 @@ bool dispatch_to_background(const ExtensionInfo &info, const std::string &reques
 bool dispatch_to_tab(const ExtensionInfo &info, int tab_id, const std::string &request_id,
                      const std::string &message_json, const std::string &sender) {
     WebKitWebView *web_view = tab_webview_for_id(tab_id);
-    if (!web_view) {
+    if (!web_view || (webview_is_incognito(web_view) && !info.incognito)) {
         complete_pending(request_id, error_reply("No tab with the requested id exists."));
         return false;
     }
@@ -1218,7 +1344,9 @@ std::string handle_storage(const ExtensionInfo &info, const std::string &type, J
     if (!has_permission(info, "storage"))
         return error_reply("The \"storage\" permission is required.");
 
-    g_autoptr(JSCValue) root = load_storage(context, info.id);
+    bool session = json_bool(payload, "session");
+    g_autoptr(JSCValue) root = session ? jsc_value_new_from_json(context, session_storage.count(info.id)
+        ? session_storage.at(info.id).c_str() : "{}") : load_storage(context, info.id);
     g_autoptr(JSCValue) keys = jsc_value_object_get_property(payload, "keys");
 
 
@@ -1262,6 +1390,12 @@ std::string handle_storage(const ExtensionInfo &info, const std::string &type, J
         root = new_object(context);
     } else {
         return error_reply("Unknown storage operation.");
+    }
+    if (session) {
+        auto json = value_to_json(root);
+        if (json.size() > storage_quota_bytes) return error_reply("Session storage quota exceeded.");
+        session_storage[info.id] = std::move(json);
+        return ok_reply("null");
     }
     return save_storage(info.id, root);
 }
@@ -1312,9 +1446,7 @@ std::string handle_tabs(const ExtensionInfo &info, const std::string &type, JSCV
         for (const auto &tab : tabs_list()) {
             if (active_only && !tab.active)
                 continue;
-            // Incognito tabs are never exposed to extensions. There is no
-            // per-extension incognito opt-in yet.
-            if (tab.incognito)
+            if (tab.incognito && !info.incognito)
                 continue;
             filtered.push_back(tab);
         }
@@ -1324,7 +1456,7 @@ std::string handle_tabs(const ExtensionInfo &info, const std::string &type, JSCV
     if (type == "tabs.get") {
         int id = json_int(payload, "id");
         for (const auto &tab : tabs_list()) {
-            if (tab.id == id && !tab.incognito)
+            if (tab.id == id && (!tab.incognito || info.incognito))
                 return ok_reply(tab_to_json(tab));
         }
         return error_reply("No tab with id " + std::to_string(id) + " exists.");
@@ -1367,7 +1499,7 @@ std::string handle_tabs(const ExtensionInfo &info, const std::string &type, JSCV
         if (properties)
             g_object_unref(properties);
         WebKitWebView *view = tab_webview_for_id(id);
-        if (!view || webview_is_incognito(view))
+        if (!view || (webview_is_incognito(view) && !info.incognito))
             return error_reply("No tab with id " + std::to_string(id) + " exists.");
         if (!url.empty())
             webkit_web_view_load_uri(view, url.c_str());
@@ -1402,7 +1534,7 @@ std::string handle_tabs(const ExtensionInfo &info, const std::string &type, JSCV
             g_object_unref(ids);
         for (int id : values) {
             WebKitWebView *view = tab_webview_for_id(id);
-            if (view && !webview_is_incognito(view))
+            if (view && (!webview_is_incognito(view) || info.incognito))
                 tab_close_id(id);
         }
         return ok_reply("null");
@@ -1432,6 +1564,24 @@ std::string handle_notifications(const ExtensionInfo &info, const std::string &t
     if (message.size() > 2000)
         message.resize(2000);
 
+    auto buttons = json_string_array(payload, "buttons");
+    if (!buttons.empty()) {
+        GtkWidget *dialog = gtk_message_dialog_new(nullptr, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO,
+                                                  GTK_BUTTONS_CLOSE, "%s", title.c_str());
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", message.c_str());
+        for (size_t i = 0; i < buttons.size() && i < 2; ++i)
+            gtk_dialog_add_button(GTK_DIALOG(dialog), buttons[i].c_str(), i);
+        g_signal_connect_data(dialog, "response", G_CALLBACK(+[](GtkDialog *dialog, gint index, gpointer data) {
+            auto &key = *static_cast<ExtensionKey *>(data);
+            if (index >= 0)
+                emit_event_to_background(key.first, "notifications.onButtonClicked",
+                                         "[" + js_string(key.second) + "," + std::to_string(index) + "]");
+            gtk_widget_destroy(GTK_WIDGET(dialog));
+        }), new ExtensionKey(info.id, id), [](gpointer data, GClosure *) { delete static_cast<ExtensionKey *>(data); },
+        G_CONNECT_DEFAULT);
+        gtk_widget_show_all(dialog);
+        return ok_reply(js_string(id));
+    }
     gchar *program = g_find_program_in_path("notify-send");
     if (program) {
         gchar *argv[] = {program, (gchar *)"--app-name=Kite", (gchar *)"--", (gchar *)title.c_str(),
@@ -1466,6 +1616,8 @@ void remove_dnr_filter_for(const std::string &id) {
     if (it == active_dnr_filters.end())
         return;
     WebKitUserContentManager *manager = adblock_content_manager();
+    if (adblock_private_content_manager() && it->second)
+        webkit_user_content_manager_remove_filter(adblock_private_content_manager(), it->second);
     if (manager && it->second)
         webkit_user_content_manager_remove_filter(manager, it->second);
     if (it->second)
@@ -1477,6 +1629,8 @@ void clear_dnr_filters() {
     dnr_reload_generation++;
     WebKitUserContentManager *manager = adblock_content_manager();
     for (auto &pair : active_dnr_filters) {
+        if (adblock_private_content_manager() && pair.second)
+            webkit_user_content_manager_remove_filter(adblock_private_content_manager(), pair.second);
         if (manager && pair.second)
             webkit_user_content_manager_remove_filter(manager, pair.second);
         if (pair.second)
@@ -1557,6 +1711,8 @@ void on_dnr_filter_saved(GObject *source, GAsyncResult *res, gpointer user_data)
 
     if (error) {
         std::string msg = error->message ? error->message : "Could not compile DNR rules.";
+        if (ctx->reload_gen == dnr_reload_generation && dnr_ext_generations[ctx->extension_id] == ctx->ext_gen)
+            if (auto *ext = find_extension_mutable(ctx->extension_id)) ext->error = msg;
         g_printerr("[Kite] DNR filter compile error (%s): %s\n", ctx->extension_id.c_str(), msg.c_str());
         g_error_free(error);
         if (filter)
@@ -1582,6 +1738,8 @@ void on_dnr_filter_saved(GObject *source, GAsyncResult *res, gpointer user_data)
         WebKitUserContentManager *manager = adblock_content_manager();
         if (manager)
             webkit_user_content_manager_add_filter(manager, filter);
+        if (info->incognito && adblock_private_content_manager())
+            webkit_user_content_manager_add_filter(adblock_private_content_manager(), filter);
         active_dnr_filters[ctx->extension_id] = filter;
     }
 
@@ -1874,6 +2032,145 @@ std::string handle_open_options(const ExtensionInfo &info) {
 // ---------------------------------------------------------------------------
 // Script message routing
 
+std::string alarm_json(const ExtensionKey &key, const Alarm &alarm) {
+    std::string json = "{\"name\":" + js_string(key.second) + ",\"scheduledTime\":" + std::to_string(alarm.scheduled);
+    if (alarm.period > 0) json += ",\"periodInMinutes\":" + std::to_string(alarm.period);
+    return json + "}";
+}
+
+void schedule_alarm(const ExtensionKey &key, double when, double period) {
+    double delay = std::clamp(when - g_get_real_time() / 1000., 1., double(G_MAXUINT));
+    auto timer = g_timeout_add_full(G_PRIORITY_DEFAULT, guint(delay), [](gpointer data) -> gboolean {
+        auto key = *static_cast<ExtensionKey *>(data);
+        auto alarm = alarms.at(key);
+        double now = g_get_real_time() / 1000.;
+        if (alarm.scheduled > now + 1) {
+            schedule_alarm(key, alarm.scheduled, alarm.period);
+            return G_SOURCE_REMOVE;
+        }
+        alarms.erase(key);
+        if (alarm.period > 0) schedule_alarm(key, now + alarm.period * 60000, alarm.period);
+        emit_event_to_background(key.first, "alarms.onAlarm", "[" + alarm_json(key, alarm) + "]");
+        return G_SOURCE_REMOVE;
+    }, new ExtensionKey(key), [](gpointer data) { delete static_cast<ExtensionKey *>(data); });
+    alarms[key] = {timer, when, period};
+}
+
+std::string alarm_request(const ExtensionInfo &info, const std::string &type, JSCValue *value) {
+    if (!has_permission(info, "alarms")) return error_reply("alarms permission required");
+    ExtensionKey key{info.id, json_string(value, "name")};
+    if (type == "alarms.create") {
+        g_autoptr(JSCValue) options = jsc_value_object_get_property(value, "options");
+        if (!jsc_value_is_object(options)) return error_reply("Missing alarm options");
+        auto number = [&](const char *name) {
+            g_autoptr(JSCValue) field = jsc_value_object_get_property(options, name);
+            return jsc_value_is_number(field) ? jsc_value_to_double(field) : 0.;
+        };
+        double period = number("periodInMinutes"), when = number("when");
+        double delay = number("delayInMinutes");
+        if (delay < 0 || period < 0 || (when && delay)) return error_reply("Invalid alarm time");
+        if (!when) when = g_get_real_time() / 1000. + (delay ? delay : period) * 60000;
+        if (alarms.count(key)) g_source_remove(alarms.at(key).timer);
+        schedule_alarm(key, when, period);
+        return ok_reply("null");
+    }
+    if (type == "alarms.get") return ok_reply(alarms.count(key) ? alarm_json(key, alarms.at(key)) : "null");
+    if (type != "alarms.getAll" && type != "alarms.clear" && type != "alarms.clearAll")
+        return error_reply("Unknown alarm method");
+    std::string list;
+    for (auto it = alarms.begin(); it != alarms.end();) {
+        auto current = it++;
+        if (current->first.first != info.id || (type == "alarms.clear" && current->first != key)) continue;
+        if (!list.empty()) list += ",";
+        list += alarm_json(current->first, current->second);
+        if (type != "alarms.getAll") {
+            g_source_remove(current->second.timer);
+            alarms.erase(current);
+        }
+    }
+    return ok_reply(type == "alarms.getAll" ? "[" + list + "]" : list.empty() ? "false" : "true");
+}
+
+std::string menu_request(const ExtensionInfo &info, const std::string &type, JSCValue *value) {
+    if (!has_permission(info, "contextMenus")) return error_reply("contextMenus permission required");
+    ExtensionKey key{info.id, json_string(value, "id")};
+    if (type == "menus.create") {
+        auto title = json_string(value, "title");
+        if (title.empty()) return error_reply("Missing menu title");
+        menus[key] = title;
+    } else if (type == "menus.remove") menus.erase(key);
+    else if (type == "menus.removeAll") {
+        for (auto it = menus.begin(); it != menus.end();) {
+            auto current = it++;
+            if (current->first.first == info.id) menus.erase(current);
+        }
+    } else return error_reply("Unknown menu method");
+    return ok_reply("null");
+}
+
+std::string management_request(const ExtensionInfo &info, bool all) {
+    if (all && !has_permission(info, "management")) return error_reply("management permission required");
+    std::string list;
+    for (auto &ext : loaded_extensions) {
+        if (!all && ext.id != info.id) continue;
+        if (!list.empty()) list += ",";
+        list += "{\"id\":" + js_string(ext.id) + ",\"name\":" + js_string(ext.name) +
+                ",\"version\":" + js_string(ext.version) + ",\"type\":\"extension\",\"enabled\":" +
+                (ext.enabled ? "true}" : "false}");
+    }
+    return ok_reply(all ? "[" + list + "]" : list);
+}
+
+bool site_allowed(const ExtensionInfo &info, const std::string &url) {
+    g_autoptr(GUri) uri = g_uri_parse(url.c_str(), G_URI_FLAGS_NONE, nullptr);
+    if (!uri || !g_uri_get_host(uri)) return false;
+    std::string scheme = g_uri_get_scheme(uri), host = g_uri_get_host(uri);
+    if (scheme != "https" && scheme != "http") return false;
+    for (auto &pattern : info.host_permissions) {
+        if (std::find(info.withheld.begin(), info.withheld.end(), pattern) != info.withheld.end()) continue;
+        if (pattern == "<all_urls>") return true;
+        auto sep = pattern.find("://");
+        if (sep == std::string::npos || (pattern.substr(0, sep) != scheme && pattern.substr(0, sep) != "*")) continue;
+        auto slash = pattern.find('/', sep + 3);
+        if (slash == std::string::npos) continue;
+        auto domain = pattern.substr(sep + 3, slash - sep - 3);
+        if (domain == "*" || domain == host || (domain.rfind("*.", 0) == 0 &&
+            (domain.substr(2) == host || g_str_has_suffix(host.c_str(), domain.c_str()+1)))) return true;
+    }
+    return false;
+}
+
+gboolean execute_script(const ExtensionInfo &info, JSCValue *value, WebKitScriptMessageReply *reply, JSCContext *context) {
+    g_autoptr(JSCValue) target = jsc_value_object_get_property(value, "target");
+    if (!has_permission(info, "scripting") || !jsc_value_is_object(target) || json_bool(target, "allFrames")
+        || jsc_value_object_has_property(target, "frameIds"))
+        return respond_error(reply, context, "Requires scripting and a top-frame target");
+    auto *view = tab_webview_for_id(json_int(target, "tabId"));
+    auto *uri = view ? webkit_web_view_get_uri(view) : nullptr;
+    if (!uri || (webview_is_incognito(view) && !info.incognito) || !site_allowed(info, uri))
+        return respond_error(reply, context, "Missing tab or host access");
+    auto code = json_string(value, "code");
+    for (auto &file : json_string_array(value, "files")) {
+        std::string path, source;
+        if (!resolve_extension_file(info.path, file, path) || !read_text_file(path, source))
+            return respond_error(reply, context, "Cannot read " + file);
+        code += "\n;" + source;
+    }
+    if (code.empty()) return respond_error(reply, context, "Expected func or files");
+    code = "if(location.href===" + js_string(uri) + "){\n" + code + "\n}";
+    auto request = new_request_id();
+    track_pending(reply, context, info.id, request);
+    webkit_web_view_evaluate_javascript(view, code.c_str(), -1, world_name_for(info.id).c_str(), nullptr, nullptr,
+        [](GObject *object, GAsyncResult *result, gpointer data) {
+            g_autofree gchar *id = static_cast<gchar *>(data);
+            g_autoptr(GError) error = nullptr;
+            g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(object), result, &error);
+            complete_pending(id, error ? error_reply(error->message) :
+                ok_reply("[{\"frameId\":0,\"result\":" + value_to_json(value) + "}]"));
+        }, g_strdup(request.c_str()));
+    return TRUE;
+}
+
 gboolean on_script_message(WebKitUserContentManager *, JSCValue *value, WebKitScriptMessageReply *reply,
                            gpointer user_data) {
     if (!value || !reply)
@@ -1886,6 +2183,9 @@ gboolean on_script_message(WebKitUserContentManager *, JSCValue *value, WebKitSc
     if (type.empty() || json_string(value, "extensionId") != extension_id)
         return respond_error(reply, context, "Malformed extension API message.");
 
+    const ExtensionInfo *info = find_extension(extension_id);
+    if (!info || !info->enabled || json_string(value, "token") != info->token)
+        return respond_error(reply, context, "Extension access expired. Reload the page.");
     ExtensionApiRoute route = extension_api_route(type);
 
     if (route == ExtensionApiRoute::RuntimeResponse) {
@@ -1901,9 +2201,24 @@ gboolean on_script_message(WebKitUserContentManager *, JSCValue *value, WebKitSc
         return TRUE;
     }
 
-    const ExtensionInfo *info = find_extension(extension_id);
-    if (!info || !info->enabled)
-        return respond_error(reply, context, "That extension is not enabled.");
+    if (type == "scripting.executeScript") return execute_script(*info, value, reply, context);
+    std::string result;
+    if (type == "worker.log") {
+        auto &log = find_extension_mutable(extension_id)->diagnostics;
+        log += json_string(value, "message") + "\n";
+        if (log.size() > 4096) {
+            const char *cut = log.c_str() + log.size() - 4096;
+            log.erase(0, g_utf8_find_next_char(cut, nullptr) - log.c_str());
+        }
+        result = ok_reply("null");
+    } else if (type.rfind("alarms.", 0) == 0) result = alarm_request(*info, type, value);
+    else if (type.rfind("menus.", 0) == 0) result = menu_request(*info, type, value);
+    else if (type == "management.getAll" || type == "management.getSelf")
+        result = management_request(*info, type == "management.getAll");
+    if (!result.empty()) {
+        reply_json(reply, context, result);
+        return TRUE;
+    }
 
     if (route == ExtensionApiRoute::Storage) {
         std::string result = handle_storage(*info, type, value, context);
@@ -2024,6 +2339,7 @@ std::string generated_background_page(const ExtensionInfo &info) {
     std::string html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" +
                        std::string(g_markup_escape_text(info.name.c_str(), -1)) +
                        "</title></head><body>";
+    if (info.worker) return html + "</body></html>";
     for (const auto &script : info.background_scripts) {
         std::string relative = script;
         while (!relative.empty() && relative.front() == '/')
@@ -2174,6 +2490,80 @@ void clear_background_hosts() {
     background_hosts.clear();
 }
 
+// WebKit exposes script-message handlers only to windows. A small host relays
+// requests while the worker owns the extension globals and event listeners.
+std::string worker_host_script(const ExtensionInfo &info) {
+    std::string path, code;
+    if (!resolve_extension_file(info.path, info.background_scripts.front(), path) || !read_text_file(path, code))
+        return "";
+    std::string bootstrap = R"JS(
+(() => {
+const pending = new Map();
+let sequence = 0;
+self.webkit = {messageHandlers: new Proxy({}, {get: () => ({
+  postMessage(payload) {
+    return new Promise(resolve => {
+      pending.set(++sequence, resolve);
+      postMessage({sequence, payload});
+    });
+  }
+})})};
+self.onmessage = ({data}) => {
+  if (data.sequence) {
+    pending.get(data.sequence)?.(data.reply);
+    pending.delete(data.sequence);
+  } else self[data.method](...data.args);
+};
+})();
+)JS";
+    bootstrap += build_shim(info, "background");
+    bootstrap += R"JS(
+for (const level of ["log", "warn", "error"]) {
+  const write = console[level].bind(console);
+  console[level] = (...args) => {
+    write(...args);
+    postMessage({log:level + ": " + args.map(String).join(" ")});
+  };
+}
+addEventListener("unhandledrejection", e => postMessage({log:String(e.reason)}));
+)JS";
+    bootstrap += "\n" + code;
+    return "(() => { const source = " + js_string(bootstrap) +
+        "; const channel = window.webkit.messageHandlers." + handler_name_for(info.id) +
+        "; const report = message => channel.postMessage({type:'worker.log',extensionId:" + js_string(info.id) +
+        ",token:" + js_string(info.token) + R"JS(,message});
+let worker, timer;
+function touch() {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    worker.terminate();
+    worker = null;
+    report("Idle after 30 seconds");
+  }, 30000);
+}
+function dispatch(method, args) {
+  if (!worker) {
+    const url = URL.createObjectURL(new Blob([source], {type:"text/javascript"}));
+    worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onerror = e => report(e.message + " at worker line " + e.lineno);
+    worker.onmessage = async ({data,target}) => {
+      if (target !== worker) return;
+      touch();
+      if (data.log) return report(data.log);
+      const reply = await channel.postMessage(data.payload);
+      if (worker === target) target.postMessage({sequence:data.sequence,reply});
+    };
+    report("Started for " + (method === "kiteExtEmitEvent" ? args[0] : "message"));
+  }
+  touch();
+  worker.postMessage({method,args});
+}
+window.kiteExtEmitEvent = (...args) => dispatch("kiteExtEmitEvent", args);
+window.kiteExtDispatchMessage = (...args) => dispatch("kiteExtDispatchMessage", args);
+})();)JS";
+}
+
 void create_background_host(ExtensionInfo &info) {
     if (!info.enabled || !info.has_background())
         return;
@@ -2188,7 +2578,7 @@ void create_background_host(ExtensionInfo &info) {
     host->install_reason = install_reason(info);
     host->manager = webkit_user_content_manager_new();
 
-    std::string shim = build_shim(info, "background");
+    std::string shim = info.worker ? worker_host_script(info) : build_shim(info, "background");
     std::vector<std::string> allow = {"kite-ext://" + info.id + "/*"};
     std::vector<std::string> block = {"http://*/*", "https://*/*", "file:///*", "kite://*"};
     auto allow_list = cstr_list(allow);
@@ -2227,8 +2617,8 @@ void create_background_host(ExtensionInfo &info) {
 // Content script injection
 
 void unregister_content_handlers() {
-    WebKitUserContentManager *manager = adblock_content_manager();
     for (const auto &handler : content_handlers) {
+        auto *manager = handler.manager;
         if (manager) {
             if (!handler.world.empty())
                 webkit_user_content_manager_unregister_script_message_handler_in_world(
@@ -2242,26 +2632,26 @@ void unregister_content_handlers() {
     content_handlers.clear();
 }
 
-void register_content_handler(const ExtensionInfo &info, const std::string &world) {
-    WebKitUserContentManager *manager = adblock_content_manager();
+void register_content_handler(const ExtensionInfo &info, const std::string &world, WebKitUserContentManager *manager) {
     if (!manager)
         return;
 
     std::string name = handler_name_for(info.id);
     for (const auto &existing : content_handlers) {
-        if (existing.name == name && existing.world == world)
+        if (existing.manager == manager && existing.name == name && existing.world == world)
             return;
     }
 
     bool signal_connected = false;
     for (const auto &existing : content_handlers) {
-        if (existing.name == name && existing.signal_id != 0) {
+        if (existing.manager == manager && existing.name == name && existing.signal_id != 0) {
             signal_connected = true;
             break;
         }
     }
 
     RegisteredHandler handler;
+    handler.manager = manager;
     handler.name = name;
     handler.world = world;
     if (!signal_connected) {
@@ -2286,7 +2676,7 @@ void inject_extension_page_bridge(const ExtensionInfo &info) {
     if (!manager)
         return;
 
-    register_content_handler(info, "");
+    register_content_handler(info, "", manager);
 
     std::string shim = build_shim(info, "extension_page");
     std::vector<std::string> allow = {"kite-ext://" + info.id + "/*"};
@@ -2302,8 +2692,8 @@ void inject_extension_page_bridge(const ExtensionInfo &info) {
     }
 }
 
-void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScriptSpec> &scripts) {
-    WebKitUserContentManager *manager = adblock_content_manager();
+void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScriptSpec> &scripts,
+                            WebKitUserContentManager *manager) {
     if (!manager) {
         info.error = "The WebKit user content manager is unavailable.";
         return;
@@ -2315,6 +2705,7 @@ void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScript
     for (const auto &spec : scripts) {
         std::vector<std::string> allow;
         bool allow_file = false;
+        if (spec.matches.empty()) continue;
         append_allowed_patterns(spec.matches, allow, allow_file);
         if (allow.empty()) {
             if (info.error.empty())
@@ -2338,7 +2729,7 @@ void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScript
         // this manifest entry. Overlapping shims are idempotent per world.
         if (!spec.js.empty()) {
             if (!handler_registered) {
-                register_content_handler(info, world);
+                register_content_handler(info, world, manager);
                 handler_registered = true;
             }
             WebKitUserScript *bridge = webkit_user_script_new_for_world(
@@ -2389,8 +2780,8 @@ void inject_content_scripts(ExtensionInfo &info, const std::vector<ContentScript
 }
 
 void clear_injections() {
-    WebKitUserContentManager *manager = adblock_content_manager();
-    if (manager) {
+    for (auto *manager : {adblock_content_manager(), adblock_private_content_manager()}) {
+        if (!manager) continue;
         for (auto *script : injected_scripts)
             webkit_user_content_manager_remove_script(manager, script);
         for (auto *sheet : injected_styles)
@@ -2523,6 +2914,10 @@ void extensions_reload() {
     if (!pending_replies)
         pending_replies = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, pending_reply_free);
 
+    for (auto &entry : alarms) g_source_remove(entry.second.timer);
+    alarms.clear();
+    menus.clear();
+    session_storage.clear();
     close_extension_popovers();
     clear_background_hosts();
     clear_dnr_filters();
@@ -2540,7 +2935,7 @@ void extensions_reload() {
 
     const gchar *name = nullptr;
     while ((name = g_dir_read_name(dir))) {
-        if (name[0] == '.')
+        if (name[0] == '.' || !valid_identifier(name))
             continue;
 
         gchar *path = g_build_filename(root, name, nullptr);
@@ -2558,6 +2953,8 @@ void extensions_reload() {
 
         ExtensionInfo info;
         info.id = name;
+        g_autofree gchar *token = g_uuid_string_random();
+        info.token = token;
         info.path = path;
 
         std::vector<ContentScriptSpec> scripts;
@@ -2570,13 +2967,30 @@ void extensions_reload() {
         bool disabled = g_file_test(disabled_path, G_FILE_TEST_EXISTS);
         g_free(disabled_path);
         info.enabled = info.valid && !disabled;
+        g_autoptr(GKeyFile) access = g_key_file_new();
+        g_key_file_load_from_file(access, (storage_file_path(info.id) + ".access").c_str(), G_KEY_FILE_NONE, nullptr);
+        info.incognito = g_key_file_get_boolean(access, "access", "incognito", nullptr);
+        for (auto &site : info.sites) {
+            g_autofree gchar *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, site.c_str(), -1);
+            if (g_key_file_get_boolean(access, "withheld", key, nullptr))
+                info.withheld.push_back(site);
+        }
 
         if (info.name.empty())
             info.name = name;
         if (info.enabled) {
             inject_extension_page_bridge(info);
-            if (!scripts.empty())
-                inject_content_scripts(info, scripts);
+            for (auto &spec : scripts) {
+                auto &matches = spec.matches;
+                matches.erase(std::remove_if(matches.begin(), matches.end(), [&](const auto &site) {
+                    return std::find(info.withheld.begin(), info.withheld.end(), site) != info.withheld.end();
+                }), matches.end());
+            }
+            if (!scripts.empty()) {
+                inject_content_scripts(info, scripts, adblock_content_manager());
+                if (info.incognito)
+                    inject_content_scripts(info, scripts, adblock_private_content_manager());
+            }
         }
 
         loaded_extensions.push_back(info);
@@ -2615,10 +3029,32 @@ void extensions_init(WebKitWebContext *context) {
 }
 
 std::vector<ExtensionInfo> extensions_list() {
-    return loaded_extensions;
+    auto list = loaded_extensions;
+    for (auto &info : list) {
+        info.token.clear();
+        info.diagnostics += "DNR: " + std::to_string(info.dnr_rule_count) + " translated, " +
+                            (active_dnr_filters.count(info.id) ? "filter active" : "no active filter");
+    }
+    return list;
 }
 
-bool extensions_install_from_folder(const gchar *source_dir, std::string *error) {
+bool extensions_change_access(const std::string &id, const std::string &site) {
+    auto *info = find_extension(id);
+    if (!info || (!site.empty() && std::find(info->sites.begin(), info->sites.end(), site) == info->sites.end()))
+        return false;
+    auto path = storage_file_path(id) + ".access";
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    g_key_file_load_from_file(file, path.c_str(), G_KEY_FILE_NONE, nullptr);
+    g_autofree gchar *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, site.c_str(), -1);
+    const char *group = site.empty() ? "access" : "withheld";
+    const char *key = site.empty() ? "incognito" : hash;
+    g_key_file_set_boolean(file, group, key, !g_key_file_get_boolean(file, group, key, nullptr));
+    if (!g_key_file_save_to_file(file, path.c_str(), nullptr)) return false;
+    extensions_reload();
+    return true;
+}
+
+bool extensions_install_from_folder(const gchar *source_dir, std::string *error, bool review) {
     std::string ignored;
     std::string &message = error ? *error : ignored;
     message.clear();
@@ -2637,51 +3073,71 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error)
         return false;
     }
 
+    g_autofree gchar *basename = g_path_get_basename(source);
+    std::string id = sanitize_identifier(basename);
+    if (id.empty() || id.front() == '.') id = "extension";
+    g_autofree gchar *destination = extension_path(id);
+    g_autofree gchar *stage = g_build_filename(extensions_directory(), ".install-XXXXXX", nullptr);
+    g_free(manifest_path);
+    if (g_str_has_prefix(stage, (std::string(source) + "/").c_str()) || !strcmp(source, "/") ||
+        !g_mkdtemp(stage)) {
+        message = "Cannot stage this extension. Choose a separate source directory.";
+        g_free(source);
+        return false;
+    }
+    bool copied = copy_directory(source, stage, message);
+    g_free(source);
+    auto cleanup = [&]() {
+        std::error_code ec;
+        std::filesystem::remove_all(stage, ec);
+    };
     ExtensionInfo probe;
     std::vector<ContentScriptSpec> scripts;
-    std::vector<DnrRulesetSpec> dnr_rulesets;
-    if (!parse_manifest(manifest_path, probe, scripts, dnr_rulesets)) {
-        message = probe.error.empty() ? "The extension manifest is invalid." : probe.error;
-        g_free(manifest_path);
-        g_free(source);
+    std::vector<DnrRulesetSpec> rules;
+    if (!copied || !parse_manifest((std::string(stage) + "/manifest.json").c_str(), probe, scripts, rules)) {
+        if (copied) message = probe.error;
+        cleanup();
         return false;
     }
-
-    gchar *basename = g_path_get_basename(source);
-    std::string id = sanitize_identifier(basename);
-    g_free(basename);
-    if (id.empty())
-        id = "extension";
-
-    gchar *destination = g_build_filename(extensions_directory(), id.c_str(), nullptr);
-    if (g_file_test(destination, G_FILE_TEST_EXISTS)) {
-        message = "An extension folder named \"" + id + "\" is already installed. Remove it first to reinstall.";
-        g_free(destination);
-        g_free(manifest_path);
-        g_free(source);
+    bool update = g_file_test(destination, G_FILE_TEST_EXISTS);
+    if (update && (!review || !find_extension(id))) {
+        message = "Extension destination already exists: " + id;
+        cleanup();
         return false;
     }
-
-    bool copied = copy_directory(source, destination, message);
-    g_free(manifest_path);
-    g_free(source);
-    if (!copied) {
-        std::string cleanup_error;
-        remove_directory(destination, cleanup_error);
-        g_free(destination);
+    if (review) {
+        std::string summary = probe.name + " " + probe.version + "\nPackage ID: " + id;
+        summary += "\nLocal package. Publisher signatures are not verified.";
+        if (update) summary += "\nReplaces " + find_extension(id)->name + " and inherits its stored data and access.";
+        for (auto &permission : probe.permissions) summary += "\n• " + permission;
+        for (auto &site : probe.sites) summary += "\nSite: " + site;
+        GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window), GTK_DIALOG_MODAL,
+            GTK_MESSAGE_QUESTION, GTK_BUTTONS_CANCEL, "%s", update ? "Update extension?" : "Install extension?");
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", summary.c_str());
+        gtk_dialog_add_button(GTK_DIALOG(dialog), update ? "Update" : "Install", GTK_RESPONSE_ACCEPT);
+        int response = gtk_dialog_run(GTK_DIALOG(dialog));
+        gtk_widget_destroy(dialog);
+        if (response != GTK_RESPONSE_ACCEPT) {
+            message = "Installation cancelled.";
+            cleanup();
+            return false;
+        }
+    }
+    std::string disabled = std::string(stage) + "/disabled";
+    g_remove(disabled.c_str());
+    bool preserve_disabled = update && g_file_test((std::string(destination) + "/disabled").c_str(), G_FILE_TEST_EXISTS);
+    if ((preserve_disabled && !g_file_set_contents(disabled.c_str(), "", 0, nullptr)) ||
+        renameat2(AT_FDCWD, stage, AT_FDCWD, destination, update ? RENAME_EXCHANGE : RENAME_NOREPLACE) != 0) {
+        message = g_strerror(errno);
+        cleanup();
         return false;
     }
-
-    gchar *disabled_path = g_build_filename(destination, "disabled", nullptr);
-    g_remove(disabled_path);
-    g_free(disabled_path);
-    g_free(destination);
-
+    if (update) cleanup();
     extensions_reload();
     return true;
 }
 
-bool extensions_install_from_zip(const gchar *zip_path, std::string *error) {
+bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool review) {
     std::string ignored;
     std::string &message = error ? *error : ignored;
     message.clear();
@@ -2704,7 +3160,8 @@ bool extensions_install_from_zip(const gchar *zip_path, std::string *error) {
 
     g_autofree gchar *zip_base = g_path_get_basename(zip_path);
     std::string stem = zip_base ? zip_base : "extension";
-    if (stem.size() > 4 && g_ascii_strcasecmp(stem.c_str() + stem.size() - 4, ".zip") == 0)
+    if (stem.size() > 4 && (g_ascii_strcasecmp(stem.c_str() + stem.size() - 4, ".zip") == 0 ||
+                            g_str_has_suffix(zip_path, ".crx")))
         stem.resize(stem.size() - 4);
     std::string id = sanitize_identifier(stem.c_str());
     if (id.empty())
@@ -2723,7 +3180,7 @@ bool extensions_install_from_zip(const gchar *zip_path, std::string *error) {
         return false;
     }
 
-    bool ok = extensions_install_from_folder(extract_dir, &message);
+    bool ok = extensions_install_from_folder(extract_dir, &message, review);
     cleanup();
     return ok;
 }
@@ -2763,6 +3220,7 @@ bool extensions_remove(const gchar *id) {
     bool ok = remove_directory(path, error);
     g_free(path);
     if (ok) {
+        g_remove((storage_file_path(id) + ".access").c_str());
         g_remove(storage_file_path(id).c_str());
         g_remove(dnr_dynamic_file_path(id).c_str());
         g_remove(dnr_rulesets_file_path(id).c_str());
@@ -2995,4 +3453,56 @@ bool extensions_handle_key_press(guint keyval, GdkModifierType state, GtkWidget 
         }
     }
     return false;
+}
+
+void extensions_tab_event(WebKitWebView *view, const char *event) {
+    if (loaded_extensions.empty()) return;
+    KiteTabInfo tab;
+    tab.id = tab_id_for_webview(view);
+    tab.incognito = webview_is_incognito(view);
+    for (auto &candidate : tabs_list())
+        if (candidate.id == tab.id) tab = candidate;
+    const auto id = std::to_string(tab.id);
+    std::string name(event);
+    for (auto &info : loaded_extensions) {
+        if (!info.enabled || !info.has_background() || (tab.incognito && !info.incognito)) continue;
+        if (name.rfind("webNavigation.", 0) == 0) {
+            if (has_permission(info, "webNavigation"))
+                emit_event_to_background(info.id, name, "[{\"frameId\":0,\"tabId\":" + id +
+                    ",\"url\":" + js_string(tab.url) + ",\"timeStamp\":" + std::to_string(g_get_real_time()/1000) + "}]");
+            if (name == "webNavigation.onCommitted") continue;
+        }
+        if (!has_permission(info, "tabs")) continue;
+        if (name == "tabs.onCreated") emit_event_to_background(info.id, name, "[" + tab_to_json(tab) + "]");
+        else if (name == "tabs.onRemoved")
+            emit_event_to_background(info.id, name, "[" + id + ",{\"windowId\":1,\"isWindowClosing\":false}]");
+        else if (name == "tabs.onActivated")
+            emit_event_to_background(info.id, name, "[{\"tabId\":" + id + ",\"windowId\":1}]");
+        else {
+            auto status = name == "webNavigation.onCompleted" ? "complete" : "loading";
+            emit_event_to_background(info.id, "tabs.onUpdated", "[" + id + ",{\"status\":" + js_string(status) +
+                                     ",\"url\":" + js_string(tab.url) + "}," + tab_to_json(tab) + "]");
+        }
+    }
+}
+
+void extensions_page_menu(WebKitWebView *view, WebKitContextMenu *menu, WebKitHitTestResult *hit) {
+    const char *uri = webkit_web_view_get_uri(view);
+    if (!uri || !(g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://"))) return;
+    for (auto &[key, title] : menus) {
+        auto *info = find_extension(key.first);
+        if (!info || (webview_is_incognito(view) && !info->incognito)) continue;
+        std::string details = "[{\"menuItemId\":" + js_string(key.second) + ",\"pageUrl\":" + js_string(uri);
+        if (webkit_hit_test_result_context_is_link(hit))
+            details += ",\"linkUrl\":" + js_string(webkit_hit_test_result_get_link_uri(hit));
+        details += "},{\"id\":" + std::to_string(tab_id_for_webview(view)) + "}]";
+        g_autoptr(GSimpleAction) action = g_simple_action_new("extension-menu", nullptr);
+        g_signal_connect_data(action, "activate", G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
+            auto &args = *static_cast<ExtensionKey *>(data);
+            emit_event_to_background(args.first, "contextMenus.onClicked", args.second);
+        }), new ExtensionKey(key.first, details), [](gpointer data, GClosure *) { delete static_cast<ExtensionKey *>(data); },
+        G_CONNECT_DEFAULT);
+        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(G_ACTION(action),
+                                    (info->name + " · " + title).c_str(), nullptr));
+    }
 }

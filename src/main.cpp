@@ -274,6 +274,21 @@ int main(int argc, char *argv[]) {
         .kite-toolbar button:hover { background-color: rgba(60, 64, 67, 0.08); }
         .kite-toolbar button:active,
         .kite-toolbar button:checked { background-color: rgba(26, 115, 232, 0.12); color: #295ed8; }
+        .kite-toolbar button.kite-zoom-btn { font-size: 11px; padding: 3px 7px; opacity: 0.72; }
+        .kite-toolbar button.kite-zoom-btn.zoom-active {
+            opacity: 1.0;
+            background-color: rgba(26, 115, 232, 0.14);
+            color: #295ed8;
+            font-weight: 600;
+        }
+        .kite-link-preview {
+            background-color: rgba(23, 36, 60, 0.9);
+            color: #f4f7fc;
+            font-size: 11.5px;
+            padding: 3px 9px;
+            border-top-right-radius: 7px;
+        }
+        notebook.kite-notebook > header > tabs > tab button.tab-mute-btn { padding: 1px 3px; }
         .kite-toolbar entry.kite-omnibox {
             background-color: #ffffff;
             background-image: none;
@@ -507,7 +522,7 @@ int main(int argc, char *argv[]) {
     )CSS") + kAvatarCss;
 
     GtkCssProvider *css_provider = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(css_provider, BROWSER_CSS.c_str(), -1, NULL);
+    gtk_css_provider_load_from_data(css_provider, kite_high_contrast() ? "" : BROWSER_CSS.c_str(), -1, NULL);
     gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_provider),
                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
@@ -536,6 +551,8 @@ int main(int argc, char *argv[]) {
 
     if (!app_url && !profile_is_guest() && !session_snapshot_pending())
         session_end();
+    if (settings_prune_expired_permissions(true) > 0)
+        save_settings();
     privacy_clear_on_exit();
     history_close();
     if (profile_is_guest())

@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
+export TZ=UTC LC_ALL=C
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || stat -c %Y CMakeLists.txt)}"
 
 APPDIR_ONLY=false
 for arg in "$@"; do
@@ -46,13 +48,15 @@ cp "$APPDIR/usr/share/applications/kite.desktop" "$APPDIR/kite.desktop"
 
 install -m 644 ./data/kite.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/kite.svg"
 install -m 644 ./data/kite.svg "$APPDIR/kite.svg"
-ln -sf kite.svg "$APPDIR/.DirIcon"
+gdk-pixbuf-thumbnailer -s 256 ./data/kite.svg "$APPDIR/kite.png"
+ln -sf kite.png "$APPDIR/.DirIcon"
 
 install -m 644 ./packaging/flatpak/io.github.kitebrowser.Kite.metainfo.xml \
     "$APPDIR/usr/share/metainfo/io.github.kitebrowser.Kite.metainfo.xml"
 
 install -m 755 ./packaging/appimage/AppRun "$APPDIR/AppRun"
 
+find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 echo "Prepared $APPDIR"
 if [ "$APPDIR_ONLY" = true ]; then
     exit 0
@@ -66,5 +70,27 @@ fi
 
 OUT_IMAGE="dist/Kite-${VERSION}-${ARCH}.AppImage"
 UPDATE_INFO="gh-releases-zsync|kitebrowser|kite|latest|Kite-*${ARCH}.AppImage.zsync"
-ARCH="$ARCH" "$TOOL" -u "$UPDATE_INFO" "$APPDIR" "$OUT_IMAGE"
+runtime_args=()
+if [ -n "${APPIMAGE_RUNTIME:-}" ]; then
+    runtime_args=(--runtime-file "$APPIMAGE_RUNTIME")
+fi
+ARCH="$ARCH" "$TOOL" "${runtime_args[@]}" -u "$UPDATE_INFO" "$APPDIR" "$OUT_IMAGE"
+# zsyncmake writes to the working directory on some appimagetool builds.
+metadata="$(basename "$OUT_IMAGE").zsync"
+if [ -f "$metadata" ]; then
+    mv "$metadata" "$OUT_IMAGE.zsync"
+fi
+test -s "$OUT_IMAGE.zsync"
+# zsyncmake uses the output file mtime, even when squashfs uses SOURCE_DATE_EPOCH.
+python3 - "$OUT_IMAGE.zsync" "$SOURCE_DATE_EPOCH" <<'PYTHON'
+from email.utils import formatdate
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+header, body = path.read_bytes().split(b"\n\n", 1)
+timestamp = formatdate(int(sys.argv[2]), usegmt=True).encode()
+lines = [b"MTime: " + timestamp if line.startswith(b"MTime: ") else line for line in header.splitlines()]
+path.write_bytes(b"\n".join(lines) + b"\n\n" + body)
+PYTHON
 echo "Created $OUT_IMAGE"

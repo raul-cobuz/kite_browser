@@ -16,15 +16,18 @@ std::vector<OmniboxSuggestion> builtin_pages() {
     return {
         {OmniboxKind::Page, "Kite start page", KITE_NEWTAB_URL, "New tab"},
         {OmniboxKind::Page, "AI Chat", KITE_AI_URL, "Kite AI assistant"},
+        {OmniboxKind::Page, "Diagnostics", "kite://diagnostics", "Versions and package updates"},
         {OmniboxKind::Page, "Flash games", KITE_FLASH_URL, "Ruffle SWF player"},
         {OmniboxKind::Page, "Reading list", KITE_READING_URL, "Notes and highlights"},
         {OmniboxKind::Page, "History", KITE_HISTORY_URL, "Kite page"},
         {OmniboxKind::Page, "Bookmarks", KITE_BOOKMARKS_URL, "Kite page"},
+        {OmniboxKind::Page, "Downloads", KITE_DOWNLOADS_URL, "Manage downloaded files"},
         {OmniboxKind::Page, "Extensions", KITE_EXTENSIONS_URL, "Kite page"},
         {OmniboxKind::Page, "Profiles", KITE_PROFILES_URL, "Kite page"},
         {OmniboxKind::Page, "Sync", KITE_SYNC_URL, "Kite page"},
         {OmniboxKind::Page, "Site data & privacy", KITE_SITES_URL, "Cookies, storage, permissions, and site settings"},
         {OmniboxKind::Page, "Settings", KITE_SETTINGS_URL, "Kite page"},
+        {OmniboxKind::Page, "Welcome & tour", KITE_WELCOME_URL, "Shortcuts and first-run setup"},
     };
 }
 

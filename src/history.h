@@ -88,7 +88,7 @@ struct AiChatRecord {
 };
 
 bool ai_chat_db_save(const std::string &id, const std::string &title, const std::string &messages_json);
-std::vector<AiChatRecord> ai_chat_db_list(int limit = 40);
+std::vector<AiChatRecord> ai_chat_db_list(int limit = 40, const std::string &query = {});
 bool ai_chat_db_get(const std::string &id, AiChatRecord &out);
 bool ai_chat_db_delete(const std::string &id);
 void ai_chat_db_clear();
@@ -106,5 +106,55 @@ struct ReadingItem {
 bool reading_save(const ReadingItem &item);
 bool reading_remove(const std::string &url);
 std::vector<ReadingItem> reading_list(const char *url = nullptr);
+
+// Persistent download history stored in kite.db.
+struct DownloadRecord {
+    gint64 id = 0;
+    std::string filename;
+    std::string url;
+    std::string destination;
+    gint64 received_bytes = 0;
+    gint64 total_bytes = 0;
+    gint64 started_at = 0;
+    gint64 finished_at = 0;
+    std::string state; // "in_progress", "paused", "completed", "failed", "cancelled"
+    std::string error_msg;
+};
+
+gint64 download_db_insert(const DownloadRecord &rec);
+bool download_db_update(const DownloadRecord &rec);
+bool download_db_get(gint64 id, DownloadRecord &out);
+std::vector<DownloadRecord> download_db_list(const std::string &query = "", int limit = 200);
+bool download_db_delete(gint64 id);
+void download_db_clear_finished();
+void download_db_clear_all();
+void download_db_mark_interrupted_on_startup();
+
+// Advanced history & bookmark queries, bulk operations, duplicate cleanup, and folder management.
+std::vector<HistoryEntry> history_query(const std::string &query, gint64 from_us, gint64 to_us, int limit = 300);
+int history_delete_urls(const std::vector<std::string> &urls);
+
+std::vector<HistoryEntry> bookmarks_query(const std::string &query, gint64 from_us, gint64 to_us,
+                                          gint64 folder_id = -1);
+int bookmarks_delete_urls(const std::vector<std::string> &urls);
+int bookmarks_move_urls(const std::vector<std::string> &urls, gint64 folder_id);
+bool bookmark_update(const std::string &old_url, const std::string &new_url, const std::string &new_title,
+                     gint64 folder_id);
+
+struct DuplicateCleanupPreview {
+    size_t duplicate_groups = 0;
+    size_t duplicate_entries = 0;
+    std::vector<std::string> urls_to_remove;
+};
+
+DuplicateCleanupPreview history_preview_duplicates();
+size_t history_deduplicate();
+DuplicateCleanupPreview bookmarks_preview_duplicates();
+size_t bookmarks_deduplicate();
+
+gint64 bookmark_folder_create(gint64 parent_id, const std::string &name);
+bool bookmark_folder_rename(gint64 id, const std::string &new_name);
+bool bookmark_folder_delete(gint64 id, bool delete_contents = false);
+bool bookmark_folder_move(gint64 id, gint64 new_parent_id);
 
 bool history_snapshot(const char *path);

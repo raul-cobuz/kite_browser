@@ -11,6 +11,7 @@ struct SitePermissionEntry {
     std::string type;
     std::string origin;
     bool allow = false;
+    bool session_only = false;
 };
 
 struct SiteDataEntry {
@@ -28,6 +29,7 @@ struct SiteDataEntry {
     bool http_allowed = false;
     bool js_disabled = false;
     bool images_disabled = false;
+    bool keep_on_exit = false;
 };
 
 enum class SiteClearRange {
@@ -51,6 +53,8 @@ struct SiteClearOptions {
 struct SiteClearResult {
     bool ok = true;
     std::string error;
+    std::string summary;
+    size_t categories_cleared = 0;
 };
 
 // Applies cookie and tracking-protection policies to a WebKit context.

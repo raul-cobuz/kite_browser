@@ -1,5 +1,7 @@
 #pragma once
 
+bool kite_high_contrast();
+
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
@@ -13,6 +15,7 @@ struct BrowserState {
     GtkWidget *images_switch = nullptr;
     std::string pending_selection;
     GtkWidget *privacy_button = nullptr;
+    GtkWidget *tracking_mode_combo = nullptr;
     GtkWidget *global_switch = nullptr;
     GtkWidget *site_switch = nullptr;
     GtkWidget *site_dark_switch = nullptr;
@@ -46,6 +49,9 @@ struct BrowserState {
     GtkWidget *btn_extensions = nullptr;
     GtkWidget *btn_downloads = nullptr;
     GtkWidget *btn_tools = nullptr;
+    GtkWidget *btn_zoom = nullptr;
+    GtkWidget *zoom_label = nullptr;
+    GtkWidget *link_preview = nullptr;
     std::string pending_sidebar_action;
     GtkWidget *ai_pane = nullptr;
     GtkWidget *ai_sidebar = nullptr;
@@ -81,6 +87,7 @@ void move_tab_to_new_window(WebKitWebView *view);
 struct SavedTabGroup;
 SavedTabGroup capture_tab_group();
 void open_tab_group(const SavedTabGroup &group);
+void open_window_from_group(const SavedTabGroup &group);
 
 WebKitWebView *get_active_webview();
 gboolean webview_is_incognito(WebKitWebView *web_view);
@@ -88,6 +95,8 @@ gboolean webview_is_incognito(WebKitWebView *web_view);
 void set_url_entry_text(const gchar *text);
 void update_reload_button(WebKitWebView *web_view);
 void update_progress(WebKitWebView *web_view);
+void update_zoom_badge(WebKitWebView *web_view);
+void update_link_preview(WebKitWebView *web_view, WebKitHitTestResult *hit);
 void update_window_title(WebKitWebView *web_view);
 void on_progress_changed(GObject *object, GParamSpec *pspec, gpointer user_data);
 

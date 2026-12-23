@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(DEFINED ENV{SOURCE_DATE_EPOCH} AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options("-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.")
+endif()
+
 find_package(PkgConfig REQUIRED)
 find_path(SECRET_INCLUDE_DIR libsecret/secret.h PATH_SUFFIXES libsecret-1 REQUIRED)
 find_library(SECRET_LIBRARY NAMES secret-1 libsecret-1.so.0 REQUIRED)
@@ -46,14 +50,17 @@ add_library(kite_core STATIC
     src/ai_logic.cpp
     src/bookmark_html.cpp
     src/bridge_logic.cpp
+    src/browser_importer.cpp
     src/extension_dnr.cpp
     src/extension_zip.cpp
     src/history.cpp
     src/i18n.cpp
     src/suggestions.cpp
     src/omnibox.cpp
+    src/password_manager.cpp
     src/profile.cpp
     src/backup.cpp
+    src/reader_rules.cpp
     src/secrets.cpp
     src/sync_crypto.cpp
     src/session.cpp
@@ -65,7 +72,7 @@ add_library(kite_core STATIC
     src/url_utils.cpp
 )
 target_compile_definitions(kite_core PUBLIC KITE_VERSION="${PROJECT_VERSION}")
-target_include_directories(kite_core PUBLIC src "${generated_dir}" PRIVATE "${SODIUM_INCLUDE_DIR}" "${ARCHIVE_INCLUDE_DIR}")
+target_include_directories(kite_core PUBLIC src "${generated_dir}" "${SODIUM_INCLUDE_DIR}" PRIVATE "${ARCHIVE_INCLUDE_DIR}")
 target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
                                    PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 kite_secret "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
@@ -93,7 +100,7 @@ endif()
 
 configure_file(src/flash_assets.S.in flash_assets.S @ONLY)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/flash_assets.S" PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/LICENSE_MIT;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle.js;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web_bg.QDRSAAAZ.wasm;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web-wasm_mvp_bg.UMWKJ7EM.wasm")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/LICENSE_MIT;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle.js;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web_bg.RZPQPLWJ.wasm;${CMAKE_CURRENT_SOURCE_DIR}/third_party/ruffle/ruffle_web-wasm_mvp_bg.SSC7XAB6.wasm")
 
 set(KITE_UI_SOURCES
     "${CMAKE_CURRENT_BINARY_DIR}/flash_assets.S"
@@ -243,6 +250,16 @@ if(BUILD_TESTING)
     target_link_libraries(test_updater PRIVATE kite_core)
     target_compile_options(test_updater PRIVATE -Wall -Wextra)
     add_test(NAME updater COMMAND test_updater)
+
+    add_executable(test_p1_features tests/test_p1_features.cpp)
+    target_link_libraries(test_p1_features PRIVATE kite_core)
+    target_compile_options(test_p1_features PRIVATE -Wall -Wextra)
+    add_test(NAME p1_features COMMAND test_p1_features)
+
+    add_executable(test_privacy_passwords tests/test_privacy_passwords.cpp)
+    target_link_libraries(test_privacy_passwords PRIVATE kite_core)
+    target_compile_options(test_privacy_passwords PRIVATE -Wall -Wextra)
+    add_test(NAME privacy_passwords COMMAND test_privacy_passwords)
 
     add_test(NAME adblock_filters COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filters.py)
     set_tests_properties(adblock_filters PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
