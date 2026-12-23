@@ -68,6 +68,13 @@ static gchar *tracking_protection_mode = nullptr;
 static gchar *permission_preset = nullptr;
 static int permission_expiry_hours = 0;
 static ClearOnExitConfig clear_exit_cfg;
+static bool backup_enabled = false;
+static gchar *backup_folder = nullptr;
+static int backup_interval_hours = KITE_BACKUP_DEFAULT_INTERVAL_HOURS;
+static int backup_retention = KITE_BACKUP_DEFAULT_RETENTION;
+static gint64 backup_last_success_us = 0;
+static gint64 backup_last_attempt_us = 0;
+static gchar *backup_last_status = nullptr;
 struct PermMeta {
     gint64 updated_at_us = 0;
     bool session_only = false;
@@ -361,6 +368,8 @@ void load_settings() {
     g_free(ai_font_size);
     g_free(tracking_protection_mode);
     g_free(permission_preset);
+    g_free(backup_folder);
+    g_free(backup_last_status);
     permission_metadata.clear();
 
     permission_decisions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -414,6 +423,13 @@ void load_settings() {
     permission_preset = g_strdup("balanced");
     permission_expiry_hours = 0;
     clear_exit_cfg = ClearOnExitConfig{};
+    backup_enabled = false;
+    backup_folder = g_strdup("");
+    backup_interval_hours = KITE_BACKUP_DEFAULT_INTERVAL_HOURS;
+    backup_retention = KITE_BACKUP_DEFAULT_RETENTION;
+    backup_last_success_us = 0;
+    backup_last_attempt_us = 0;
+    backup_last_status = g_strdup("");
     settings_migration_failed = false;
 
     int file_version = 0;
@@ -716,6 +732,53 @@ void load_settings() {
         }
     }
 
+    backup_enabled = boolean_setting("backup", "enabled", false);
+    g_free(backup_folder);
+    {
+        gchar *raw_folder = string_setting("backup", "folder", "");
+        backup_folder = g_strstrip(raw_folder);
+    }
+    {
+        GError *b_err = nullptr;
+        gint interval = g_key_file_get_integer(settings, "backup", "interval_hours", &b_err);
+        if (b_err) {
+            g_clear_error(&b_err);
+            backup_interval_hours = KITE_BACKUP_DEFAULT_INTERVAL_HOURS;
+        } else {
+            backup_interval_hours = (interval >= KITE_BACKUP_INTERVAL_WEEKLY_HOURS)
+                                        ? KITE_BACKUP_INTERVAL_WEEKLY_HOURS
+                                        : KITE_BACKUP_INTERVAL_DAILY_HOURS;
+        }
+        gint ret = g_key_file_get_integer(settings, "backup", "retention", &b_err);
+        if (b_err) {
+            g_clear_error(&b_err);
+            backup_retention = KITE_BACKUP_DEFAULT_RETENTION;
+        } else {
+            backup_retention = CLAMP(ret, KITE_BACKUP_MIN_RETENTION, KITE_BACKUP_MAX_RETENTION);
+        }
+        gint64 ls = g_key_file_get_int64(settings, "backup", "last_success_us", &b_err);
+        if (b_err) {
+            g_clear_error(&b_err);
+            backup_last_success_us = 0;
+        } else {
+            backup_last_success_us = MAX(0, ls);
+        }
+        gint64 la = g_key_file_get_int64(settings, "backup", "last_attempt_us", &b_err);
+        if (b_err) {
+            g_clear_error(&b_err);
+            backup_last_attempt_us = 0;
+        } else {
+            backup_last_attempt_us = MAX(0, la);
+        }
+    }
+    g_free(backup_last_status);
+    {
+        gchar *raw_status = string_setting("backup", "last_status", "");
+        std::string redacted = kite_redact_secrets(raw_status);
+        g_free(raw_status);
+        backup_last_status = g_strdup(redacted.c_str());
+    }
+
     gchar *exceptions = g_key_file_get_string(settings, "privacy", "adblock_exceptions", nullptr);
     if (exceptions) {
         gchar **hosts = g_strsplit(exceptions, ";", -1);
@@ -816,6 +879,17 @@ void save_settings() {
 
     g_key_file_set_boolean(settings, "performance", "lazy_restore", lazy_restore);
     g_key_file_set_integer(settings, "performance", "tab_sleep_minutes", tab_sleep_minutes);
+
+    g_key_file_set_boolean(settings, "backup", "enabled", backup_enabled);
+    g_key_file_set_string(settings, "backup", "folder", settings_backup_folder());
+    g_key_file_set_integer(settings, "backup", "interval_hours", backup_interval_hours);
+    g_key_file_set_integer(settings, "backup", "retention", backup_retention);
+    g_key_file_set_int64(settings, "backup", "last_success_us", backup_last_success_us);
+    g_key_file_set_int64(settings, "backup", "last_attempt_us", backup_last_attempt_us);
+    g_key_file_set_string(settings, "backup", "last_status", settings_backup_last_status());
+    g_key_file_remove_key(settings, "backup", "passphrase", nullptr);
+    g_key_file_remove_key(settings, "backup", "password", nullptr);
+    g_key_file_remove_key(settings, "backup", "key", nullptr);
 
     g_key_file_remove_group(settings, "newtab", nullptr);
     g_key_file_set_boolean(settings, "newtab", "clock", newtab_clock);
@@ -1824,4 +1898,65 @@ void settings_set_clear_exception_host(const std::string &host, bool keep_data) 
     else
         g_key_file_remove_key(settings, "clear_exceptions", norm, nullptr);
     save_settings();
+}
+
+bool settings_backup_enabled() {
+    return backup_enabled;
+}
+
+void settings_set_backup_enabled(bool enabled) {
+    backup_enabled = enabled;
+}
+
+const gchar *settings_backup_folder() {
+    return backup_folder ? backup_folder : "";
+}
+
+void settings_set_backup_folder(const gchar *path) {
+    g_free(backup_folder);
+    backup_folder = path ? g_strstrip(g_strdup(path)) : g_strdup("");
+}
+
+int settings_backup_interval_hours() {
+    return backup_interval_hours;
+}
+
+void settings_set_backup_interval_hours(int hours) {
+    backup_interval_hours = (hours >= KITE_BACKUP_INTERVAL_WEEKLY_HOURS)
+                                ? KITE_BACKUP_INTERVAL_WEEKLY_HOURS
+                                : KITE_BACKUP_INTERVAL_DAILY_HOURS;
+}
+
+int settings_backup_retention() {
+    return backup_retention;
+}
+
+void settings_set_backup_retention(int count) {
+    backup_retention = CLAMP(count, KITE_BACKUP_MIN_RETENTION, KITE_BACKUP_MAX_RETENTION);
+}
+
+gint64 settings_backup_last_success_us() {
+    return backup_last_success_us;
+}
+
+void settings_set_backup_last_success_us(gint64 utc_us) {
+    backup_last_success_us = MAX(0, utc_us);
+}
+
+gint64 settings_backup_last_attempt_us() {
+    return backup_last_attempt_us;
+}
+
+void settings_set_backup_last_attempt_us(gint64 utc_us) {
+    backup_last_attempt_us = MAX(0, utc_us);
+}
+
+const gchar *settings_backup_last_status() {
+    return backup_last_status ? backup_last_status : "";
+}
+
+void settings_set_backup_last_status(const gchar *status) {
+    g_free(backup_last_status);
+    std::string redacted = kite_redact_secrets(status ? status : "");
+    backup_last_status = g_strdup(redacted.c_str());
 }

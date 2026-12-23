@@ -22,29 +22,29 @@ Kite is a native GTK3 browser shell around the WebKitGTK web engine. WebKitGTK h
 
 **Tabs and windows**
 
-- Multiple windows, side-by-side split view, vertical tabs, pinned tabs, collapsible live tab groups, saved tab groups, recently closed tabs, and a tab context menu.
+- Multiple windows, side-by-side split view, vertical tabs, pinned tabs, collapsible live tab groups, saved tab groups, duplicate tab (`Ctrl+Shift+U`), recently closed tabs, restore closed window (`Ctrl+Shift+N`), visual tab overview (`Ctrl+Shift+A`), and a tab context menu.
 - Lazy session restore across windows (including pinned tabs, live groups, and split pairs) and automatic sleeping of inactive background tabs (skips active, pinned, audible, and incognito tabs).
 - Incognito tabs sharing one ephemeral session until the last incognito tab closes, plus container tabs with isolated temporary cookie jars.
 
 **Pages and tools**
 
-- Omnibox with URL normalization and local suggestions from history, bookmarks, pinned links, and internal pages; command palette (`Ctrl+K` / `Ctrl+Shift+A`) for tabs, saved groups, history, bookmarks, and actions; find bar; per-site zoom; DevTools.
+- Omnibox with URL normalization and local suggestions from history, bookmarks, pinned links, and internal pages; command palette (`Ctrl+K`) for tabs, saved groups, history, bookmarks, and actions; visual tab overview (`Ctrl+Shift+A`); find bar; per-site zoom; DevTools.
 - Search engines (Google, DuckDuckGo, Startpage, Brave), custom engines, and `!bang` shortcuts.
-- Bookmarks with nested folders and a bookmark bar, HTML import preview/export, SQLite history, reading list with notes and text highlights, and a Reader Mode overlay.
+- Bookmarks with nested folders and a bookmark bar, bulk actions, duplicate cleanup, HTML import preview/export, direct bookmark/history import from detected Firefox, Chrome, Chromium, Brave, and Edge profiles, SQLite history, reading list with notes and text highlights, and a Reader Mode overlay using site-specific extraction rules with heuristic fallback, highlights, and Markdown/PDF export.
 - Customizable `kite://newtab` start page with recent searches, up to five pinned links, recent history/bookmarks, background image, greeting, clock, Open-Meteo weather, compact layout, and up to twelve quick links.
-- Downloads manager (every download asks for a destination), native print dialog, PNG screenshots of the visible area or full page, and friendly network/TLS/crash error pages with the offline **Kite Drift** game.
+- Persistent SQLite download history (`kite://downloads` / `Ctrl+J` and toolbar popover) with search, pause/resume/retry, missing-file detection, and destination prompts for new downloads; native print dialog and save-page-as-PDF (`Ctrl+Shift+M`); PNG screenshots of the visible area or full page; and friendly network/TLS/crash error pages with the offline **Kite Drift** game.
 
 **Privacy and profiles**
 
-- Ad and tracker blocking through WebKit content blockers plus in-page YouTube ad handling; global and per-site toggles for ads, JavaScript, images, and dark mode.
-- Third-party cookies blocked and ITP enabled; persistent cookies stored in `cookies.sqlite`; tracking parameters stripped from links; HTTPS-only mode with exact-host HTTP exceptions; clear current-site data and optional clear-on-exit.
-- Permission prompts for camera/microphone, location, notifications, clipboard, pointer lock, device info, DRM, XR, and cross-site data, with optional per-site memory.
-- Password saving/filling through the desktop Secret Service keyring for HTTPS regular tabs (one login per profile and origin).
-- Default, named, guest, and per-origin web-app profiles; folder sync with optional passphrase encryption; ZIP profile backup and restore.
+- Ad and tracker blocking through WebKit content blockers, custom filter lists, Standard/Strict tracking protection modes, and in-page YouTube ad handling; global and per-site toggles for ads, JavaScript, images, and dark mode.
+- Third-party cookies blocked and ITP enabled; persistent cookies stored in `cookies.sqlite`; tracking parameters stripped from links; HTTPS-only mode (enabled by default) with exact-host HTTP exceptions; `kite://sites` site-data dashboard, clear current-site data, granular clear-on-exit categories, and per-host keep-on-exit whitelists.
+- Permission prompts for camera/microphone, location, notifications, clipboard, pointer lock, device info, DRM, XR, and cross-site data, with permission presets (`strict`, `balanced`, `permissive`), optional expiry/session-only persistence, and per-site management.
+- Per-profile password manager backed by the desktop Secret Service keyring for HTTPS regular tabs: multiple accounts per origin, CSPRNG password generator, Argon2id + XChaCha20-Poly1305 encrypted import/export, and manual form submission by default.
+- Default, named, guest, and per-origin web-app profiles; local folder and WebDAV (`davs://` via GVfs) sync with selective categories (bookmarks, pins, history, settings) and optional passphrase encryption; manual ZIP profile backup/restore (with optional Argon2id + XChaCha20-Poly1305 passphrase encryption, automatic secret scrubbing, and restore preview) plus scheduled encrypted backups configured at `kite://settings`.
 
 **Extras**
 
-- WebExtension-style extension manager with folder, ZIP and local CRX3 installation, content scripts/styles, background pages, options/popups, and a `chrome.*` compatibility subset.
+- WebExtension-style extension manager with folder, ZIP, and signature-verified local CRX3 installation, content scripts/styles, background pages, options/popups, and a `chrome.*` compatibility subset.
 - Optional AI assistant using OpenAI-compatible endpoints (Groq, Ollama, OpenRouter, Gemini, or a custom server), with personas, page context, summarize/ask actions, and saved chats.
 - Bundled Ruffle 0.9.0-nightly.2026.12.23 Flash player at `kite://flash` and automatic SWF embed detection on web pages.
 - Light, dark, and system themes; accent colors; comfortable/compact density; configurable toolbar buttons; ATK accessibility metadata, focus cues, skip links, and reduced-motion CSS.
@@ -54,7 +54,7 @@ Kite is a native GTK3 browser shell around the WebKitGTK web engine. WebKitGTK h
 
 Kite does **not** implement its own web engine, HTML/CSS/JS parser, layout engine, or network stack. Those responsibilities belong to WebKitGTK 4.1 (with JavaScriptCoreGTK 4.1). Kite is the browser shell and the supporting logic around it:
 
-- **`kite_core`** — a static, UI-independent library containing testable logic: settings, session, SQLite history/bookmarks/reading/AI chats, profile registry, sync and encryption, backup/restore, bookmark HTML, URL normalization, omnibox suggestions, AI request/provider logic, extension DNR translation and ZIP extraction, ad-block rule helpers, theme generation, localization, updater version logic, tab-sleep logic, and internal-link action guards.
+- **`kite_core`** — a static, UI-independent library containing testable logic: settings, session, SQLite history/bookmarks/reading/downloads/AI chats, profile registry, desktop keyring secret storage and log redaction, multi-account password manager/generator, external browser importer, sync and encryption, backup/restore, bookmark HTML, Reader Mode site rules, URL normalization, omnibox suggestions, AI request/provider logic, extension DNR translation and ZIP extraction, ad-block rule helpers, theme generation, localization, updater version logic, tab-sleep logic, and internal-link action guards.
 - **`mybrowser`** (and debug `mybrowser-debug`) — the GTK3 application built from `src/main.cpp` and the UI modules. It uses WebKit2GTK 4.1, GTK3, libsecret, and the `kite_core` library. WebKit handles page loading and rendering; Kite supplies WebKit contexts, URI schemes, policies, injected scripts/styles, and native GTK dialogs.
 - **Isolation** — regular tabs use the profile's WebKit context (the default context for the default profile, an isolated website-data manager for other profiles). Incognito and container tabs use ephemeral contexts; container pop-ups share their opener's temporary jar. Profiles separate settings, history, extensions, cookies, and WebKit data.
 - **URI schemes** — `kite://` serves Kite's internal pages, `kite-ext://<id>/...` serves extension pages/assets, and `kite-ruffle://` serves the embedded Ruffle runtime. Internal pages that mutate state require a per-run action token generated at startup, so web pages cannot forge them.
@@ -69,26 +69,28 @@ src/tabs.*                    tab lifecycle, pinned/vertical/grouped tabs, conta
 src/collections.*             live tab groups, bookmark bar/folders
 src/kite_pages.*              kite:// internal pages and settings/profiles/sync/extensions UI
 src/command_palette.*         Ctrl+K palette and saved tab groups
-src/history.*, session.*, settings.*, profile.*
-                              SQLite store, session.ini, settings.ini, profiles
-src/sync.*, sync_crypto.*, backup.*, privacy_tools.*
-                              folder sync/encryption, backup/restore, sync and archive dialogs
-src/privacy.*, permissions.*, tracking_protection.*
-                              privacy popover, permission prompts, tracking-param stripping
+src/history.*, session.*, settings.*, profile.*, secrets.*
+                              SQLite store, session.ini, settings.ini, profiles, keyring secrets & log redaction
+src/sync.*, sync_crypto.*, backup.*, backup_schedule.*, backup_scheduler.*, privacy_tools.*
+                              folder/WebDAV sync & encryption, backup/restore, scheduled encrypted backups, sync/archive dialogs
+src/privacy.*, permissions.*, tracking_protection.*, browser_importer.*
+                              privacy popover/site-data tools, permission prompts, tracking protection, browser importer
 src/adblock.*, adblock_rules.*, youtube_adblock.*
-                              content blockers, exceptions, YouTube handling
+                              content blockers, custom filter lists, exceptions, YouTube handling
 update_filters.py             generates filters.json (repository root)
 src/extensions.*, extension_dnr.*, extension_zip.*
-                              extension runtime/chrome bridge, DNR translation, ZIP install
+                              extension runtime/chrome bridge, DNR translation, CRX3 verification & ZIP install
 src/ai_chat.*, ai_logic.*     AI sidebar/page UI and provider/request logic
-src/page_tools.*, passwords.*, dark_mode.*, find_bar.*
-                              screenshots/print/Reader/highlights, keyring logins, dark mode, find
+src/page_tools.*, reader_rules.*, passwords.cpp, password_manager.*, dark_mode.*, find_bar.*
+                              screenshots/print/Reader/highlights, Reader rules, form fill & vault/generator, dark mode, find
 src/flash.*, offline_game.h   embedded Ruffle runtime, Flash embed detection, offline game
 src/errors.*, downloads.*, app_context.*, url_utils.*, omnibox.*, suggestions.*
                               error pages, downloads, WebKit contexts, URL/search/suggestions
 src/i18n.*, theme_logic.*, updater_logic.*, tab_sleep_logic.*, bridge_logic.*, bookmark_html.*
                               localization, themes, updater, tab sleep, action guards, bookmark HTML
-data/, po/, packaging/, scripts/, tests/, third_party/ruffle/
+data/, po/, packaging/, third_party/ruffle/
+scripts/                      generate_browser_data.py, check_translations.py, sign_release.py
+tests/                        22 C++ test targets plus test_filters.py
 ```
 
 ## Build and run
@@ -97,7 +99,7 @@ data/, po/, packaging/, scripts/, tests/, third_party/ruffle/
 
 ```bash
 sudo apt install build-essential cmake gettext pkg-config libgtk-3-dev libsecret-1-dev \
-  libsodium-dev libarchive-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+  libsodium-dev libarchive-dev libssl-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
   libsqlite3-dev libxml2-dev python3
 ```
 
@@ -109,7 +111,7 @@ Optional packaging tools: `dpkg-deb` (Debian package), `appimagetool` (AppImage)
 make             # Release build -> ./mybrowser
 make debug       # Debug build -> ./mybrowser-debug
 make run         # build, regenerate filters.json, and run ./mybrowser
-make test        # build and run CTest tests (17 C++ tests + adblock_filters)
+make test        # build and run CTest tests (22 C++ tests + adblock_filters)
 make filters     # regenerate filters.json from update_filters.py
 make locales     # compile po/*.po gettext catalogs
 ```
@@ -146,7 +148,7 @@ make package-appimage  # -> dist/Kite-<version>-<arch>.AppImage (+ zsync update 
 make package-flatpak   # -> dist/Kite-<version>.flatpak (Flatpak ID io.github.kitebrowser.Kite)
 ```
 
-CI (`.github/workflows/build.yml`) runs `make`, `make debug`, `make test`, and `make filters` on Ubuntu 24.04. The release workflow (`.github/workflows/release.yml`) builds Debian, AppImage, and Flatpak artifacts for `v*` tags and manual runs; `v*` tags publish a GitHub release with all packages and `SHA256SUMS`, while manual runs keep them as workflow artifacts.
+CI (`.github/workflows/build.yml`) runs `python3 scripts/check_translations.py`, `make`, `make debug`, `make test`, and `make filters` on Ubuntu 24.04. The release workflow (`.github/workflows/release.yml`) builds Debian, AppImage, and Flatpak artifacts for `v*` tags and manual runs; `v*` tags publish a GitHub release with all packages and `SHA256SUMS`, while manual runs keep them as workflow artifacts.
 
 Tag publishing requires the repository secret `KITE_SIGNING_SEED` (64 hex characters encoding the Ed25519 seed corresponding to the public key in `src/updater_logic.h`). Kite signs each package and the checksum manifest with detached `.ed25519` signatures. The release job stops if the keys mismatch. Set `SOURCE_DATE_EPOCH` before compiling to normalize build paths and timestamps. CI uses the commit time and compares repeated Debian packages. AppImage CI checks tool and runtime hashes. Refresh those pins when upgrading either input. For local builds install `libgdk-pixbuf2.0-bin` and set `APPIMAGETOOL` and `APPIMAGE_RUNTIME` to the matching executables.
 
@@ -173,13 +175,16 @@ Type any of these in the address bar:
 | Page | Purpose |
 |---|---|
 | `kite://newtab` | Start page with search, recent searches, pinned links, quick links, history/bookmarks. |
-| `kite://history` | Browse, remove, or clear history. |
-| `kite://bookmarks` | Nested bookmark folders, HTML import preview/export. |
+| `kite://history` | Browse, search, deduplicate, bulk-delete, or clear history. |
+| `kite://bookmarks` | Nested bookmark folders, search, bulk move/delete, deduplication, HTML import preview/export. |
+| `kite://downloads` | Persistent download history with search, open/open folder, pause/resume/retry, missing-file detection, and clear finished. |
 | `kite://reading` | Reading list with notes and highlights. |
 | `kite://extensions` | Install, enable/disable, reload, configure, or remove extensions. |
 | `kite://profiles` | Create, rename, delete, or switch profiles; open guest mode. |
-| `kite://sync` | Choose a sync folder, run sync or export, and manage encryption. |
-| `kite://settings` | Search engine, appearance/theme, start page, toolbar, default browser, performance, and AI settings. |
+| `kite://sync` | Choose a local or WebDAV (`davs://`) sync folder, select categories, run sync or export, and manage encryption. |
+| `kite://sites` | Site data & privacy dashboard for cookies, storage/cache, permissions, zoom, content exceptions, keep-on-exit whitelist, and time-range or per-site clearing. |
+| `kite://settings` | Appearance/theme, search, start page, performance, AI, privacy/filter lists/permissions/clear-on-exit, scheduled encrypted backups, browser import, and password manager access. |
+| `kite://welcome` | Feature tour, shortcuts overview, one-click browser import, and initial theme/search/privacy setup. |
 | `kite://ai` | Full-page AI chat; the sidebar uses the same page. |
 | `kite://diagnostics` | Kite, GTK, WebKit and Ruffle versions, language, installation type and update instructions. |
 | `kite://flash` | Local SWF player backed by Ruffle. |
@@ -194,15 +199,20 @@ Open **Tools → Shortcuts and gestures…** to remap or disable shortcuts (fiel
 |---|---|
 | `Ctrl+T` | New tab |
 | `Ctrl+N` | New window |
+| `Ctrl+Shift+U` | Duplicate current tab |
 | `Ctrl+Shift+P` | New incognito tab |
 | `Ctrl+W` | Close tab |
 | `Ctrl+Shift+T` | Reopen most recently closed tab |
+| `Ctrl+Shift+N` | Reopen last closed window |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Q` | Quit all windows (saves session) |
 | `Ctrl+L` | Focus address bar |
-| `Ctrl+K` / `Ctrl+Shift+A` | Command palette (tabs, history, bookmarks, actions, saved groups) |
+| `Ctrl+K` | Command palette (tabs, history, bookmarks, actions, saved groups) |
+| `Ctrl+Shift+A` | Visual tab overview |
 | `Ctrl+H` | Open history |
 | `Ctrl+Shift+O` | Open bookmarks |
+| `Ctrl+J` | Open downloads (`kite://downloads`) |
+| `Ctrl+Shift+M` | Save current page as PDF |
 | `Ctrl+D` | Bookmark / unbookmark current page |
 | `Ctrl+Alt+B` | Toggle bookmark bar |
 | `Ctrl+Alt+R` | Save page to reading list or edit notes; include selected text as a highlight |
@@ -242,10 +252,10 @@ The start page (`kite://newtab`) supports up to five pinned links (managed from 
 ### Web apps, AI, and Flash
 
 - **Web apps** — `kite --app=https://example.com` opens a dedicated per-origin persistent profile (`app-<hash>`), hiding the toolbar/tab strip for a single same-origin tab; `Ctrl+L` reveals the toolbar. **Tools → Install as web app** creates an applications-menu launcher for the current HTTP(S) page in a regular, non-guest tab.
-- **AI assistant** — Configure the provider, endpoint, model, and API key at `kite://settings`. Presets: Groq (default, `openai/gpt-oss-20b`; also reads `GROQ_API_KEY`), Ollama (local, `llama3.2`, no key), OpenRouter, Google Gemini, and any custom OpenAI-compatible `/v1/chat/completions` endpoint. Pick a persona (Concise, Developer, Tutor, Translator, Writer) and chat at `kite://ai` or in the sidebar (`Ctrl+Shift+L`); selection/context actions and palette commands can summarize or ask AI about a selection or the current page. Use Find models to query the configured OpenAI-compatible models endpoint (including Ollama), choose a prompt template, search saved titles and messages, or export the active conversation to JSON. Sending attached page or selection text opens a preview, including on retries. Chats are saved in SQLite for regular tabs and not saved in incognito.
+- **AI assistant** — Configure the provider, endpoint, model, and API key at `kite://settings` (keys are stored in the desktop keyring, with session-memory fallback if unavailable). Presets: Groq (default, `openai/gpt-oss-20b`; also reads `GROQ_API_KEY`), Ollama (local, `llama3.2`, no key), OpenRouter, Google Gemini, and any custom OpenAI-compatible `/v1/chat/completions` endpoint. Pick a persona (Concise, Developer, Tutor, Translator, Writer) and chat at `kite://ai` or in the sidebar (`Ctrl+Shift+L`); selection/context actions and palette commands can summarize or ask AI about a selection or the current page. Use Find models to query the configured OpenAI-compatible models endpoint (including Ollama), choose a prompt template, search saved titles and messages, or export the active conversation to JSON. Sending attached page or selection text opens a preview, including on retries. Chats are saved in SQLite for regular tabs and not saved in incognito.
 - **Flash** — `kite://flash` opens an offline player; choose **Open SWF…** or drop a local `.swf` file. Local games run offline, pause in background tabs, and have network/script access disabled; use standalone SWFs with embedded assets. Embedded playback requires consent per top-level origin. Private tabs use one-time decisions. Reset remembered permissions in the Flash player. The vendored nightly includes an LTR fallback for invalid WebKit language tags. Kite also detects Flash `<object>`/`<embed>` tags on pages, subject to site CSP, asset availability, and Ruffle compatibility.
-- **Passwords and reading list** — Press `Ctrl+Alt+R` (or Tools → Save to reading list) to save an article, add notes, and include a selected quote as a highlight; quotes are re-highlighted when revisiting the URL. Manage passwords from Tools or the command palette: save credentials on a regular HTTPS login page, fill on a later visit, then submit manually; logins use the desktop keyring and one login per profile/origin.
-- **Containers, HTTPS-only, profiles, sync, and backup** — Create a container tab from Tools or the command palette for a temporary isolated cookie jar (pop-ups share it; closing the tab and its pop-ups discards it; container tabs are private and excluded from history/session restore). Privacy popover → **HTTPS-only mode** upgrades HTTP GET navigations and blocks insecure form posts/downgrade redirects, with exact-host exceptions. Profiles are managed at `kite://profiles`. At `kite://sync` select bookmarks, pins, history and settings independently. Excluded categories retain the remote copy and its deletion records. Enter a local path or an existing WebDAV folder such as `davs://cloud.example/remote.php/dav/files/user/Kite` for Nextcloud. Desktop GVfs handles authentication (install `gvfs-backends` on Debian). Sync merges bookmarks, pinned links, history (with deletion tracking), and optional settings into `kite-sync.json`; **Export only** overwrites the folder copy with local data instead of merging, conflict review lets you choose incoming titles/deletions/settings, and **Encrypt and sync** encrypts the same file using Argon2id + XChaCha20-Poly1305 (passphrase required each sync, including startup; cookies, passwords, and extensions stay local). **Tools → Back up profile…** writes an unencrypted ZIP containing a SQLite snapshot, settings, session, saved tab groups, profile filters, extensions, and extension storage; cookies, WebKit caches, and keyring logins are excluded, but the archive can contain AI API keys. **Restore profile…** imports a trusted archive as a new profile. Limits: 512 MiB per file, 2 GiB total, 100,000 files.
+- **Passwords and reading list** — Press `Ctrl+Alt+R` (or Tools → Save to reading list) to save an article, add notes, and include a selected quote as a highlight; quotes are re-highlighted when revisiting the URL. Use **Tools → Site login (Fill / Save)…** on a regular HTTPS login page to save credentials, generate and fill a new password, or choose among multiple saved accounts for that origin (form submission stays manual by default). Legacy single-login entries are migrated automatically into the per-profile keyring vault. Open **Tools → Password Manager…** (or from `kite://settings` / command palette) to search, edit, or delete logins, generate passwords (8–128 chars via libsodium CSPRNG), and export or import Argon2id + XChaCha20-Poly1305 encrypted `.kitepw` files.
+- **Containers, HTTPS-only, profiles, sync, and backup** — Create a container tab from Tools or the command palette for a temporary isolated cookie jar (pop-ups share it; closing the tab and its pop-ups discards it; container tabs are private and excluded from history/session restore). Privacy popover → **HTTPS-only mode** (enabled by default) upgrades HTTP GET navigations and blocks insecure form posts/downgrade redirects, with exact-host exceptions. Profiles are managed at `kite://profiles`. At `kite://sync` select bookmarks, pins, history and settings independently. Excluded categories retain the remote copy and its deletion records. Enter a local path or an existing WebDAV folder such as `davs://cloud.example/remote.php/dav/files/user/Kite` for Nextcloud. Desktop GVfs handles authentication (install `gvfs-backends` on Debian). Sync merges bookmarks, pinned links, history (with deletion tracking), and optional settings into `kite-sync.json`; **Export only** overwrites the folder copy with local data instead of merging, conflict review lets you choose incoming titles/deletions/settings, and **Encrypt and sync** encrypts the same file using Argon2id + XChaCha20-Poly1305 (passphrase required each sync, including startup; cookies, passwords, and extensions stay local). **Tools → Back up profile…** optionally encrypts the archive with a passphrase (Argon2id + XChaCha20-Poly1305) or writes an unencrypted ZIP containing `manifest.json`, a SQLite snapshot, settings, session, saved tab groups, profile filters, extensions, and extension storage; cookies, WebKit caches, keyring logins, and API keys/tokens/passwords in INI files are excluded/scrubbed automatically. **Restore profile…** decrypts if needed and shows a preview (format, file/byte totals, bookmark/history/extension counts, included files, and entry list) before importing a trusted archive into a new profile. Limits: 512 MiB per file, 2 GiB total, 100,000 files. For automatic backups, configure **Scheduled backups** at `kite://settings` (disabled by default): choose a destination folder outside the profile's config/data/cache directories, frequency (Daily or Weekly), and retention count (1–100, default 7). Scheduled backups run in the background while Kite is open and catch up once on next launch if missed (there is no external background daemon), require a passphrase stored in the desktop Secret Service keyring (never falling back to plaintext), write non-overwriting `kite-backup-<profile-id>-YYYYMMDD-HHMMSS.kitebackup` encrypted archives, and prune only older scheduled backups belonging to the same profile after a successful run. You still need the passphrase to restore a scheduled backup on another machine.
 
 ## Extensions
 
@@ -280,7 +290,11 @@ Example manifest:
 
 ### Installing, updating and reviewing access
 
-Kite checks manifest version 2 or 3, name, numeric version, content matches and referenced scripts, styles, pages and ruleset files. The install dialog lists requested permissions and sites. Local CRX3 import extracts the embedded ZIP using the same archive checks. **Publisher signatures are unchecked.** Kite derives the ID from the sanitized folder or archive name. Review the ID before accepting a replacement because it inherits local data and access settings. To update, install a package with the same base name. Kite stages the files before swapping directories. **Reload all** reads installed copies.
+Kite checks manifest version 2 or 3, name, numeric version, content matches and referenced scripts, styles, pages and ruleset files. The install dialog lists requested permissions and sites.
+
+- **Verified CRX3 packages (`.crx`):** Parsed and cryptographically verified using OpenSSL (`libcrypto`) before any payload files are extracted. Kite verifies the `Cr24` version 3 header, protobuf `CrxFileHeader` / `SignedData` / `AsymmetricKeyProof` fields, and RSA-SHA256 / ECDSA-SHA256 signatures over the exact `"CRX3 SignedData\0"` payload, requiring a valid proof matching the signed 16-byte `crx_id`. Verified CRX3 packages derive their 32-character extension ID (`a`–`p`) directly from `crx_id`. Updates signed by the same publisher key resolve to the same ID and update cleanly through the review flow, keeping stored data and access settings.
+- **Unsigned local packages (folders and `.zip`):** Remain unsigned local packages with IDs derived from the sanitized folder or archive name, and the install dialog explicitly warns that publisher signatures are not verified. An unsigned folder or ZIP cannot silently replace an existing verified CRX3 extension: headless installs reject the replacement, and interactive installs show a warning and require explicit second confirmation.
+- **Review and reload:** Always review the package ID and trust status before accepting an update because replacements inherit local data and access settings. Kite stages files before swapping directories. **Reload all** reads installed copies.
 
 Open **Access and diagnostics** for an extension to toggle private access or withhold individual declared patterns. Private access includes incognito and container tabs, with a shared extension background and store. Pattern switches control automatic content scripts/styles and scripting host grants. Overlapping grants, tab metadata permissions and network filters apply independently. Reload affected pages to discard previously injected code. Access changes reload the extension runtime. The diagnostics section shows recent worker output, starts, idle shutdowns, translated rule counts and active filter status. Refresh the manager to see new entries.
 
@@ -318,9 +332,9 @@ The default profile keeps the legacy paths; named profiles use subdirectories un
 | Data | `~/.local/share/kite/` | `~/.local/share/kite/profiles/<id>/` |
 | Cache | `~/.cache/kite/` | `~/.cache/kite/profiles/<id>/` |
 
-- `settings.ini` stores settings managed by `kite://settings` plus permission memory, per-site zoom/content/dark-mode exceptions, toolbar visibility, shortcuts/gestures, search templates, and AI settings (including the API key in plain text). Edit it only while Kite is closed.
+- `settings.ini` stores settings managed by `kite://settings` plus permission memory, per-site zoom/content/dark-mode exceptions, toolbar visibility, shortcuts/gestures, search templates, local-only `[backup]` schedule settings, and non-secret AI settings. AI API keys and the scheduled-backup passphrase are stored in the desktop Secret Service keyring (`org.kite.Browser.Secret`, with automatic migration from legacy plaintext AI `settings.ini` keys and a session-memory fallback for AI keys when the keyring is unavailable; scheduled backups refuse to run without the keyring); active secrets are redacted from logs. Edit `settings.ini` only while Kite is closed.
 - `session.ini` (mode `0600`) stores the window/tab session and pinned/group/split state; `session.dirty` marks an open session for crash recovery; `tab-groups.ini` stores saved tab groups.
-- `kite.db` (mode `0600`, SQLite) stores history, bookmarks and bookmark folders, pinned links, reading list notes/highlights, AI chats, and sync deletion tombstones.
+- `kite.db` (mode `0600`, SQLite) stores history, bookmarks and bookmark folders, pinned links, reading list notes/highlights, download history, AI chats, and sync deletion tombstones.
 - `cookies.sqlite` stores persistent cookies; `webkit/` holds WebKit website data and cache. Non-default profiles use isolated WebKit contexts.
 - `profiles.ini` and `active-profile` live in `~/.config/kite/`. Guest mode uses a temporary directory removed at exit. Web-app profiles use IDs of the form `app-<sha256(origin)>`.
 - Extensions are installed under `<profile data>/extensions/<id>/`; extension storage and DNR state live in `<profile data>/extension-storage/`.
@@ -334,12 +348,12 @@ Known limitations:
 
 - **Platform/engine:** Linux with GTK3 and WebKitGTK 4.1 only. Site compatibility, media codecs/DRM, and rendering behavior depend on the installed WebKitGTK/GStreamer stack.
 - **Extensions:** compatibility subset described above; no Chrome Web Store integration, no `webRequest`, no full service-worker lifecycle, and partial DNR support.
-- **Sync:** only bookmarks, pins, history, and selected settings are merged; reading list, AI chats, cookies, passwords, extensions, and extension storage stay local. Encrypted sync requires the passphrase on every sync; older clients cannot read an encrypted `kite-sync.json` and should use another folder.
-- **Backups:** unencrypted ZIP archives; they may contain API keys and local data, though WebKit cookies/caches and keyring logins are excluded. Restore only trusted archives.
-- **Passwords:** one login per profile and origin; HTTPS regular tabs only, with embedded frames and pages containing multiple password fields skipped. The desktop Secret Service keyring is required, and saving is fill-only (no automatic submission or sync).
-- **AI:** requires a configured external API key (or `GROQ_API_KEY` for Groq) or a local OpenAI-compatible server; requests go directly to the configured endpoint, page context is truncated before sending, and API keys entered in settings are stored in plain text in `settings.ini`. Incognito chats are not saved.
+- **Sync:** local folders and WebDAV (`davs://` via desktop GVfs) are supported with independent selection of bookmarks, pins, history, and selected settings; reading list, AI chats, downloads, cookies, passwords, extensions, and extension storage stay local. Encrypted sync requires the passphrase on every sync; older clients cannot read an encrypted `kite-sync.json` and should use another folder.
+- **Backups:** manual backups support optional Argon2id + XChaCha20-Poly1305 passphrase encryption or unencrypted ZIP output, while scheduled backups (configured at `kite://settings`) require a desktop keyring passphrase and always encrypt; scheduled backups only run while Kite is open (catching up once on next launch, with no background daemon) and still require the passphrase when restoring on another machine. WebKit cookies/caches, keyring logins, and API keys/tokens/passwords in INI files are excluded/scrubbed, though unencrypted manual backups still contain local browsing data and extensions. Inspect the restore preview and restore only trusted archives.
+- **Passwords:** multiple accounts per profile and origin are stored in the desktop Secret Service keyring (falling back to session memory if unavailable); HTTPS regular top-level frames only (embedded frames skipped); filling keeps form submission manual by default; and logins do not sync automatically (use encrypted `.kitepw` import/export instead).
+- **AI:** requires a configured external API key (or `GROQ_API_KEY` for Groq) or a local OpenAI-compatible server; requests go directly to the configured endpoint, page context is truncated before sending, and API keys entered in settings are stored in the desktop keyring (with automatic migration from legacy `settings.ini` entries and session-memory fallback when the keyring is unavailable). Incognito chats are not saved.
 - **Flash:** depends on Ruffle 0.9.0-nightly.2026.12.23 compatibility, standalone SWF assets, and site CSP/server availability; local `kite://flash` games run with network and script access disabled.
-- **Reader Mode:** a heuristic in-page overlay rather than a full readability engine; some pages may extract imperfectly.
+- **Reader Mode:** combines site-specific extraction rules for common sites with a heuristic in-page fallback rather than a full readability engine; some pages may extract imperfectly.
 - **Localization/updater:** German, Spanish, French and partial Italian and Romanian catalogs are included with English as fallback; update checks report availability but do not self-update.
 - **Incognito:** per-site JavaScript/image controls, permission memory, zoom, reading list, and history are not saved from incognito tabs; extension access requires opt-in per extension and includes private container tabs.
 
@@ -353,9 +367,10 @@ Built with and grateful to the open-source projects it depends on:
 
 - **WebKitGTK 4.1 / JavaScriptCoreGTK 4.1** — web engine, networking, rendering, content blockers, snapshots, printing, and DevTools.
 - **GTK3, GLib/GIO, libsoup 3, Cairo** — native Linux UI and supporting infrastructure.
-- **libsecret** — desktop Secret Service keyring integration for saved logins.
-- **libsodium** — Argon2id password hashing and XChaCha20-Poly1305 authenticated encryption for sync.
+- **libsecret** — desktop Secret Service keyring integration for saved logins and AI API keys.
+- **libsodium** — Argon2id password hashing, XChaCha20-Poly1305 authenticated encryption (sync, profile backups, password export/import), CSPRNG password generation, and secure memory zeroing.
 - **libarchive** — extension ZIP extraction and profile backup/restore archives.
+- **OpenSSL (`libcrypto`)** — RSA-SHA256 and ECDSA-SHA256 signature verification for local CRX3 extension packages.
 - **Python 3, SQLite, libxml2, gettext** — build-time data/filter generation and tests, local storage, bookmark HTML processing, and localization.
 - **Ruffle 0.9.0-nightly.2026.12.23** (`@ruffle-rs/ruffle`, MIT OR Apache-2.0) — bundled Flash/SWF emulator in `third_party/ruffle/`; see the license files there.
 

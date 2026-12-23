@@ -326,7 +326,9 @@ void test_zip_extraction() {
     fs::path crx = base / "fixture.crx";
     std::ifstream zip(root_zip, std::ios::binary);
     std::ofstream(crx, std::ios::binary).write("Cr24\x03\0\0\0\x01\0\0\0x", 13) << zip.rdbuf();
-    check(extract_extension_zip(crx.c_str(), (base / "crx").c_str(), err), "extract CRX3 payload");
+    check(!extract_extension_zip(crx.c_str(), (base / "crx").c_str(), err),
+          "reject unsigned fake CRX3 package");
+    check(!fs::exists(base / "crx"), "unsigned CRX3 leaves no extracted files");
     std::ofstream(crx, std::ios::binary).write("Cr24\x03\0\0\0\xff\xff\xff\xffjunk", 16);
     check(!extract_extension_zip(crx.c_str(), (base / "bad-crx").c_str(), err), "reject oversized CRX3 header");
 

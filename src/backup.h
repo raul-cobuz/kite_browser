@@ -23,6 +23,11 @@ bool is_encrypted_backup(const char *path);
 bool backup_profile(const char *path, std::string &error);
 bool backup_profile(const char *path, const char *passphrase, std::string &error);
 
+// Mandatory-encrypted, no-overwrite backup using an optional pre-snapshotted
+// SQLite database file (for off-main-thread scheduled backups).
+bool backup_profile_scheduled(const char *path, const char *passphrase,
+                              const char *db_snapshot_path, std::string &error);
+
 bool preview_backup(const char *path, const char *passphrase, BackupPreview &preview, std::string &error);
 
 bool restore_profile(const char *path, std::string &name, std::string &error);

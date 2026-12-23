@@ -320,8 +320,20 @@ void profile_archive_dialog(bool restore) {
         "Cancel", GTK_RESPONSE_CANCEL, restore ? "Restore" : "Save", GTK_RESPONSE_ACCEPT, nullptr);
     auto *chooser = GTK_FILE_CHOOSER(dialog);
     gtk_file_chooser_set_do_overwrite_confirmation(chooser, TRUE);
-    if (!restore)
+    if (!restore) {
         gtk_file_chooser_set_current_name(chooser, "kite-profile.zip");
+    } else {
+        GtkFileFilter *backup_filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(backup_filter, "Kite backups (*.kitebackup, *.zip)");
+        gtk_file_filter_add_pattern(backup_filter, "*.kitebackup");
+        gtk_file_filter_add_pattern(backup_filter, "*.zip");
+        gtk_file_chooser_add_filter(chooser, backup_filter);
+
+        GtkFileFilter *all_filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(all_filter, "All files");
+        gtk_file_filter_add_pattern(all_filter, "*");
+        gtk_file_chooser_add_filter(chooser, all_filter);
+    }
     gtk_file_chooser_set_extra_widget(chooser, gtk_label_new(restore ?
         "Restore only trusted backups. Extensions can run code in the new profile." :
         "Optionally protect your backup with a passphrase in the next step. Secrets are excluded."));

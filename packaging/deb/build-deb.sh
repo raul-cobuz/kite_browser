@@ -73,7 +73,7 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Kite Browser Contributors <maintainers@kitebrowser.org>
-Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsecret-1-0, libsodium23, libarchive13, libsqlite3-0, libxml2, libglib2.0-0, libsoup-3.0-0
+Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsecret-1-0, libsodium23, libarchive13, libssl3, libsqlite3-0, libxml2, libglib2.0-0, libsoup-3.0-0
 Recommends: gvfs-backends
 Provides: www-browser, x-www-browser
 Homepage: https://github.com/kitebrowser/kite

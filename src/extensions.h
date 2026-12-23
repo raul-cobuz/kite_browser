@@ -38,6 +38,8 @@ struct ExtensionInfo {
     std::vector<std::string> withheld;
     bool valid = false;
     bool enabled = false;
+    bool signature_verified = false;
+    std::string signature_algorithm;
     int script_count = 0;
     int style_count = 0;
     std::string error;

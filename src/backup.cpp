@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -92,9 +93,15 @@ struct PendingArchive {
         return true;
     }
 
-    bool publish(const char *destination) {
-        if (fsync(fd) || g_rename(path.c_str(), destination))
+    bool publish(const char *destination, bool no_overwrite = false) {
+        if (fsync(fd) != 0)
             return false;
+        if (no_overwrite) {
+            if (renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, destination, RENAME_NOREPLACE) != 0)
+                return false;
+        } else if (g_rename(path.c_str(), destination) != 0) {
+            return false;
+        }
         path.clear();
         return true;
     }
@@ -275,7 +282,8 @@ bool is_secret_key_name(const char *key) {
     return std::strstr(lower, "api_key") != nullptr ||
            std::strstr(lower, "secret") != nullptr ||
            std::strstr(lower, "token") != nullptr ||
-           std::strstr(lower, "password") != nullptr;
+           std::strstr(lower, "password") != nullptr ||
+           std::strstr(lower, "passphrase") != nullptr;
 }
 
 bool sanitize_ini_file(const fs::path &src, const fs::path &dst) {
@@ -623,34 +631,27 @@ bool stage_and_inspect_backup(const char *path, const char *passphrase, const fs
     return true;
 }
 
-} // namespace
-
-bool is_encrypted_backup(const char *path) {
-    if (!path || !*path)
-        return false;
-    std::ifstream input(path, std::ios::binary);
-    if (!input)
-        return false;
-    char prefix[magic_size] = {};
-    input.read(prefix, sizeof prefix);
-    return input.gcount() == static_cast<std::streamsize>(magic_size) &&
-           std::memcmp(prefix, backup_magic, magic_size) == 0;
-}
-
-bool backup_profile(const char *path, std::string &error) {
-    return backup_profile(path, nullptr, error);
-}
-
-bool backup_profile(const char *path, const char *passphrase, std::string &error) {
+bool backup_profile_impl(const char *path, const char *passphrase, const char *db_snapshot_path,
+                         bool no_overwrite, std::string &error) {
     error = "Could not prepare a profile snapshot.";
     Staging stage;
-    if (!path || !*path || profile_is_guest() || stage.root.empty() ||
-        !history_snapshot((stage.root / "kite.db").c_str()))
+    if (!path || !*path || profile_is_guest() || stage.root.empty())
         return false;
 
-    const bool encrypt = passphrase && *passphrase;
-    std::vector<std::pair<fs::path, fs::path>> files = {{"data/kite.db", stage.root / "kite.db"}};
     std::error_code ec;
+    fs::path db_source;
+    if (db_snapshot_path && *db_snapshot_path) {
+        db_source = fs::path(db_snapshot_path);
+        if (fs::is_symlink(db_source, ec) || ec || !fs::is_regular_file(db_source, ec))
+            return false;
+    } else {
+        db_source = stage.root / "kite.db";
+        if (!history_snapshot(db_source.c_str()))
+            return false;
+    }
+
+    const bool encrypt = passphrase && *passphrase;
+    std::vector<std::pair<fs::path, fs::path>> files = {{"data/kite.db", db_source}};
     bool has_settings = false;
     bool has_session = false;
     bool has_tab_groups = false;
@@ -704,7 +705,7 @@ bool backup_profile(const char *path, const char *passphrase, std::string &error
     int bookmarks = 0;
     int history = 0;
     bool db_valid = false;
-    if (!query_db_counts(stage.root / "kite.db", bookmarks, history, db_valid) || !db_valid)
+    if (!query_db_counts(db_source, bookmarks, history, db_valid) || !db_valid)
         return false;
     int extensions = count_extensions_in_dir(fs::path(profile_data_dir()) / "extensions");
 
@@ -760,7 +761,7 @@ bool backup_profile(const char *path, const char *passphrase, std::string &error
             return false;
         }
         error = "Could not save the backup archive.";
-        if (!pending.write_all(sealed.data(), sealed.size()) || !pending.publish(path))
+        if (!pending.write_all(sealed.data(), sealed.size()) || !pending.publish(path, no_overwrite))
             return false;
         error.clear();
         return true;
@@ -773,10 +774,41 @@ bool backup_profile(const char *path, const char *passphrase, std::string &error
     if (!write_archive_entries(writer.get(), files, path, error))
         return false;
     error = "Could not save the backup archive.";
-    if (archive_write_close(writer.get()) != ARCHIVE_OK || !pending.publish(path))
+    if (archive_write_close(writer.get()) != ARCHIVE_OK || !pending.publish(path, no_overwrite))
         return false;
     error.clear();
     return true;
+}
+
+} // namespace
+
+bool is_encrypted_backup(const char *path) {
+    if (!path || !*path)
+        return false;
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        return false;
+    char prefix[magic_size] = {};
+    input.read(prefix, sizeof prefix);
+    return input.gcount() == static_cast<std::streamsize>(magic_size) &&
+           std::memcmp(prefix, backup_magic, magic_size) == 0;
+}
+
+bool backup_profile(const char *path, std::string &error) {
+    return backup_profile(path, nullptr, error);
+}
+
+bool backup_profile(const char *path, const char *passphrase, std::string &error) {
+    return backup_profile_impl(path, passphrase, nullptr, false, error);
+}
+
+bool backup_profile_scheduled(const char *path, const char *passphrase,
+                              const char *db_snapshot_path, std::string &error) {
+    if (!passphrase || !*passphrase) {
+        error = "Scheduled backups require an encryption passphrase.";
+        return false;
+    }
+    return backup_profile_impl(path, passphrase, db_snapshot_path, true, error);
 }
 
 bool preview_backup(const char *path, const char *passphrase, BackupPreview &preview, std::string &error) {

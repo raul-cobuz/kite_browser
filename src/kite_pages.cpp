@@ -3,9 +3,11 @@
 #include "kite_pages.h"
 
 #include <glib.h>
+#include <sodium.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -15,6 +17,8 @@
 #include "adblock_rules.h"
 #include "ai_chat.h"
 #include "ai_logic.h"
+#include "backup_schedule.h"
+#include "backup_scheduler.h"
 #include "bookmark_html.h"
 #include "browser_importer.h"
 #include "browser_window.h"
@@ -54,6 +58,78 @@ static std::string format_visit_time(gint64 micros) {
     g_free(formatted);
     g_date_time_unref(dt);
     return result;
+}
+
+static std::string format_backup_time(gint64 micros) {
+    if (micros <= 0)
+        return "";
+    g_autoptr(GDateTime) dt = g_date_time_new_from_unix_local(micros / G_USEC_PER_SEC);
+    if (!dt)
+        return "";
+    g_autofree gchar *formatted = g_date_time_format(dt, "%Y-%m-%d %H:%M");
+    return formatted ? formatted : "";
+}
+
+static bool prompt_scheduled_backup_passphrase(bool updating, std::string &out_passphrase) {
+    out_passphrase.clear();
+    GtkWindow *parent_win = browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr;
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        updating ? "Change scheduled backup passphrase" : "Set scheduled backup passphrase",
+        parent_win,
+        static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        "Cancel", GTK_RESPONSE_CANCEL,
+        "Save passphrase", GTK_RESPONSE_ACCEPT, nullptr);
+    GtkBox *box = GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 14);
+    gtk_box_set_spacing(box, 8);
+
+    GtkWidget *hint = gtk_label_new(
+        "Scheduled backups are always encrypted with Argon2id + XChaCha20-Poly1305.\n"
+        "This passphrase is stored in your desktop Secret Service keyring for automatic runs, "
+        "but you still need it to restore a backup on another machine.");
+    gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(hint), 52);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_box_pack_start(box, hint, FALSE, FALSE, 0);
+
+    GtkEntry *p1 = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_visibility(p1, FALSE);
+    gtk_entry_set_placeholder_text(p1, "Passphrase");
+    gtk_entry_set_activates_default(p1, TRUE);
+    gtk_box_pack_start(box, GTK_WIDGET(p1), FALSE, FALSE, 0);
+
+    GtkEntry *p2 = GTK_ENTRY(gtk_entry_new());
+    gtk_entry_set_visibility(p2, FALSE);
+    gtk_entry_set_placeholder_text(p2, "Repeat passphrase");
+    gtk_entry_set_activates_default(p2, TRUE);
+    gtk_box_pack_start(box, GTK_WIDGET(p2), FALSE, FALSE, 0);
+
+    GtkLabel *err_lbl = GTK_LABEL(gtk_label_new(""));
+    gtk_label_set_xalign(err_lbl, 0.0f);
+    gtk_box_pack_start(box, GTK_WIDGET(err_lbl), FALSE, FALSE, 0);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(GTK_WIDGET(box));
+
+    bool accepted = false;
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        const char *t1 = gtk_entry_get_text(p1);
+        const char *t2 = gtk_entry_get_text(p2);
+        if (!t1 || !*t1) {
+            gtk_label_set_text(err_lbl, "Enter a passphrase.");
+            continue;
+        }
+        if (g_strcmp0(t1, t2) != 0) {
+            gtk_label_set_text(err_lbl, "Passphrases do not match.");
+            continue;
+        }
+        out_passphrase = t1;
+        accepted = true;
+        break;
+    }
+    gtk_entry_set_text(p1, "");
+    gtk_entry_set_text(p2, "");
+    gtk_widget_destroy(dialog);
+    return accepted;
 }
 
 static std::string escape_query_value(const std::string &value) {
@@ -3240,6 +3316,14 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
                 body += "<span class=\"ext-state enabled\">" + html_escape(kite_tr("Enabled")) + "</span>";
             else
                 body += "<span class=\"ext-state disabled\">" + html_escape(kite_tr("Disabled")) + "</span>";
+            if (extension.signature_verified) {
+                std::string badge = "Verified CRX3";
+                if (!extension.signature_algorithm.empty())
+                    badge += " (" + extension.signature_algorithm + ")";
+                body += "<span class=\"ext-state enabled\">" + html_escape(badge) + "</span>";
+            } else {
+                body += "<span class=\"ext-state\">Unsigned</span>";
+            }
             body += "</div>";
 
             if (!extension.description.empty())
@@ -3343,7 +3427,9 @@ static std::string extensions_page(bool incognito, const std::string &path, cons
             "<p class=\"ext-note\">Supported pieces include content scripts/styles, background pages or scripts, "
             "<code>chrome.runtime</code>, <code>chrome.storage</code>, <code>chrome.tabs</code>, "
             "<code>chrome.notifications</code>, <code>chrome.permissions</code>, and "
-            "<code>kite-ext://</code> package resources. Local CRX3 signatures are unchecked. Store installation and the full "
+            "<code>kite-ext://</code> package resources. Local CRX3 packages are signature-checked "
+            "(RSA-SHA256 / ECDSA-SHA256) with publisher-key-derived IDs, while folder and ZIP installs are "
+            "unsigned local packages. Store installation and the full "
             "Chrome extension surface are not available in WebKitGTK.</p></section>";
 
     body += "</main>";
@@ -3657,6 +3743,171 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             },
             nullptr);
         return settings_redirect_page("passwords");
+    }
+
+    if (path == "/save-backup") {
+        bool want_enabled = query_param(query, "backup_enabled") == "1" ||
+                            query_param(query, "backup_enabled") == "on";
+        std::string raw_folder = query_param(query, "backup_folder");
+        std::string raw_interval = query_param(query, "backup_interval");
+        std::string raw_retention = query_param(query, "backup_retention");
+
+        int interval = backup_normalize_interval_hours(
+            raw_interval.empty() ? settings_backup_interval_hours()
+                                 : static_cast<int>(g_ascii_strtoll(raw_interval.c_str(), nullptr, 10)));
+        int retention = raw_retention.empty()
+                            ? settings_backup_retention()
+                            : backup_clamp_retention(static_cast<int>(g_ascii_strtoll(raw_retention.c_str(), nullptr, 10)));
+
+        std::string norm_folder;
+        if (want_enabled || !raw_folder.empty()) {
+            std::string val_err;
+            if (!backup_validate_destination_dir(raw_folder,
+                                                 profile_config_dir(),
+                                                 profile_data_dir(),
+                                                 profile_cache_dir(),
+                                                 want_enabled,
+                                                 norm_folder,
+                                                 val_err)) {
+                pending_settings_notice = val_err;
+                return settings_redirect_page("custom");
+            }
+        }
+
+        settings_set_backup_folder(norm_folder.c_str());
+        settings_set_backup_interval_hours(interval);
+        settings_set_backup_retention(retention);
+
+        if (want_enabled) {
+            bool keyring_unavail = false;
+            bool has_pw = backup_passphrase_has(&keyring_unavail);
+            if (keyring_unavail) {
+                settings_set_backup_enabled(false);
+                save_settings();
+                backup_scheduler_reschedule();
+                pending_settings_notice =
+                    "Desktop keyring is unavailable. Scheduled backups require keyring storage and cannot run unencrypted.";
+                return settings_redirect_page("custom");
+            }
+            if (!has_pw) {
+                std::string pass;
+                if (!prompt_scheduled_backup_passphrase(false, pass)) {
+                    settings_set_backup_enabled(false);
+                    save_settings();
+                    backup_scheduler_reschedule();
+                    pending_settings_notice =
+                        "Scheduled backups were not enabled because no encryption passphrase was set.";
+                    return settings_redirect_page("custom");
+                }
+                std::string store_err;
+                bool stored = backup_passphrase_store(pass.c_str(), store_err);
+                sodium_memzero(pass.data(), pass.size());
+                if (!stored) {
+                    settings_set_backup_enabled(false);
+                    save_settings();
+                    backup_scheduler_reschedule();
+                    pending_settings_notice = store_err;
+                    return settings_redirect_page("custom");
+                }
+            }
+            settings_set_backup_enabled(true);
+            save_settings();
+            backup_scheduler_reschedule();
+            pending_settings_notice =
+                "Scheduled encrypted backups saved. Keep your passphrase in a safe place to restore backups on another machine.";
+        } else {
+            settings_set_backup_enabled(false);
+            save_settings();
+            backup_scheduler_reschedule();
+            pending_settings_notice = "Scheduled backup settings saved.";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/backup-choose-folder") {
+        GtkWidget *dialog = gtk_file_chooser_dialog_new(
+            "Choose scheduled backup folder",
+            browser().main_window ? GTK_WINDOW(browser().main_window) : nullptr,
+            GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+            "Cancel", GTK_RESPONSE_CANCEL,
+            "Use folder", GTK_RESPONSE_ACCEPT, nullptr);
+        const char *cur = settings_backup_folder();
+        if (cur && *cur && g_file_test(cur, G_FILE_TEST_IS_DIR))
+            gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), cur);
+        else
+            gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), g_get_home_dir());
+        g_autofree gchar *selected = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT
+                                         ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog))
+                                         : nullptr;
+        gtk_widget_destroy(dialog);
+        if (selected) {
+            std::string norm_folder, val_err;
+            if (!backup_validate_destination_dir(selected,
+                                                 profile_config_dir(),
+                                                 profile_data_dir(),
+                                                 profile_cache_dir(),
+                                                 false,
+                                                 norm_folder,
+                                                 val_err)) {
+                pending_settings_notice = val_err;
+            } else {
+                settings_set_backup_folder(norm_folder.c_str());
+                save_settings();
+                backup_scheduler_reschedule();
+                pending_settings_notice = "Scheduled backup folder updated.";
+            }
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/backup-set-passphrase") {
+        bool keyring_unavail = false;
+        bool had_pw = backup_passphrase_has(&keyring_unavail);
+        if (keyring_unavail) {
+            pending_settings_notice =
+                "Desktop keyring is unavailable. Scheduled backups require keyring storage and cannot run unencrypted.";
+            return settings_redirect_page("custom");
+        }
+        std::string pass;
+        if (prompt_scheduled_backup_passphrase(had_pw, pass)) {
+            std::string store_err;
+            bool stored = backup_passphrase_store(pass.c_str(), store_err);
+            sodium_memzero(pass.data(), pass.size());
+            if (stored) {
+                pending_settings_notice =
+                    "Scheduled backup passphrase saved in desktop keyring. You still need this passphrase to restore a backup on another machine.";
+            } else {
+                settings_set_backup_enabled(false);
+                save_settings();
+                backup_scheduler_reschedule();
+                pending_settings_notice = store_err;
+            }
+        } else {
+            pending_settings_notice = "Passphrase update cancelled.";
+        }
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/backup-forget-passphrase") {
+        std::string clear_err;
+        bool cleared = backup_passphrase_clear(clear_err);
+        settings_set_backup_enabled(false);
+        save_settings();
+        backup_scheduler_reschedule();
+        pending_settings_notice = cleared
+            ? "Removed scheduled backup passphrase from desktop keyring and disabled scheduled backups."
+            : ("Disabled scheduled backups, but could not clear desktop keyring entry: " + clear_err);
+        return settings_redirect_page("custom");
+    }
+
+    if (path == "/backup-run-now") {
+        std::string run_err;
+        if (backup_scheduler_run_now(run_err)) {
+            pending_settings_notice = "Encrypted backup started in the background.";
+        } else {
+            pending_settings_notice = run_err.empty() ? "Could not start scheduled backup." : run_err;
+        }
+        return settings_redirect_page("custom");
     }
 
     if (path == "/newtab-bg-choose") {
@@ -4274,6 +4525,75 @@ static std::string settings_page(bool incognito, const std::string &path, const 
             "</p><div class=\"profile-actions\">"
             "<a class=\"btn primary\" href=\"kite://settings/open-passwords\">" +
             html_escape(kite_tr("Open Password Manager…")) + "</a></div></section>";
+
+    // Scheduled encrypted backups card
+    {
+        bool keyring_unavail = false;
+        bool has_passphrase = backup_passphrase_has(&keyring_unavail);
+        std::string cur_bkp_folder = settings_backup_folder() ? settings_backup_folder() : "";
+        int cur_bkp_interval = settings_backup_interval_hours();
+        int cur_bkp_retention = settings_backup_retention();
+        gint64 last_ok_us = settings_backup_last_success_us();
+        std::string last_ok_str = last_ok_us > 0 ? format_backup_time(last_ok_us) : "Never";
+        std::string last_status = settings_backup_last_status() ? settings_backup_last_status() : "";
+        if (backup_scheduler_is_running())
+            last_status = "Encrypted backup in progress…";
+
+        std::string key_badge;
+        if (keyring_unavail)
+            key_badge = "<span class=\"ext-state warn\">Desktop keyring unavailable</span>";
+        else if (has_passphrase)
+            key_badge = "<span class=\"ext-state enabled\">Stored in desktop keyring</span>";
+        else
+            key_badge = "<span class=\"ext-state\">Not set</span>";
+
+        body += "<section class=\"settings-card\" id=\"scheduled-backups\"><h2>" +
+                html_escape(kite_tr("Scheduled backups")) + "</h2><p>" +
+                html_escape(kite_tr("Automatically save encrypted KITE-BACKUP-1 (Argon2id + XChaCha20-Poly1305) profile backups while Kite is running. Missed backups catch up once on next launch (no background daemon).")) +
+                "</p><form action=\"kite://settings/save-backup\" method=\"get\">"
+                "<label class=\"settings-check\"><input type=\"checkbox\" name=\"backup_enabled\" value=\"1\"" +
+                std::string(settings_backup_enabled() ? " checked" : "") + "><span><strong>" +
+                html_escape(kite_tr("Enable scheduled encrypted backups")) + "</strong></span></label>"
+                "<div class=\"ai-settings-grid\" style=\"margin-top:10px\">"
+                "<div class=\"ai-settings-field\"><label for=\"bkp-folder\">" +
+                html_escape(kite_tr("Backup folder")) + "</label>"
+                "<div style=\"display:flex;gap:8px;align-items:center\">"
+                "<input id=\"bkp-folder\" type=\"text\" name=\"backup_folder\" value=\"" +
+                html_escape(cur_bkp_folder) + "\" placeholder=\"/path/to/kite-backups\" style=\"flex:1\" autocomplete=\"off\">"
+                "<a class=\"btn\" href=\"kite://settings/backup-choose-folder\">" +
+                html_escape(kite_tr("Choose folder…")) + "</a></div></div>"
+                "<div class=\"ai-settings-field\"><label for=\"bkp-interval\">" +
+                html_escape(kite_tr("Frequency")) + "</label>"
+                "<select id=\"bkp-interval\" name=\"backup_interval\">"
+                "<option value=\"24\"" +
+                std::string(cur_bkp_interval < KITE_BACKUP_INTERVAL_WEEKLY_HOURS ? " selected" : "") +
+                ">Daily</option>"
+                "<option value=\"168\"" +
+                std::string(cur_bkp_interval >= KITE_BACKUP_INTERVAL_WEEKLY_HOURS ? " selected" : "") +
+                ">Weekly</option></select></div>"
+                "<div class=\"ai-settings-field\"><label for=\"bkp-retention\">" +
+                html_escape(kite_tr("Keep latest backups (1–100)")) + "</label>"
+                "<input id=\"bkp-retention\" type=\"number\" name=\"backup_retention\" min=\"1\" max=\"100\" value=\"" +
+                std::to_string(cur_bkp_retention) + "\"></div></div>"
+                "<div style=\"margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap\">"
+                "<span><strong>Passphrase:</strong> " + key_badge + "</span>"
+                "<a class=\"btn\" href=\"kite://settings/backup-set-passphrase\">" +
+                html_escape(has_passphrase ? kite_tr("Change passphrase…") : kite_tr("Set passphrase…")) + "</a>"
+                "<a class=\"btn danger\" href=\"kite://settings/backup-forget-passphrase\">" +
+                html_escape(kite_tr("Forget passphrase")) + "</a></div>"
+                "<p class=\"ext-meta\" style=\"margin-top:8px\">" +
+                html_escape(kite_tr("The passphrase is stored in your desktop keyring for automatic runs, but is still required to restore backups on another machine. Scheduled backups are always encrypted and never fall back to plaintext.")) +
+                "</p>"
+                "<p class=\"ext-meta\" style=\"margin-top:6px\"><strong>Last successful backup:</strong> " +
+                html_escape(last_ok_str) +
+                (last_status.empty() ? "" : (" &middot; <strong>Status:</strong> " + html_escape(last_status))) +
+                "</p>"
+                "<div class=\"profile-actions\" style=\"margin-top:12px\">"
+                "<button class=\"btn primary\" type=\"submit\">" +
+                html_escape(kite_tr("Save backup settings")) + "</button>"
+                "<a class=\"btn\" href=\"kite://settings/backup-run-now\">" +
+                html_escape(kite_tr("Back up now")) + "</a></div></form></section>";
+    }
 
     // Clear Data on Exit & Site Exceptions card
     ClearOnExitConfig exit_cfg = settings_clear_on_exit_config();

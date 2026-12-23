@@ -595,6 +595,39 @@ std::string dnr_rulesets_file_path(const std::string &id) {
     return result;
 }
 
+std::string package_meta_file_path(const std::string &id) {
+    return storage_file_path(id) + ".meta";
+}
+
+void load_extension_package_meta(const std::string &id, bool &verified, std::string &algorithm) {
+    verified = false;
+    algorithm.clear();
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    if (!g_key_file_load_from_file(file, package_meta_file_path(id).c_str(), G_KEY_FILE_NONE, nullptr))
+        return;
+    verified = g_key_file_get_boolean(file, "package", "verified", nullptr) != FALSE;
+    if (verified) {
+        g_autofree gchar *alg = g_key_file_get_string(file, "package", "algorithm", nullptr);
+        algorithm = alg ? alg : "";
+    }
+}
+
+void save_extension_package_meta(const std::string &id, bool verified, const std::string &algorithm) {
+    std::string path = package_meta_file_path(id);
+    if (!verified) {
+        g_remove(path.c_str());
+        return;
+    }
+    g_mkdir_with_parents(profile_extension_storage_dir(), 0700);
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    g_key_file_set_string(file, "package", "source", "crx3");
+    g_key_file_set_boolean(file, "package", "verified", TRUE);
+    if (!algorithm.empty())
+        g_key_file_set_string(file, "package", "algorithm", algorithm.c_str());
+    if (g_key_file_save_to_file(file, path.c_str(), nullptr))
+        g_chmod(path.c_str(), 0600);
+}
+
 // ---------------------------------------------------------------------------
 // Manifest content script matching
 
@@ -2967,6 +3000,7 @@ void extensions_reload() {
         bool disabled = g_file_test(disabled_path, G_FILE_TEST_EXISTS);
         g_free(disabled_path);
         info.enabled = info.valid && !disabled;
+        load_extension_package_meta(info.id, info.signature_verified, info.signature_algorithm);
         g_autoptr(GKeyFile) access = g_key_file_new();
         g_key_file_load_from_file(access, (storage_file_path(info.id) + ".access").c_str(), G_KEY_FILE_NONE, nullptr);
         info.incognito = g_key_file_get_boolean(access, "access", "incognito", nullptr);
@@ -3054,7 +3088,9 @@ bool extensions_change_access(const std::string &id, const std::string &site) {
     return true;
 }
 
-bool extensions_install_from_folder(const gchar *source_dir, std::string *error, bool review) {
+bool install_extension_staged(const gchar *source_dir, const std::string &forced_id,
+                              bool signature_verified, const std::string &key_algorithm,
+                              std::string *error, bool review) {
     std::string ignored;
     std::string &message = error ? *error : ignored;
     message.clear();
@@ -3073,9 +3109,22 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error,
         return false;
     }
 
-    g_autofree gchar *basename = g_path_get_basename(source);
-    std::string id = sanitize_identifier(basename);
-    if (id.empty() || id.front() == '.') id = "extension";
+    std::string id;
+    if (!forced_id.empty()) {
+        if (!valid_identifier(forced_id)) {
+            message = "Invalid extension identifier.";
+            g_free(manifest_path);
+            g_free(source);
+            return false;
+        }
+        id = forced_id;
+    } else {
+        g_autofree gchar *basename = g_path_get_basename(source);
+        id = sanitize_identifier(basename);
+        if (id.empty() || id.front() == '.')
+            id = "extension";
+    }
+
     g_autofree gchar *destination = extension_path(id);
     g_autofree gchar *stage = g_build_filename(extensions_directory(), ".install-XXXXXX", nullptr);
     g_free(manifest_path);
@@ -3095,32 +3144,92 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error,
     std::vector<ContentScriptSpec> scripts;
     std::vector<DnrRulesetSpec> rules;
     if (!copied || !parse_manifest((std::string(stage) + "/manifest.json").c_str(), probe, scripts, rules)) {
-        if (copied) message = probe.error;
+        if (copied)
+            message = probe.error;
         cleanup();
         return false;
     }
     bool update = g_file_test(destination, G_FILE_TEST_EXISTS);
-    if (update && (!review || !find_extension(id))) {
+    bool existing_verified = false;
+    std::string existing_algorithm;
+    load_extension_package_meta(id, existing_verified, existing_algorithm);
+    const ExtensionInfo *existing = find_extension(id);
+    if (update && !signature_verified && existing_verified && !review) {
+        message = "Refusing to replace verified CRX3 extension '" + id + "' with an unsigned package.";
+        cleanup();
+        return false;
+    }
+    if (update && (!review || !existing)) {
         message = "Extension destination already exists: " + id;
         cleanup();
         return false;
     }
     if (review) {
+        const bool downgrade_to_unsigned = update && existing_verified && !signature_verified;
         std::string summary = probe.name + " " + probe.version + "\nPackage ID: " + id;
-        summary += "\nLocal package. Publisher signatures are not verified.";
-        if (update) summary += "\nReplaces " + find_extension(id)->name + " and inherits its stored data and access.";
-        for (auto &permission : probe.permissions) summary += "\n• " + permission;
-        for (auto &site : probe.sites) summary += "\nSite: " + site;
-        GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(browser().main_window), GTK_DIALOG_MODAL,
-            GTK_MESSAGE_QUESTION, GTK_BUTTONS_CANCEL, "%s", update ? "Update extension?" : "Install extension?");
+        if (signature_verified) {
+            summary += "\nVerified CRX3 signature (" +
+                       (key_algorithm.empty() ? std::string("verified publisher key") : key_algorithm) + ").";
+            if (update && existing_verified) {
+                summary += "\nUpdates " + existing->name +
+                           " from the same verified publisher key and preserves its stored data and access.";
+            } else if (update) {
+                summary += "\nReplaces unsigned extension " + existing->name +
+                           " and inherits its stored data and access.";
+            }
+        } else if (downgrade_to_unsigned) {
+            summary += "\nWARNING: Unsigned local package attempting to replace verified CRX3 extension \"" +
+                       existing->name + "\"!";
+            summary += "\nPublisher signatures are NOT verified for this folder/ZIP. Replacing will remove "
+                       "CRX3 signature verification and inherit stored data and access.";
+        } else {
+            summary += "\nUnsigned local package. Publisher signatures are not verified.";
+            if (update)
+                summary += "\nReplaces " + existing->name + " and inherits its stored data and access.";
+        }
+        for (auto &permission : probe.permissions)
+            summary += "\n• " + permission;
+        for (auto &site : probe.sites)
+            summary += "\nSite: " + site;
+
+        const char *title = downgrade_to_unsigned
+            ? "Replace verified CRX3 extension with unsigned package?"
+            : (update ? (signature_verified ? "Update verified CRX3 extension?" : "Update extension?")
+                      : (signature_verified ? "Install verified CRX3 extension?" : "Install extension?"));
+        GtkWidget *dialog = gtk_message_dialog_new(
+            GTK_WINDOW(browser().main_window), GTK_DIALOG_MODAL,
+            downgrade_to_unsigned ? GTK_MESSAGE_WARNING : GTK_MESSAGE_QUESTION,
+            GTK_BUTTONS_CANCEL, "%s", title);
         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", summary.c_str());
         gtk_dialog_add_button(GTK_DIALOG(dialog), update ? "Update" : "Install", GTK_RESPONSE_ACCEPT);
+        if (downgrade_to_unsigned)
+            gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
         int response = gtk_dialog_run(GTK_DIALOG(dialog));
         gtk_widget_destroy(dialog);
         if (response != GTK_RESPONSE_ACCEPT) {
             message = "Installation cancelled.";
             cleanup();
             return false;
+        }
+        if (downgrade_to_unsigned) {
+            GtkWidget *confirm = gtk_message_dialog_new(
+                GTK_WINDOW(browser().main_window), GTK_DIALOG_MODAL,
+                GTK_MESSAGE_WARNING, GTK_BUTTONS_CANCEL,
+                "Confirm unsigned replacement of verified CRX3 extension?");
+            gtk_message_dialog_format_secondary_text(
+                GTK_MESSAGE_DIALOG(confirm),
+                "\"%s\" (%s) is currently signature-verified. Replacing it with an unsigned local package "
+                "grants the unverified code access to its existing storage and permissions.",
+                existing->name.c_str(), id.c_str());
+            gtk_dialog_add_button(GTK_DIALOG(confirm), "Replace anyway", GTK_RESPONSE_ACCEPT);
+            gtk_dialog_set_default_response(GTK_DIALOG(confirm), GTK_RESPONSE_CANCEL);
+            int confirm_resp = gtk_dialog_run(GTK_DIALOG(confirm));
+            gtk_widget_destroy(confirm);
+            if (confirm_resp != GTK_RESPONSE_ACCEPT) {
+                message = "Installation cancelled.";
+                cleanup();
+                return false;
+            }
         }
     }
     std::string disabled = std::string(stage) + "/disabled";
@@ -3132,9 +3241,15 @@ bool extensions_install_from_folder(const gchar *source_dir, std::string *error,
         cleanup();
         return false;
     }
-    if (update) cleanup();
+    save_extension_package_meta(id, signature_verified, key_algorithm);
+    if (update)
+        cleanup();
     extensions_reload();
     return true;
+}
+
+bool extensions_install_from_folder(const gchar *source_dir, std::string *error, bool review) {
+    return install_extension_staged(source_dir, "", false, "", error, review);
 }
 
 bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool review) {
@@ -3143,7 +3258,7 @@ bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool
     message.clear();
 
     if (!zip_path || !*zip_path) {
-        message = "Choose a .zip file first.";
+        message = "Choose a .zip or .crx file first.";
         return false;
     }
 
@@ -3158,17 +3273,9 @@ bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool
         std::filesystem::remove_all(tmp_root, ec);
     };
 
-    g_autofree gchar *zip_base = g_path_get_basename(zip_path);
-    std::string stem = zip_base ? zip_base : "extension";
-    if (stem.size() > 4 && (g_ascii_strcasecmp(stem.c_str() + stem.size() - 4, ".zip") == 0 ||
-                            g_str_has_suffix(zip_path, ".crx")))
-        stem.resize(stem.size() - 4);
-    std::string id = sanitize_identifier(stem.c_str());
-    if (id.empty())
-        id = "extension";
-
-    g_autofree gchar *extract_dir = g_build_filename(tmp_root, id.c_str(), nullptr);
-    if (!extract_extension_zip(zip_path, extract_dir, message)) {
+    g_autofree gchar *extract_dir = g_build_filename(tmp_root, "payload", nullptr);
+    ExtensionPackageInfo pkg_info;
+    if (!extract_extension_zip(zip_path, extract_dir, message, &pkg_info)) {
         cleanup();
         return false;
     }
@@ -3180,7 +3287,27 @@ bool extensions_install_from_zip(const gchar *zip_path, std::string *error, bool
         return false;
     }
 
-    bool ok = extensions_install_from_folder(extract_dir, &message, review);
+    std::string target_id;
+    if (pkg_info.is_crx3) {
+        if (!pkg_info.signature_verified || pkg_info.extension_id.empty()) {
+            message = "CRX3 package signature verification failed.";
+            cleanup();
+            return false;
+        }
+        target_id = pkg_info.extension_id;
+    } else {
+        g_autofree gchar *zip_base = g_path_get_basename(zip_path);
+        std::string stem = zip_base ? zip_base : "extension";
+        if (stem.size() > 4 && g_ascii_strcasecmp(stem.c_str() + stem.size() - 4, ".zip") == 0)
+            stem.resize(stem.size() - 4);
+        target_id = sanitize_identifier(stem.c_str());
+        if (target_id.empty() || target_id.front() == '.')
+            target_id = "extension";
+    }
+
+    bool ok = install_extension_staged(extract_dir, target_id,
+                                       pkg_info.is_crx3 && pkg_info.signature_verified,
+                                       pkg_info.key_algorithm, &message, review);
     cleanup();
     return ok;
 }
@@ -3221,6 +3348,7 @@ bool extensions_remove(const gchar *id) {
     g_free(path);
     if (ok) {
         g_remove((storage_file_path(id) + ".access").c_str());
+        g_remove(package_meta_file_path(id).c_str());
         g_remove(storage_file_path(id).c_str());
         g_remove(dnr_dynamic_file_path(id).c_str());
         g_remove(dnr_rulesets_file_path(id).c_str());

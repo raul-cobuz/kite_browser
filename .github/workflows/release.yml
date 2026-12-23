@@ -28,7 +28,7 @@ jobs:
             dpkg-dev \
             gettext \
             pkg-config \
-            libsecret-1-dev libsodium-dev libarchive-dev \
+            libsecret-1-dev libsodium-dev libarchive-dev libssl-dev \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
             libjavascriptcoregtk-4.1-dev \
@@ -74,7 +74,7 @@ jobs:
             file libgdk-pixbuf2.0-bin \
             gettext \
             pkg-config \
-            libsecret-1-dev libsodium-dev libarchive-dev \
+            libsecret-1-dev libsodium-dev libarchive-dev libssl-dev \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
             libjavascriptcoregtk-4.1-dev \

@@ -201,3 +201,26 @@ void settings_set_clear_on_exit_config(const ClearOnExitConfig &cfg);
 std::vector<std::string> settings_clear_exception_hosts();
 bool settings_is_clear_exception_host(const std::string &host);
 void settings_set_clear_exception_host(const std::string &host, bool keep_data);
+
+// Per-profile scheduled encrypted backup settings under [backup] (local only; never synced).
+constexpr int KITE_BACKUP_INTERVAL_DAILY_HOURS = 24;
+constexpr int KITE_BACKUP_INTERVAL_WEEKLY_HOURS = 168;
+constexpr int KITE_BACKUP_DEFAULT_INTERVAL_HOURS = KITE_BACKUP_INTERVAL_DAILY_HOURS;
+constexpr int KITE_BACKUP_MIN_RETENTION = 1;
+constexpr int KITE_BACKUP_MAX_RETENTION = 100;
+constexpr int KITE_BACKUP_DEFAULT_RETENTION = 7;
+
+bool settings_backup_enabled();
+void settings_set_backup_enabled(bool enabled);
+const gchar *settings_backup_folder();
+void settings_set_backup_folder(const gchar *path);
+int settings_backup_interval_hours();
+void settings_set_backup_interval_hours(int hours);
+int settings_backup_retention();
+void settings_set_backup_retention(int count);
+gint64 settings_backup_last_success_us();
+void settings_set_backup_last_success_us(gint64 utc_us);
+gint64 settings_backup_last_attempt_us();
+void settings_set_backup_last_attempt_us(gint64 utc_us);
+const gchar *settings_backup_last_status();
+void settings_set_backup_last_status(const gchar *status);

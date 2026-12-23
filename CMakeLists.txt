@@ -28,6 +28,8 @@ find_path(SODIUM_INCLUDE_DIR sodium.h REQUIRED)
 find_library(SODIUM_LIBRARY NAMES sodium libsodium.so.23 REQUIRED)
 find_path(ARCHIVE_INCLUDE_DIR archive.h REQUIRED)
 find_library(ARCHIVE_LIBRARY NAMES archive libarchive.so.13 REQUIRED)
+find_path(CRYPTO_INCLUDE_DIR openssl/evp.h PATH_SUFFIXES node REQUIRED)
+find_library(CRYPTO_LIBRARY NAMES crypto libcrypto.so.3 REQUIRED)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -60,6 +62,7 @@ add_library(kite_core STATIC
     src/password_manager.cpp
     src/profile.cpp
     src/backup.cpp
+    src/backup_schedule.cpp
     src/reader_rules.cpp
     src/secrets.cpp
     src/sync_crypto.cpp
@@ -72,9 +75,10 @@ add_library(kite_core STATIC
     src/url_utils.cpp
 )
 target_compile_definitions(kite_core PUBLIC KITE_VERSION="${PROJECT_VERSION}")
-target_include_directories(kite_core PUBLIC src "${generated_dir}" "${SODIUM_INCLUDE_DIR}" PRIVATE "${ARCHIVE_INCLUDE_DIR}")
+target_include_directories(kite_core PUBLIC src "${generated_dir}" "${SODIUM_INCLUDE_DIR}"
+                                     PRIVATE "${ARCHIVE_INCLUDE_DIR}" "${CRYPTO_INCLUDE_DIR}")
 target_link_libraries(kite_core PUBLIC PkgConfig::GLIB PkgConfig::SQLITE3 PkgConfig::JSC
-                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 kite_secret "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}")
+                                   PRIVATE PkgConfig::GIO PkgConfig::LIBXML2 kite_secret "${SODIUM_LIBRARY}" "${ARCHIVE_LIBRARY}" "${CRYPTO_LIBRARY}")
 target_compile_options(kite_core PRIVATE -Wall -Wextra)
 
 find_program(MSGFMT_EXECUTABLE msgfmt)
@@ -108,6 +112,7 @@ set(KITE_UI_SOURCES
     src/adblock.cpp
     src/ai_chat.cpp
     src/app_context.cpp
+    src/backup_scheduler.cpp
     src/browser_window.cpp
     src/collections.cpp
     src/command_palette.cpp
@@ -223,6 +228,12 @@ if(BUILD_TESTING)
     target_compile_options(test_extension_dnr PRIVATE -Wall -Wextra)
     add_test(NAME extension_dnr COMMAND test_extension_dnr)
 
+    add_executable(test_crx3 tests/test_crx3.cpp)
+    target_include_directories(test_crx3 PRIVATE "${CRYPTO_INCLUDE_DIR}")
+    target_link_libraries(test_crx3 PRIVATE kite_core "${CRYPTO_LIBRARY}")
+    target_compile_options(test_crx3 PRIVATE -Wall -Wextra)
+    add_test(NAME crx3 COMMAND test_crx3)
+
     add_executable(test_ai_logic tests/test_ai_logic.cpp)
     target_link_libraries(test_ai_logic PRIVATE kite_core)
     target_compile_options(test_ai_logic PRIVATE -Wall -Wextra)
@@ -260,6 +271,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_privacy_passwords PRIVATE kite_core)
     target_compile_options(test_privacy_passwords PRIVATE -Wall -Wextra)
     add_test(NAME privacy_passwords COMMAND test_privacy_passwords)
+
+    add_executable(test_backup_schedule tests/test_backup_schedule.cpp)
+    target_link_libraries(test_backup_schedule PRIVATE kite_core)
+    target_compile_options(test_backup_schedule PRIVATE -Wall -Wextra)
+    add_test(NAME backup_schedule COMMAND test_backup_schedule)
 
     add_test(NAME adblock_filters COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filters.py)
     set_tests_properties(adblock_filters PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

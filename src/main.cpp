@@ -9,6 +9,7 @@
 
 #include "adblock.h"
 #include "app_context.h"
+#include "backup_scheduler.h"
 #include "browser_window.h"
 #include "dark_mode.h"
 #include "downloads.h"
@@ -547,8 +548,11 @@ int main(int argc, char *argv[]) {
     else
         create_browser_window(startup_url);
     g_free(startup_url);
+    if (!profile_is_guest())
+        backup_scheduler_start();
     gtk_main();
 
+    backup_scheduler_shutdown();
     if (!app_url && !profile_is_guest() && !session_snapshot_pending())
         session_end();
     if (settings_prune_expired_permissions(true) > 0)

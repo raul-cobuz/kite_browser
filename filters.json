@@ -1,7 +1,7 @@
 [
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?33across\\.com",
+      "url-filter": "^https?://([^/]+\\.)?33across\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -22,7 +22,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?aax\\.amazon-adsystem\\.com",
+      "url-filter": "^https?://([^/]+\\.)?aax\\.amazon-adsystem\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -43,7 +43,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adform\\.net",
+      "url-filter": "^https?://([^/]+\\.)?adform\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -64,7 +64,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adkernel\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adkernel\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -85,7 +85,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?admob\\.com",
+      "url-filter": "^https?://([^/]+\\.)?admob\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -106,7 +106,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adnxs\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adnxs\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -127,7 +127,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adotmob\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adotmob\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -148,7 +148,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adroll\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adroll\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -169,7 +169,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ads\\.linkedin\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ads\\.linkedin\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -190,7 +190,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ads\\.yahoo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ads\\.yahoo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -211,7 +211,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adsrvr\\.org",
+      "url-filter": "^https?://([^/]+\\.)?adsrvr\\.org[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -232,7 +232,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adswizz\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adswizz\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -253,7 +253,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?advertising\\.com",
+      "url-filter": "^https?://([^/]+\\.)?advertising\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -274,7 +274,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?amazon-adsystem\\.com",
+      "url-filter": "^https?://([^/]+\\.)?amazon-adsystem\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -295,7 +295,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?applovin\\.com",
+      "url-filter": "^https?://([^/]+\\.)?applovin\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -316,7 +316,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?audio-ak-spotify-com\\.akamaized\\.net",
+      "url-filter": "^https?://([^/]+\\.)?audio-ak-spotify-com\\.akamaized\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -337,7 +337,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?bidswitch\\.net",
+      "url-filter": "^https?://([^/]+\\.)?bidswitch\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -358,7 +358,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?casalemedia\\.com",
+      "url-filter": "^https?://([^/]+\\.)?casalemedia\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -379,7 +379,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?chartboost\\.com",
+      "url-filter": "^https?://([^/]+\\.)?chartboost\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -400,7 +400,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?criteo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?criteo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -421,7 +421,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?criteo\\.net",
+      "url-filter": "^https?://([^/]+\\.)?criteo\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -442,7 +442,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?districtm\\.io",
+      "url-filter": "^https?://([^/]+\\.)?districtm\\.io[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -463,7 +463,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?doubleclick\\.net",
+      "url-filter": "^https?://([^/]+\\.)?doubleclick\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -484,7 +484,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?flashtalking\\.com",
+      "url-filter": "^https?://([^/]+\\.)?flashtalking\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -505,7 +505,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?gemini\\.yahoo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?gemini\\.yahoo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -526,7 +526,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?googleadservices\\.com",
+      "url-filter": "^https?://([^/]+\\.)?googleadservices\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -547,7 +547,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?googlesyndication\\.com",
+      "url-filter": "^https?://([^/]+\\.)?googlesyndication\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -568,7 +568,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?gumgum\\.com",
+      "url-filter": "^https?://([^/]+\\.)?gumgum\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -589,7 +589,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?imasdk\\.googleapis\\.com",
+      "url-filter": "^https?://([^/]+\\.)?imasdk\\.googleapis\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -610,7 +610,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?indexww\\.com",
+      "url-filter": "^https?://([^/]+\\.)?indexww\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -631,7 +631,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?inmobi\\.com",
+      "url-filter": "^https?://([^/]+\\.)?inmobi\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -652,7 +652,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ironsrc\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ironsrc\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -673,7 +673,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?lijit\\.com",
+      "url-filter": "^https?://([^/]+\\.)?lijit\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -694,7 +694,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mathtag\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mathtag\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -715,7 +715,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?media\\.net",
+      "url-filter": "^https?://([^/]+\\.)?media\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -736,7 +736,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mgid\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mgid\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -757,7 +757,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mintegral\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mintegral\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -778,7 +778,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?moatads\\.com",
+      "url-filter": "^https?://([^/]+\\.)?moatads\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -799,7 +799,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?nativo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?nativo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -820,7 +820,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ntv\\.io",
+      "url-filter": "^https?://([^/]+\\.)?ntv\\.io[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -841,7 +841,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?openx\\.net",
+      "url-filter": "^https?://([^/]+\\.)?openx\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -862,7 +862,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?outbrain\\.com",
+      "url-filter": "^https?://([^/]+\\.)?outbrain\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -883,7 +883,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?pagead2\\.googlesyndication\\.com",
+      "url-filter": "^https?://([^/]+\\.)?pagead2\\.googlesyndication\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -904,7 +904,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?popads\\.net",
+      "url-filter": "^https?://([^/]+\\.)?popads\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -925,7 +925,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?propellerads\\.com",
+      "url-filter": "^https?://([^/]+\\.)?propellerads\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -946,7 +946,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?pubmatic\\.com",
+      "url-filter": "^https?://([^/]+\\.)?pubmatic\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -967,7 +967,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?rayjump\\.com",
+      "url-filter": "^https?://([^/]+\\.)?rayjump\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -988,7 +988,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?revcontent\\.com",
+      "url-filter": "^https?://([^/]+\\.)?revcontent\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1009,7 +1009,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?revjet\\.com",
+      "url-filter": "^https?://([^/]+\\.)?revjet\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1030,7 +1030,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?rubiconproject\\.com",
+      "url-filter": "^https?://([^/]+\\.)?rubiconproject\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1051,7 +1051,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?serving-sys\\.com",
+      "url-filter": "^https?://([^/]+\\.)?serving-sys\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1072,7 +1072,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?sharethrough\\.com",
+      "url-filter": "^https?://([^/]+\\.)?sharethrough\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1093,7 +1093,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?sizmek\\.com",
+      "url-filter": "^https?://([^/]+\\.)?sizmek\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1114,7 +1114,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?smadex\\.com",
+      "url-filter": "^https?://([^/]+\\.)?smadex\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1135,7 +1135,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?smartadserver\\.com",
+      "url-filter": "^https?://([^/]+\\.)?smartadserver\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1156,7 +1156,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?sovrn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?sovrn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1177,7 +1177,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?spclient\\.wg\\.spotify\\.com",
+      "url-filter": "^https?://([^/]+\\.)?spclient\\.wg\\.spotify\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1198,7 +1198,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?spotxchange\\.com",
+      "url-filter": "^https?://([^/]+\\.)?spotxchange\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1219,7 +1219,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?startapp\\.com",
+      "url-filter": "^https?://([^/]+\\.)?startapp\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1240,7 +1240,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?supersonicads\\.com",
+      "url-filter": "^https?://([^/]+\\.)?supersonicads\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1261,7 +1261,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?taboola\\.com",
+      "url-filter": "^https?://([^/]+\\.)?taboola\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1282,7 +1282,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tapjoy\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tapjoy\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1303,7 +1303,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?teads\\.tv",
+      "url-filter": "^https?://([^/]+\\.)?teads\\.tv[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1324,7 +1324,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?thetradedesk\\.com",
+      "url-filter": "^https?://([^/]+\\.)?thetradedesk\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1345,7 +1345,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tidaltv\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tidaltv\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1366,7 +1366,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tremorhub\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tremorhub\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1387,7 +1387,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tritondigital\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tritondigital\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1408,7 +1408,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?turn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?turn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1429,7 +1429,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?undertone\\.com",
+      "url-filter": "^https?://([^/]+\\.)?undertone\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1450,7 +1450,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?unityads\\.unity3d\\.com",
+      "url-filter": "^https?://([^/]+\\.)?unityads\\.unity3d\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1471,7 +1471,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?vungle\\.com",
+      "url-filter": "^https?://([^/]+\\.)?vungle\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1492,7 +1492,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?yieldlab\\.net",
+      "url-filter": "^https?://([^/]+\\.)?yieldlab\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1513,7 +1513,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?yieldmo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?yieldmo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1534,7 +1534,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?zemanta\\.com",
+      "url-filter": "^https?://([^/]+\\.)?zemanta\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1555,7 +1555,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?2o7\\.net",
+      "url-filter": "^https?://([^/]+\\.)?2o7\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1579,7 +1579,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ads-twitter\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ads-twitter\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1603,7 +1603,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ads\\.tiktok\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ads\\.tiktok\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1627,7 +1627,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?adservice\\.google\\.com",
+      "url-filter": "^https?://([^/]+\\.)?adservice\\.google\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1651,7 +1651,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?agkn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?agkn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1675,7 +1675,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?amplitude\\.com",
+      "url-filter": "^https?://([^/]+\\.)?amplitude\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1699,7 +1699,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?analytics\\.google\\.com",
+      "url-filter": "^https?://([^/]+\\.)?analytics\\.google\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1723,7 +1723,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?analytics\\.tiktok\\.com",
+      "url-filter": "^https?://([^/]+\\.)?analytics\\.tiktok\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1747,7 +1747,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?analytics\\.twitter\\.com",
+      "url-filter": "^https?://([^/]+\\.)?analytics\\.twitter\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1771,7 +1771,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?analytics\\.yahoo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?analytics\\.yahoo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1795,7 +1795,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?bat\\.bing\\.com",
+      "url-filter": "^https?://([^/]+\\.)?bat\\.bing\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1819,7 +1819,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?bluekai\\.com",
+      "url-filter": "^https?://([^/]+\\.)?bluekai\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1843,7 +1843,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?clarity\\.ms",
+      "url-filter": "^https?://([^/]+\\.)?clarity\\.ms[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1867,7 +1867,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?connect\\.facebook\\.net",
+      "url-filter": "^https?://([^/]+\\.)?connect\\.facebook\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1891,7 +1891,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?crazyegg\\.com",
+      "url-filter": "^https?://([^/]+\\.)?crazyegg\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1915,7 +1915,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?crwdcntrl\\.net",
+      "url-filter": "^https?://([^/]+\\.)?crwdcntrl\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1939,7 +1939,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?ct\\.pinterest\\.com",
+      "url-filter": "^https?://([^/]+\\.)?ct\\.pinterest\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1963,7 +1963,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?demdex\\.net",
+      "url-filter": "^https?://([^/]+\\.)?demdex\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -1987,7 +1987,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?everesttech\\.net",
+      "url-filter": "^https?://([^/]+\\.)?everesttech\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2011,7 +2011,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?exelator\\.com",
+      "url-filter": "^https?://([^/]+\\.)?exelator\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2035,7 +2035,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?fullstory\\.com",
+      "url-filter": "^https?://([^/]+\\.)?fullstory\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2059,7 +2059,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?geo\\.yahoo\\.com",
+      "url-filter": "^https?://([^/]+\\.)?geo\\.yahoo\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2083,7 +2083,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?google-analytics\\.com",
+      "url-filter": "^https?://([^/]+\\.)?google-analytics\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2107,7 +2107,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?googletagmanager\\.com",
+      "url-filter": "^https?://([^/]+\\.)?googletagmanager\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2131,7 +2131,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?googletagservices\\.com",
+      "url-filter": "^https?://([^/]+\\.)?googletagservices\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2155,7 +2155,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?hotjar\\.com",
+      "url-filter": "^https?://([^/]+\\.)?hotjar\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2179,7 +2179,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?inspectlet\\.com",
+      "url-filter": "^https?://([^/]+\\.)?inspectlet\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2203,7 +2203,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?krxd\\.net",
+      "url-filter": "^https?://([^/]+\\.)?krxd\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2227,7 +2227,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?liadm\\.com",
+      "url-filter": "^https?://([^/]+\\.)?liadm\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2251,7 +2251,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?licdn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?licdn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2275,7 +2275,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?logrocket\\.com",
+      "url-filter": "^https?://([^/]+\\.)?logrocket\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2299,7 +2299,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?luckyorange\\.com",
+      "url-filter": "^https?://([^/]+\\.)?luckyorange\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2323,7 +2323,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mixpanel\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mixpanel\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2347,7 +2347,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mouseflow\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mouseflow\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2371,7 +2371,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?mxpnl\\.com",
+      "url-filter": "^https?://([^/]+\\.)?mxpnl\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2395,7 +2395,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?omtrdc\\.net",
+      "url-filter": "^https?://([^/]+\\.)?omtrdc\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2419,7 +2419,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?quantserve\\.com",
+      "url-filter": "^https?://([^/]+\\.)?quantserve\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2443,7 +2443,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?rlcdn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?rlcdn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2467,7 +2467,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?sc-static\\.net",
+      "url-filter": "^https?://([^/]+\\.)?sc-static\\.net[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2491,7 +2491,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?scorecardresearch\\.com",
+      "url-filter": "^https?://([^/]+\\.)?scorecardresearch\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2515,7 +2515,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?script\\.hotjar\\.com",
+      "url-filter": "^https?://([^/]+\\.)?script\\.hotjar\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2539,7 +2539,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?segment\\.com",
+      "url-filter": "^https?://([^/]+\\.)?segment\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2563,7 +2563,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?segment\\.io",
+      "url-filter": "^https?://([^/]+\\.)?segment\\.io[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2587,7 +2587,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?smartlook\\.com",
+      "url-filter": "^https?://([^/]+\\.)?smartlook\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2611,7 +2611,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?snap\\.licdn\\.com",
+      "url-filter": "^https?://([^/]+\\.)?snap\\.licdn\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2635,7 +2635,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?statcounter\\.com",
+      "url-filter": "^https?://([^/]+\\.)?statcounter\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2659,7 +2659,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?static\\.ads-twitter\\.com",
+      "url-filter": "^https?://([^/]+\\.)?static\\.ads-twitter\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2683,7 +2683,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?static\\.hotjar\\.com",
+      "url-filter": "^https?://([^/]+\\.)?static\\.hotjar\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2707,7 +2707,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tapad\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tapad\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
@@ -2731,7 +2731,7 @@
   },
   {
     "trigger": {
-      "url-filter": "^https?://([^/]+\\.)?tr\\.snapchat\\.com",
+      "url-filter": "^https?://([^/]+\\.)?tr\\.snapchat\\.com[:/]",
       "resource-type": [
         "image",
         "style-sheet",
